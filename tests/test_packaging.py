@@ -510,7 +510,7 @@ def test_workflow_has_the_steps_in_order() -> None:
         index("actions/attest-build-provenance"),
         index("gh attestation verify"),
         index("actions/upload-artifact"),
-        index("gh release"),
+        index("gh release create"),
     ]
     assert order == sorted(order)
 
@@ -532,15 +532,44 @@ def test_workflow_zips_uploads_and_releases() -> None:
     upload = step_with("actions/upload-artifact")
     assert upload["with"]["name"] == "AssettoCorsaMapGenerator-windows"
     assert upload["with"]["path"] == "release/"
-    release = step_with("gh release")
-    assert "refs/tags/v" in release["if"] and "steps.tests.outcome == 'success'" in release["if"]
-    for text in ("$env:ZIP", "RELEASE_NOTES_TEMPLATE.md", "{{VERSION}}", "--notes-file"):
+    release = step_with("gh release create")
+    assert release["if"] == "env.RELEASE_TAG != '' && steps.tests.outcome == 'success'"
+    assert release["env"]["TAG"] == "${{ env.RELEASE_TAG }}"
+    for text in ("$env:ZIP", "RELEASE_NOTES_TEMPLATE.md", "{{VERSION}}", "--notes-file",
+                 "--target $env:GITHUB_SHA"):  # fmt: skip
         assert text in release["run"], text
     assert wf["permissions"] == {
         "contents": "write",
         "id-token": "write",
         "attestations": "write",
     }
+
+
+def test_workflow_publish_button_makes_a_new_release_only() -> None:
+    # Actions > Windows app > Run workflow, with a version: that run publishes vX.Y.Z (a tag
+    # push does too); an empty version is a test build; a published version is refused.
+    wf = workflow()
+    on = wf["on"] if "on" in wf else wf[True]  # YAML 1.1 loaders read the key "on" as True
+    version_input = on["workflow_dispatch"]["inputs"]["version"]
+    assert version_input["type"] == "string" and version_input["required"] is False
+    assert on["push"]["tags"] == ["v*"]
+    step = step_with("APP_VERSION=")
+    assert step["env"]["INPUT_VERSION"] == "${{ inputs.version }}"
+    run = step["run"]
+    for text in (
+        r"'^v?(\d+\.\d+\.\d+)$'",
+        "gh release view $version",
+        "git/ref/tags/$version",
+        "already published",
+        "RELEASE_TAG=$version",
+        "$global:LASTEXITCODE = 0",
+    ):
+        assert text in run, text
+    assert run.count("RELEASE_TAG=") == 2  # the button and a vX.Y.Z tag, never a dev build
+    # A later branch push must not cancel a publishing run.
+    cancel = wf["concurrency"]["cancel-in-progress"]
+    assert "github.event_name == 'push'" in cancel and "refs/tags/" in cancel
+    assert "github.event_name" in wf["concurrency"]["group"]
 
 
 def test_workflow_version_installer_and_attestations() -> None:

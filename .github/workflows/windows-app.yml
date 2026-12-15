@@ -4,9 +4,13 @@
 #   installed silently, upgraded over itself (settings must survive, the app must restart),
 #   self-tested and uninstalled;
 # - SHA256SUMS.txt and GitHub build provenance attestations for the installer and the zip.
-# The run's artifact holds the installer, the zip and SHA256SUMS.txt. A vX.Y.Z tag also
-# publishes them as a GitHub Release, with docs/RELEASE_NOTES_TEMPLATE.md as the notes, unless
-# the tests failed. Guides: docs/FOR_FRIENDS.md, docs/INSTALL_APP.md.
+# The run's artifact holds the installer, the zip and SHA256SUMS.txt. They are published as a
+# GitHub Release, with docs/RELEASE_NOTES_TEMPLATE.md as the notes, unless the tests failed:
+# - "Publish new version": Actions > Windows app > Run workflow, version 1.2.3 (the button). The
+#   run builds the selected branch and creates the v1.2.3 tag and Release on that commit; a
+#   version that is already published is refused.
+# - or a pushed vX.Y.Z tag.
+# Guides: docs/FOR_FRIENDS.md, docs/INSTALL_APP.md.
 name: Windows app
 
 on:
@@ -14,15 +18,22 @@ on:
     branches: ["**"]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Publish new version: the version number, like 0.4.0 (empty: a test build, nothing published)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write # publish the GitHub Release on v* tags
   id-token: write # build provenance attestations (Sigstore)
   attestations: write
 
+# A newer push cancels an older branch build; publishing runs (tags, the button) never cancel.
 concurrency:
-  group: windows-app-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: windows-app-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   ZIP: AssettoCorsaMapGenerator-windows.zip
@@ -62,12 +73,28 @@ jobs:
         continue-on-error: true
         run: uv run --locked pytest -m "not network"
 
-      # vX.Y.Z on a release tag, "dev" otherwise. The app's header shows
-      # "<version> · <date> · <commit>" and compares the version with the latest release.
+      # vX.Y.Z for a release (the "Publish new version" button or a vX.Y.Z tag), "dev"
+      # otherwise. The app's header shows "<version> · <date> · <commit>" and compares the
+      # version with the latest release. RELEASE_TAG is set only when this run publishes.
       - name: Work out the version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          if ($env:GITHUB_REF -match '^refs/tags/v(\d+\.\d+\.\d+)$') {
+          $want = "$env:INPUT_VERSION".Trim()
+          if ($want) {
+            if ($want -notmatch '^v?(\d+\.\d+\.\d+)$') { throw "The version looks like 1.2.3, not '$want'" }
             $num = $Matches[1]; $version = "v$num"; $file = $num; $numeric = "$num.0"
+            gh release view $version *> $null
+            if ($LASTEXITCODE -eq 0) { throw "$version is already published: pick a higher version number" }
+            gh api "repos/$env:GH_REPO/git/ref/tags/$version" *> $null
+            if ($LASTEXITCODE -eq 0) { throw "The tag $version already exists: pick a higher version number" }
+            $global:LASTEXITCODE = 0
+            "RELEASE_TAG=$version" >> $env:GITHUB_ENV
+          } elseif ($env:GITHUB_REF -match '^refs/tags/v(\d+\.\d+\.\d+)$') {
+            $num = $Matches[1]; $version = "v$num"; $file = $num; $numeric = "$num.0"
+            "RELEASE_TAG=$version" >> $env:GITHUB_ENV
           } elseif ($env:GITHUB_REF.StartsWith("refs/tags/")) {
             throw "Release tags look like v1.2.3, not $env:GITHUB_REF_NAME"
           } else {
@@ -249,12 +276,12 @@ jobs:
           path: release/
           if-no-files-found: error
 
-      - name: Publish the GitHub Release (vX.Y.Z tags, tests passed)
-        if: startsWith(github.ref, 'refs/tags/v') && steps.tests.outcome == 'success'
+      - name: Publish the GitHub Release (the button or a vX.Y.Z tag, tests passed)
+        if: env.RELEASE_TAG != '' && steps.tests.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ env.RELEASE_TAG }}
         run: |
           $notes = (Get-Content docs/RELEASE_NOTES_TEMPLATE.md -Raw).Replace("{{VERSION}}", $env:APP_VERSION).Replace("{{SETUP}}", $env:SETUP).Replace("{{ZIP}}", $env:ZIP)
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
@@ -266,7 +293,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
             gh release edit $env:TAG --notes-file $notesFile
           } else {
-            gh release create $env:TAG @files --title "Assetto Corsa Map Generator $env:TAG" --notes-file $notesFile
+            # --target: a tag that doesn't exist yet (the button) is created on this run's commit.
+            gh release create $env:TAG @files --target $env:GITHUB_SHA --title "Assetto Corsa Map Generator $env:TAG" --notes-file $notesFile
           }
           if ($LASTEXITCODE -ne 0) { throw "gh release failed" }
 

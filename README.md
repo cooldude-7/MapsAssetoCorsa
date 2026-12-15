@@ -30,6 +30,16 @@ CI builds, or "dev build"). A release checks GitHub for a newer one (at most onc
 setting turns it off) and the installed app updates itself when you click Install
 (`driftmaps.app.updates`, `packaging/installer.iss`).
 
+### Publishing a new version
+
+1. On GitHub open **Actions** > **Windows app** > **Run workflow** (top right of the run list).
+2. Leave the branch as it is, type the new version number (for example `0.4.0`, higher than the
+   last release) and click **Run workflow**.
+3. About 10 minutes later the run has built and tested the app, created the `v0.4.0` tag and
+   published the Release with the installer, the portable zip and `SHA256SUMS.txt`. Installed
+   copies then offer the update. A run with failing tests publishes nothing, a version that
+   is already published is refused, and an empty version only makes a test build.
+
 ## Development
 
 ```bash
