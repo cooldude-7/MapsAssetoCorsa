@@ -319,6 +319,13 @@ def build(
     scenery_density: float = typer.Option(
         1.0, min=0.0, max=2.0, help="Tree budget multiplier (0 = no trees, 1 = default cap)."
     ),
+    aerial: str = typer.Option(
+        "normal",
+        help="Aerial photo on the ground (Ontario imagery, OGL-Ontario): off, normal or high.",
+    ),
+    aerial_colours: str = typer.Option(
+        "summer", help="Aerial photo colours: summer (green grass) or as-is (spring photo)."
+    ),
     guardrails_file: Path = typer.Option(
         None,
         exists=True,
@@ -337,6 +344,12 @@ def build(
     from driftmaps.ac.scene import TrackFolderError, check_track_folder, install_track, zip_tracks
     from driftmaps.ac.track_files import make_track_id, validate_track_id
     from driftmaps.build import BuildOptions, build_track
+    from driftmaps.geometry.aerial_ground import AerialOptions
+
+    if aerial not in ("off", "normal", "high"):
+        raise typer.BadParameter("--aerial must be off, normal or high")
+    if aerial_colours.replace("-", "_") not in ("summer", "as_is"):
+        raise typer.BadParameter("--aerial-colours must be summer or as-is")
     from driftmaps.config import find_ac_root, tracks_dir
     from driftmaps.geo.barriers import USER_SPANS_FILE
     from driftmaps.geo.router import Route
@@ -388,6 +401,7 @@ def build(
         guardrails_file=guardrails_file,
         route_reversed=reverse,
         offline=offline,
+        aerial=AerialOptions(quality=aerial, colours=aerial_colours.replace("-", "_")),
     )
     if dem_file is not None:
         from driftmaps.elevation.sources import local_dem_source

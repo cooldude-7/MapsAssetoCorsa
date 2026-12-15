@@ -30,7 +30,8 @@ Binds 127.0.0.1 only. Endpoints (all JSON; errors are `{"error": "<plain English
   Burlington's building layer, under revocable terms; default true), `guardrails`
   (OSM-mapped rails; false = no rails at all), `auto_guardrails` (also where Ontario road
   rules call for one; default true),
-  `scenery_density` (0..2);
+  `scenery_density` (0..2), `aerial` ("off" | "normal" | "high", the photo on the ground),
+  `aerial_colours` ("summer" | "as_is");
   `GET /api/jobs/<job_id>`: one build at a time, the rest queued (see `jobs.py`). A loop route
   builds a circuit; `loop` is optional and, if sent, must match the route.
 - `POST /api/roads {tiles: ["14/x/y", ...]}` (at most 16): the drivable roads crossing those
@@ -1052,6 +1053,12 @@ class App:
         except (TypeError, ValueError):
             raise ApiError(400, "scenery_density must be a number.") from None
         density = min(2.0, max(0.0, density)) if math.isfinite(density) else 1.0
+        aerial = opts.get("aerial", "normal")
+        if aerial not in ("off", "normal", "high"):
+            raise ApiError(400, "aerial must be off, normal or high.")
+        colours = opts.get("aerial_colours", "summer")
+        if colours not in ("summer", "as_is"):
+            raise ApiError(400, "aerial_colours must be summer or as_is.")
 
         folders = [self.settings.output_dir]
         if install:
@@ -1075,6 +1082,8 @@ class App:
                 guardrails=bool(opts.get("guardrails", True)),
                 auto_guardrails=bool(opts.get("auto_guardrails", True)),
                 scenery_density=density,
+                aerial=aerial,
+                aerial_colours=colours,
             )
         )
         return {"job_id": job.id}

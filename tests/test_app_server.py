@@ -446,7 +446,7 @@ def test_build_installs_and_lists(env, forks_route):
             "name": "Forks of the Credit",
             "track_id": None,
             "options": {"trees": False, "buildings": True, "guardrails": False,
-                        "scenery_density": 5},
+                        "scenery_density": 5, "aerial": "high", "aerial_colours": "as_is"},
         },
     )  # fmt: skip
     assert status == 200, body
@@ -472,6 +472,7 @@ def test_build_installs_and_lists(env, forks_route):
     assert options.track_id == tid and options.name == "Forks of the Credit"
     assert options.trees is False and options.buildings is True and options.guardrails is False
     assert options.scenery_density == 2.0  # clamped
+    assert options.aerial.quality == "high" and options.aerial.colours == "as_is"
     assert options.cache_dir == env.settings.cache_dir and options.debug_png is False
 
     status, tracks = env.client.get("/api/tracks")

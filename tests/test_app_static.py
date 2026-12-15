@@ -28,6 +28,7 @@ ALLOWED_HOSTS = {
     "photon.komoot.io",  # place search
     "www.mapillary.com",  # links only: the token page and the credit (no requests from the page)
     "www.openstreetmap.org",  # the attribution link in the footer
+    "www.ontario.ca",  # link only: the Open Government Licence - Ontario (aerial photos)
     "www.w3.org",  # the SVG XML namespace, not a request
 }
 URL_RE = re.compile(r"""(?:https?:)?//[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\s"'`<>)]*""")
@@ -145,7 +146,7 @@ def test_script_follows_the_api_contract_and_map_sources():
     for field in (
         "route_id", "track_id", "install", "scenery_density", "reverse", "loop", "ac_root",
         "alternatives", "snapped", "far_pin", "tiles", "path", "start_t", "end_t",
-        "auto_guardrails", "build", "zip_path", "size_mb",
+        "auto_guardrails", "build", "zip_path", "size_mb", "aerial", "aerial_colours",
     ):  # fmt: skip
         assert re.search(rf"\b{field}\b", js), f"app.js never sends/reads {field}"
 

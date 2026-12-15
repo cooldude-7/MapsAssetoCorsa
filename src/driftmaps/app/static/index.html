@@ -216,6 +216,14 @@
           </select>
           <p id="guardrails-hint" class="hint small-hint">Rails where Ontario's road rules call for them:
             steep drops, embankments, water and bridges, plus any mapped in OpenStreetMap.</p>
+          <label class="field-label" for="opt-aerial">Aerial photo on the ground</label>
+          <select id="opt-aerial" class="select">
+            <option value="normal" selected>Normal</option>
+            <option value="high">High (bigger track)</option>
+            <option value="off">Off (painted grass)</option>
+          </select>
+          <label class="switch" title="The photos are from spring: grass looks brown. On: summer green."><input id="opt-aerial-summer" type="checkbox" checked><span>Summer colours</span></label>
+          <p class="hint small-hint">Ontario's aerial photos (16 cm) on the ground near the road. Ontario only.</p>
           <div class="range-field">
             <label class="field-label" for="opt-density">Scenery density
               <output id="density-out" for="opt-density">Normal</output></label>
@@ -281,7 +289,9 @@
     Road data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap
     contributors</a>. Signs and poles from
     <a href="https://www.mapillary.com" target="_blank" rel="noopener">Mapillary</a> street-level
-    imagery (CC BY-SA 4.0), when a token is set. Not affiliated with Kunos Simulazioni.
+    imagery (CC BY-SA 4.0), when a token is set. Aerial photos: Contains information licensed under the
+    <a href="https://www.ontario.ca/page/open-government-licence-ontario" target="_blank" rel="noopener">Open
+    Government Licence – Ontario</a>. Not affiliated with Kunos Simulazioni.
   </footer>
 
   <dialog id="confirm-dialog" class="dialog">

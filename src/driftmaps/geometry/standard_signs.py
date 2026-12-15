@@ -234,15 +234,16 @@ class _Ctx:
             if any(k == key and float(np.hypot(*(p - j.xz))) < NAME_DEDUPE_M for k, p in done):
                 continue
             done.append((key, np.asarray(j.xz, float)))
-            # The minor road: the lowest class (a stopped approach first).
+            # On the stop (or yield) sign of an approach here, the nearest; else at the minor
+            # road's near-right corner (the lowest class, a side road first).
             minor = min(arms, key=lambda a: (a.ctrl not in ("stop", "yield"),
                                              highway_rank(a.highway), a.side < 0))  # fmt: skip
             pos = None
-            best = 40.0
+            best = 35.0
             for h in hosts:
                 hp = np.array([h.position[0], h.position[2]])
                 dist = float(np.hypot(*(hp - j.xz)))
-                if dist < best and float(np.dot(h.facing, minor.d)) > 0.7:
+                if dist < best and any(float(np.dot(h.facing, a.d)) > 0.7 for a in arms):
                     pos, best = hp, dist
             if pos is None:
                 others = [a.half for a in self.arms(j) if a is not minor]

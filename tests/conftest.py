@@ -38,3 +38,15 @@ def _no_mapillary_token(monkeypatch: pytest.MonkeyPatch):
     mapillary.reset_builtin_state()
     yield
     mapillary.reset_builtin_state()
+
+
+@pytest.fixture(autouse=True)
+def _no_aerial_network(monkeypatch: pytest.MonkeyPatch):
+    """No test downloads aerial photos: the opener fails at once (tests bring their own)."""
+    from driftmaps.geo import aerial
+
+    def blocked(req, timeout):
+        raise aerial.AerialBlocked("network disabled in tests")
+
+    monkeypatch.setattr(aerial, "_open", blocked)
+    yield

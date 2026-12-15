@@ -1079,6 +1079,7 @@ def build_network(
     urban: object | None = None,
     route_urban: np.ndarray | None = None,
     walks: object | None = None,
+    width_fix: Callable | None = None,
 ) -> RoadNetwork:
     """Build the network around the route `model` (see the module docstring).
 
@@ -1090,7 +1091,9 @@ def build_network(
     roundabout planes) and what it replaces on the route ribbon. `route_way_id` (N,) and
     `route_way_tags` (way id -> tags) let a divided road's two carriageways be paired
     (`geometry.divided`), so the median between them is built. `urban`
-    (`geometry.streetscape.UrbanContext`) tells urban side roads from rural ones."""
+    (`geometry.streetscape.UrbanContext`) tells urban side roads from rural ones.
+    `width_fix(xz, half_width, shoulder, curbed) -> half_width` corrects a paved side road's
+    width from the aerial photo (`geometry.aerial_ground.side_width_fn`)."""
     from driftmaps.geometry import roundabouts as rbm
 
     options = options or NetworkOptions()
@@ -1262,10 +1265,13 @@ def build_network(
             and lanes >= 2
             and (hw_cls in _EDGE_LINE_CLASSES or lanes_raw.isdigit())
         )
+        half = m0.half_width
+        if width_fix is not None and paved:
+            half = width_fix(xz, half, shoulder, shoulder == 0.0 and urban_flags is not None)
         m = RoadModel(
             s=m0.s,
             centre=np.stack([xz[:, 0], y, xz[:, 1]], axis=1),
-            half_width=m0.half_width,
+            half_width=half,
             shoulder=shoulder,
             centre_line=centre_line,
             bridge=False,

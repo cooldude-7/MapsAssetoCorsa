@@ -3960,6 +3960,8 @@ function buildOptions() {
     guardrails: $("opt-guardrails").value !== "off",
     auto_guardrails: $("opt-guardrails").value === "auto",
     scenery_density: Number($("opt-density").value),
+    aerial: $("opt-aerial").value,
+    aerial_colours: $("opt-aerial-summer").checked ? "summer" : "as_is",
   };
 }
 

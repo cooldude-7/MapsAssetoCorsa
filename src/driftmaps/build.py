@@ -102,7 +102,15 @@ from driftmaps.ac.building_textures import building_atlas_texture
 from driftmaps.ac.coords import WORLD_UP
 from driftmaps.ac.furniture_textures import furniture_atlas_texture
 from driftmaps.ac.kn5 import write_kn5
-from driftmaps.ac.model import Dummy, Kn5, Mesh, Texture
+from driftmaps.ac.model import (
+    Dummy,
+    Kn5,
+    Material,
+    MaterialProperty,
+    Mesh,
+    Texture,
+    TextureMapping,
+)
 from driftmaps.ac.scene import (
     DECAL_FLAGS,
     HIDDEN_WALL_FLAGS,
@@ -118,6 +126,7 @@ from driftmaps.ac.scene import (
 )
 from driftmaps.ac.textures import (
     asphalt_texture,
+    encode_dds,
     grass_texture,
     gravel_texture,
     kn5_texture,
@@ -152,6 +161,7 @@ from driftmaps.elevation.sources import (
     default_sources,
     region_of,
 )
+from driftmaps.geo.aerial import AERIAL_ATTRIBUTION, AerialSource, covers
 from driftmaps.geo.attributes import MAX_WIDTH_M, MIN_DRIVE_WIDTH_M, region_for
 from driftmaps.geo.barriers import (
     BarrierSpan,
@@ -203,6 +213,21 @@ from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.router import Continuation, Route, route_continuations
 from driftmaps.geo.sidewalks import SIDEWALK_SOURCES, fetch_sidewalks
 from driftmaps.geo.street_features import StreetFeatures, fetch_street_features
+from driftmaps.geometry.aerial_ground import (
+    DETAIL_M as AERIAL_DETAIL_M,
+)
+from driftmaps.geometry.aerial_ground import (
+    AerialGround,
+    AerialOptions,
+    DrapePlan,
+    EdgeFix,
+    detail_textures,
+    fix_route,
+    plan_drape,
+    roof_styles,
+    side_width_fn,
+    tile_uvs,
+)
 from driftmaps.geometry.barriers import (
     ScenePiece,
     barrier_pieces,
@@ -474,6 +499,11 @@ class BuildOptions:
     real_run_ends: bool = True
     network_options: NetworkOptions = field(default_factory=NetworkOptions)
     osm_network: NetworkData | None = None
+    # The aerial photo on the ground (geometry.aerial_ground; Ontario only): quality "off" |
+    # "normal" | "high", summer colours or as-is, detail, roof colours, photo-measured edges.
+    # `aerial_source`: a hook for tests (None: the Ontario ImageServer through the cache).
+    aerial: AerialOptions = field(default_factory=AerialOptions)
+    aerial_source: AerialSource | None = field(default=None, repr=False)
     # Called at each major step with a short plain-English step name and the overall progress
     # (0..1), e.g. for the local app's progress bar. None: no reports.
     progress: Callable[[str, float], None] | None = field(default=None, repr=False)
@@ -577,6 +607,29 @@ class BuildResult:
                         f"left arrows), {sg['ped_heads']} pedestrian heads "
                         f"({sg['ped_posts']} posts); stop signs dropped: {sg['stops_dropped']}; "
                         f"at {', '.join(f'{v:.0f}' for v in sg.get('stations', []))} m"
+                    )
+            ae = sc.get("aerial") or {}
+            if ae:
+                ed = ae.get("edges") or {}
+                lines.append(
+                    f"aerial   {ae.get('quality')} ({ae.get('colours')}): {ae.get('tiles', 0)} "
+                    f"tiles, {ae.get('texture_mb', 0)} MB textures, {ae.get('requests', 0)} "
+                    f"downloads ({ae.get('downloaded_mb', 0)} MB), {ae.get('cached', 0)} cached, "
+                    f"{ae.get('seconds', 0)} s"
+                    + (
+                        f"; roofs {ae['roofs']['changed']} of {ae['roofs']['sampled']} recoloured"
+                        if ae.get("roofs")
+                        else ""
+                    )  # fmt: skip
+                )
+                if ed:
+                    lines.append(
+                        f"edges    route {ed['route_edge_m']} m of edge moved "
+                        f"({ed['route_measured_m']} m measured), side roads "
+                        f"{ed['side_pieces_fixed']} of {ed['side_pieces_measured']} pieces "
+                        f"({ed['side_edge_m']} m); typical {ed['median_correction_m']} m, p90 "
+                        f"{ed['p90_correction_m']} m; photo offset {ed['photo_offset_m']} m"
+                        + (f" ({ed['skipped']})" if ed.get("skipped") else "")
                     )
             for b in sc["bridges"]:
                 lines.append(
@@ -1303,6 +1356,80 @@ _URBAN_MESHES = (
 _NETWORK_PREFIXES = tuple(sorted({prefix for prefix, *_ in NETWORK_MATERIALS.values()}))
 
 
+def _aerial_material(scene: Scene, name: str, tile, detail: bool) -> int:
+    """The material of one aerial tile: `ksMultilayer` (photo + masked detail) or plain
+    `ksPerPixel` (`geometry.aerial_ground` module notes)."""
+    tex = f"{name}.dds"
+    scene.textures[tex] = Texture(tex, encode_dds(Image.fromarray(tile.rgb, "RGB"), "BC1", True))
+    if not (detail and tile.mask is not None):
+        scene.materials.append(ks_per_pixel(name, tex))
+        return len(scene.materials) - 1
+    mask = f"{name}_m.dds"
+    scene.textures[mask] = Texture(
+        mask, encode_dds(Image.fromarray(tile.mask[..., :3], "RGB"), "BC1", True, srgb=False)
+    )
+    for d, img in detail_textures().items():
+        scene.textures.setdefault(f"dm_detail_{d}.dds", Texture(f"dm_detail_{d}.dds",
+                                  encode_dds(img, "BC1", True)))  # fmt: skip
+    mult = {k: tile.size / v for k, v in AERIAL_DETAIL_M.items()}
+    scene.materials.append(
+        Material(
+            name=name,
+            shader="ksMultilayer",
+            properties=[
+                MaterialProperty("ksAmbient", a=0.45),
+                MaterialProperty("ksDiffuse", a=0.6),
+                MaterialProperty("ksSpecular", a=0.05),
+                MaterialProperty("ksSpecularEXP", a=10.0),
+                MaterialProperty("ksEmissive", c=(0.0, 0.0, 0.0)),
+                MaterialProperty("ksAlphaRef", a=0.0),
+                MaterialProperty("magicMult", a=2.0),
+                MaterialProperty("multR", a=mult["grass"]),
+                MaterialProperty("multG", a=mult["dirt"]),
+                MaterialProperty("multB", a=mult["gravel"]),
+                MaterialProperty("multA", a=1.0),
+            ],
+            textures=[
+                TextureMapping("txDiffuse", 0, tex),
+                TextureMapping("txMask", 1, mask),
+                TextureMapping("txDetailR", 2, "dm_detail_grass.dds"),
+                TextureMapping("txDetailG", 3, "dm_detail_dirt.dds"),
+                TextureMapping("txDetailB", 4, "dm_detail_gravel.dds"),
+                TextureMapping("txDetailA", 5, "dm_detail_gravel.dds"),
+            ],
+        )
+    )
+    return len(scene.materials) - 1
+
+
+def _drape_meshes(scene: Scene, terrain: Terrain, drape: DrapePlan, mats: dict, counts: dict):
+    """The terrain as aerial photo tiles: physical near bands keep their `1GRASS_t` /
+    `1DIRT_t` names by slope (physics unchanged), the far band is visual only; a tile without
+    imagery keeps the painted grass or dirt."""
+    for n, tile in enumerate(drape.tiles):
+        far = tile.band == "C"
+        flags = {"cast_shadows": False, "lod_out": FAR_LOD_OUT_M} if far else {}
+        key = "terrain_far" if far else "terrain_near"
+        mat = None
+        if tile.rgb is not None:
+            mat = _aerial_material(scene, f"dm_aer{tile.band}{n:03d}", tile, not far)
+        for dirt in (False, True):
+            sel = tile.triangles[terrain.dirt[tile.triangles] == dirt]
+            if not len(sel):
+                continue
+            mask = np.zeros(len(terrain.triangles), bool)
+            mask[sel] = True
+            data = terrain.mesh(mask)
+            if data is None:
+                continue
+            if mat is not None:
+                data = dataclasses.replace(data, uvs=tile_uvs(tile, data.positions))
+            base = ("far_dirt_t" if dirt else "far_grass_t") if far else (
+                "1DIRT_t" if dirt else "1GRASS_t")  # fmt: skip
+            m_id = mat if mat is not None else mats["dirt" if dirt else "grass"]
+            _add_split(scene, data, f"{base}{tile.band}{n:03d}", m_id, counts, key, **flags)
+
+
 def _assemble_kn5(
     track_id: str,
     roads: RoadMeshes,
@@ -1363,6 +1490,10 @@ def _assemble_kn5(
             {"cast_shadows": False, "lod_out": FAR_LOD_OUT_M},
         ),
     )
+    drape = scenery.drape if scenery is not None else None
+    if drape is not None:
+        groups = ()
+        _drape_meshes(scene, terrain, drape, mats, counts)
     for prefix, select, mat, tile_m, flags in groups:
         key = "terrain_near" if prefix[0] == "1" else "terrain_far"
         for k, tris in enumerate(_tiles(terrain, select, tile_m)):
@@ -1464,6 +1595,8 @@ class _Scenery:
     street_features: StreetFeatures | None = None  # OSM nodes / lines fetched (geojson)
     network: RoadNetwork | None = field(default=None, repr=False)  # side roads, junctions ...
     street_items: list[StreetItem] = field(default_factory=list)  # signs, mailboxes ...
+    drape: DrapePlan | None = field(default=None, repr=False)  # aerial photo terrain tiles
+    aerial: dict[str, object] = field(default_factory=dict)  # its stats
 
 
 def _ground_fn(terrain: Terrain, road_height: Callable[[np.ndarray], np.ndarray]):
@@ -1665,6 +1798,66 @@ def _xz(projection: LocalProjection, lonlat: np.ndarray) -> np.ndarray:
     return np.stack([en[:, 0], -en[:, 1]], axis=1)
 
 
+def _aerial(geo: TrackGeometry, options: BuildOptions) -> AerialGround | None:
+    """The aerial photo for this build (`geometry.aerial_ground`), or None: switched off,
+    outside the Ontario imagery (silently: the painted ground stays), or unavailable (with a
+    warning)."""
+    if not options.aerial.on:
+        return None
+    proj = geo.projection
+    if not covers(proj.lon0, proj.lat0):
+        return None
+    src = options.aerial_source or AerialSource(
+        Path(options.cache_dir or default_cache_dir()), offline=options.offline
+    )
+    ground = AerialGround(src, proj, options.aerial)
+    probe = ground.sample(geo.model.centre[:1, [0, 2]])
+    if not np.all(np.isfinite(probe)):
+        why = src.dead or "no imagery here"
+        warnings.warn(f"aerial photo unavailable ({why}); the ground keeps its painted look",
+                      stacklevel=2)  # fmt: skip
+        return None
+    return ground
+
+
+def _route_edges(geo: TrackGeometry, aerial: AerialGround, fix: EdgeFix) -> None:
+    """The route's width and centre from the photo where it shows the asphalt's edges
+    clearly (`aerial_ground.fix_route`)."""
+    m = geo.model
+    fixed = np.zeros(len(m), bool)
+    stubs = {int(nd) for nd, _, _ in geo.route.stubs}
+    pts = [geo.route.nodes[nd] for nd in stubs if nd in geo.route.nodes]
+    if pts:
+        _, k = cKDTree(m.centre[:, [0, 2]]).query(_xz(geo.projection, np.array(pts)))
+        fixed[k] = True
+    new, shift = fix_route(aerial, m.s, m.centre[:, [0, 2]], m.left[:, [0, 2]], m.half_width,
+                           m.half_width, m.bridge, fix, fixed)  # fmt: skip
+    if not (np.any(new != m.half_width) or np.any(shift != 0.0)):
+        return
+    centre = m.centre + m.left * shift[:, None]
+    geo.model = RoadModel(s=m.s, centre=centre, half_width=new, shoulder=m.shoulder,
+                          centre_line=m.centre_line, bridge=m.bridge,
+                          double_yellow=m.double_yellow, closed=m.closed)  # fmt: skip
+
+
+_ROOF_PALETTE: dict[str, np.ndarray] = {}
+
+
+def _roof_palette() -> dict[str, np.ndarray]:
+    """Pitched roof style -> its mean colour in the building atlas."""
+    if not _ROOF_PALETTE:
+        from driftmaps.ac.building_textures import STYLES, band_v, building_atlas
+
+        img = np.asarray(building_atlas(), np.float64)
+        h = img.shape[0]
+        for st in STYLES:
+            if st.surface != "roof" or st.name == "flat_membrane":
+                continue
+            v0, v1 = band_v(st.name)
+            _ROOF_PALETTE[st.name] = img[int(v0 * h) : int(v1 * h), :, :3].reshape(-1, 3).mean(0)
+    return _ROOF_PALETTE
+
+
 def _network(
     geo: TrackGeometry,
     osm: NetworkData,
@@ -1672,6 +1865,7 @@ def _network(
     options: BuildOptions,
     urban: UrbanContext | None = None,
     walks: SidewalkIndex | None = None,
+    width_fix: Callable | None = None,
 ) -> RoadNetwork:
     """Side roads, junctions and roundabouts around the route (`geometry.network`)."""
     proj = geo.projection
@@ -1730,6 +1924,7 @@ def _network(
         urban=urban,
         route_urban=geo.section.urban if geo.section is not None else None,
         walks=walks,
+        width_fix=width_fix,
     )
 
 
@@ -2428,6 +2623,7 @@ def _scenery_stats(sc: _Scenery, geo: TrackGeometry, extra: Mapping[str, object]
         "deck_intrusion_m": sc.deck_intrusion_m,
         "terrain_points_clamped": sc.terrain_clamped,
         "furniture": _furniture_stats(sc),
+        "aerial": dict(sc.aerial),
     }
 
 
@@ -2682,6 +2878,15 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         _route_lanes(geo, urban_ctx)
         walk_index = SidewalkIndex(walks) if walks else None
         _route_section(geo, walk_index)
+        t_aerial = time.perf_counter()
+        aerial = _aerial(geo, options)
+        edge_fix = EdgeFix() if aerial is not None and options.aerial.edges else None
+        if edge_fix is not None:
+            progress("Reading the aerial photo", 0.2)
+            _route_edges(geo, aerial, edge_fix)
+            _route_lanes(geo, urban_ctx)
+            _route_section(geo, walk_index)
+        t_aerial = time.perf_counter() - t_aerial
         feats: StreetFeatures | None | object = _NOT_FETCHED
         if osm_net is not None and options.network and not osm_net.nodes:
             # The tile fallback knows no tagged nodes: take the junction controls from the
@@ -2693,7 +2898,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         net: RoadNetwork | None = None
         if osm_net is not None and options.network:
             progress("Building side roads, junctions and roundabouts", 0.3)
-            net = _network(geo, osm_net, ends, options, urban_ctx, walk_index)
+            width_fix = side_width_fn(aerial, edge_fix) if edge_fix is not None else None
+            net = _network(geo, osm_net, ends, options, urban_ctx, walk_index, width_fix)
             geo.model = net.model  # heights moved onto roundabout planes
         m = geo.model
         progress("Building the road and terrain", 0.35)
@@ -2734,6 +2940,19 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         terrain = _bridges(geo, terrain, options, road_height, sc)
         ground = _ground_fn(terrain, road_height)
         sc.ground = ground
+        if aerial is not None:
+            progress("Draping the aerial photo", 0.5)
+            t0 = time.perf_counter()
+            paved = corridor_polygon(m, m.outer)
+            if net is not None and not net.paved.is_empty:
+                paved = shapely.union(paved, net.paved)
+            sc.drape = plan_drape(aerial, terrain.points, terrain.triangles, terrain.near,
+                                  m.centre[:, [0, 2]], m.outer, m.s, paved)  # fmt: skip
+            if sc.drape.failed == len(sc.drape.tiles):
+                warnings.warn("aerial photo unavailable for the terrain; the ground keeps its "
+                              "painted look", stacklevel=1)  # fmt: skip
+                sc.drape = None
+            t_aerial += time.perf_counter() - t0
         walls = wall_meshes(lines, ground, road_fn=road_height)
         if net is not None:
             sc.network = net
@@ -2749,6 +2968,26 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if options.buildings:
             progress("Placing buildings", 0.55)
             _buildings(geo, ground, corridor, canopy, options, track_id, sc)
+            if aerial is not None and options.aerial.roofs and sc.buildings:
+                t0 = time.perf_counter()
+                sc.aerial["roofs"] = roof_styles(sc.buildings, aerial, _roof_palette())
+                t_aerial += time.perf_counter() - t0
+        if aerial is not None:
+            sc.aerial |= {
+                "quality": options.aerial.quality,
+                "colours": options.aerial.colours,
+                "tiles": len(sc.drape.tiles) if sc.drape else 0,
+                "tiles_missing": sc.drape.failed if sc.drape else 0,
+                "texture_mb": round(sc.drape.texture_bytes() / 1e6, 2) if sc.drape else 0.0,
+                "requests": aerial.src.requests,
+                "cached": aerial.src.cached,
+                "downloaded_mb": round(aerial.src.bytes / 1e6, 1),
+                "seconds": round(t_aerial, 1),
+            }
+            if edge_fix is not None:
+                sc.aerial["edges"] = edge_fix.stats()
+            if sc.drape is not None or edge_fix is not None:
+                sc.attributions.append(AERIAL_ATTRIBUTION)
         if net is not None:  # driveways need the placed houses
             roads = _driveways(net, m, ground, options, sc, roads, geo.paint, geo.section)
             street_items += net.street_items(ground)
