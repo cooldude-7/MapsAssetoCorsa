@@ -605,7 +605,8 @@ class BuildResult:
                         f"signals  {sg['junctions']} junctions, {sg['approaches']} approaches: "
                         f"{sg['poles']} poles, {sg['heads']} heads ({sg['arrow_heads']} "
                         f"left arrows), {sg['ped_heads']} pedestrian heads "
-                        f"({sg['ped_posts']} posts); stop signs dropped: {sg['stops_dropped']}; "
+                        f"({sg['ped_posts']} posts), {sg.get('lane_signs', 0)} lane signs; "
+                        f"stop signs dropped: {sg['stops_dropped']}; "
                         f"at {', '.join(f'{v:.0f}' for v in sg.get('stations', []))} m"
                     )
             ae = sc.get("aerial") or {}
