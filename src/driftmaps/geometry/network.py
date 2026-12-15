@@ -763,6 +763,7 @@ class RoadNetwork:
     footprint: shapely.Geometry = field(default_factory=shapely.Polygon)  # terrain holes
     paved: shapely.Geometry = field(default_factory=shapely.Polygon)  # drivable network area
     islands: list[shapely.Geometry] = field(default_factory=list)
+    medians: list[shapely.Geometry] = field(default_factory=list)  # divided roads' medians
     island_walls: list[np.ndarray] = field(default_factory=list)  # closed (K, 2) rings
     edge_points: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
     height: HeightField | None = None
@@ -1532,6 +1533,7 @@ def build_network(
     net.urban_bands, net.urban_base, net.route_urban_seg = bands, urban_base, route_useg
     net.paved = _union([paved_all, islands_all, *bands.values()])
     net.islands = islands
+    net.medians = [p for p, _ in medians]
     net.polygons = {
         "asphalt": asphalt,
         "gravel": _union([gravel_road, shoulder_all]),

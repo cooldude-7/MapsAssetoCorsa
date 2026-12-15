@@ -407,6 +407,22 @@ BANDS: tuple[tuple[str, str, int], ...] = (
 BAND_SEG_M = 3.0  # longest boundary edge of the bands
 
 
+def _difference(a: shapely.Geometry, b: shapely.Geometry) -> shapely.Geometry:
+    """a - b, robust to GEOS topology errors on nearly coincident edges (Oakville,
+    2026-12-15: "side location conflict"): retried on repaired and slightly grown
+    geometry, else snap-rounded to 1 cm; a last failure keeps `a`."""
+    for attempt in (
+        lambda: a.difference(b),
+        lambda: shapely.make_valid(a).difference(shapely.make_valid(b).buffer(0.002)),
+        lambda: shapely.difference(a.buffer(0), b.buffer(0.005), grid_size=0.01),
+    ):
+        try:
+            return attempt()
+        except shapely.errors.GEOSException:
+            continue
+    return a
+
+
 def urban_bands(
     base: shapely.Geometry,
     exclude: shapely.Geometry,
@@ -420,12 +436,15 @@ def urban_bands(
     offs, _ = section_offsets(sidewalk_m)
     # Simplified once (5 cm), so neighbouring bands share the very same boundary vertices.
     rings = [base] + [base.buffer(float(offs[i]), quad_segs=6).simplify(0.05) for _, _, i in BANDS]
+    # A 5 cm simplification can fold a narrow neck into a bow tie (GEOS then refuses the
+    # difference: "side location conflict", Oakville 2026-12-15): repaired with buffer(0).
+    rings = [r if r.is_valid else r.buffer(0) for r in rings]
     out: dict[str, shapely.Geometry] = {}
     taken = exclude.buffer(0.01) if exclude is not None and not exclude.is_empty else None
     for k, (name, _, _) in enumerate(BANDS):
         band = rings[k + 1].difference(rings[k])
         if taken is not None:
-            band = band.difference(taken)
+            band = _difference(band, taken)
         out[name] = band
     if no_walk is not None and not no_walk.is_empty and not out["walk"].is_empty:
         grass = out["walk"].intersection(no_walk)

@@ -76,6 +76,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from driftmaps.ac.furniture_textures import (
+    ADVISORY,
     MAX_NAMES,
     SPEEDS,
     WOOD,
@@ -98,15 +99,22 @@ from driftmaps.geometry.signals import (
     plan_signals,
 )
 from driftmaps.geometry.street_items import (
+    ALIGNMENT_SIGNS,
     HYDRANT,
     LIGHT_STREET,
     MAILBOX,
     POLE_UTILITY,
+    SIGN_ADVISORY,
     SIGN_ALL_WAY,
     SIGN_CHEVRON_LEFT,
     SIGN_CHEVRON_RIGHT,
     SIGN_DEAD_END,
+    SIGN_DO_NOT_ENTER,
     SIGN_KEEP_RIGHT,
+    SIGN_LANE,
+    SIGN_NO_EXIT,
+    SIGN_ONE_WAY_LEFT,
+    SIGN_ONE_WAY_RIGHT,
     SIGN_ROUNDABOUT_AHEAD,
     SIGN_SPEED_LIMIT,
     SIGN_STOP,
@@ -208,6 +216,9 @@ class FurniturePlan:
     signals: SignalPlan = field(default_factory=SignalPlan)  # signalised junctions, poles
     stops_under_signals: int = 0  # stop / yield signs dropped from signalised approaches
     signal_stations: list[float] = field(default_factory=list)  # metres from the start (A)
+    # `geometry.standard_signs`: rule-made standard signs per kind, and those replaced by a
+    # measured sign of their family ("replaced:<family>")
+    standard: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -254,8 +265,20 @@ def _source_rank(source: str) -> int:
 
 def _dedupe_group(kind: str) -> str:
     """Kinds that are one thing for de-duplication (a speed sign is one sign, whatever the
-    number reads)."""
-    return SIGN_SPEED_LIMIT if kind.startswith(SIGN_SPEED_LIMIT) else kind
+    number reads; a curve warning is one, whichever symbol; NO EXIT and DEAD END are one)."""
+    if kind.startswith(SIGN_SPEED_LIMIT):
+        return SIGN_SPEED_LIMIT
+    if kind.startswith(SIGN_ADVISORY):
+        return SIGN_ADVISORY
+    if kind.startswith(SIGN_LANE):
+        return SIGN_LANE
+    if kind in (SIGN_ONE_WAY_LEFT, SIGN_ONE_WAY_RIGHT):
+        return SIGN_ONE_WAY_LEFT
+    if kind == SIGN_NO_EXIT:
+        return SIGN_DEAD_END
+    if any(kind.startswith(b) for b in ALIGNMENT_SIGNS):
+        return "sign:alignment"
+    return kind
 
 
 # Mapillary class -> item kind (None: not rendered). Speed limits: `regulatory` only (a
@@ -271,12 +294,31 @@ _MLY_PREFIX: tuple[tuple[str, str], ...] = (
     ("warning--roundabout--", SIGN_ROUNDABOUT_AHEAD),
     ("warning--dead-end--", SIGN_DEAD_END),
     ("information--dead-end--", SIGN_DEAD_END),
+    ("warning--curve-left--", "sign:curve_left"),
+    ("warning--curve-right--", "sign:curve_right"),
+    ("warning--turn-left--", "sign:turn_left"),
+    ("warning--turn-right--", "sign:turn_right"),
+    ("warning--double-curve-first-left--", "sign:reverse_curve_left"),
+    ("warning--double-curve-first-right--", "sign:reverse_curve_right"),
+    ("warning--double-turn-first-left--", "sign:reverse_turn_left"),
+    ("warning--double-turn-first-right--", "sign:reverse_turn_right"),
+    ("warning--winding-road-first-left--", "sign:winding_left"),
+    ("warning--winding-road-first-right--", "sign:winding_right"),
+    ("regulatory--one-way-left--", SIGN_ONE_WAY_LEFT),
+    ("regulatory--one-way-right--", SIGN_ONE_WAY_RIGHT),
+    ("regulatory--no-entry--", SIGN_DO_NOT_ENTER),
+    ("regulatory--turn-left--", f"{SIGN_LANE}:left"),
+    ("regulatory--turn-right--", f"{SIGN_LANE}:right"),
+    ("regulatory--go-straight-or-turn-left--", f"{SIGN_LANE}:through_left"),
+    ("regulatory--go-straight-or-turn-right--", f"{SIGN_LANE}:through_right"),
+    ("regulatory--turn-left-or-turn-right--", f"{SIGN_LANE}:left_right"),
     ("object--support--utility-pole", POLE_UTILITY),
     ("object--street-light", LIGHT_STREET),
     ("object--fire-hydrant", HYDRANT),
     ("object--mailbox", MAILBOX),
 )
 _MLY_SPEED = re.compile(r"^regulatory--maximum-speed-limit-(\d+)--")
+_MLY_ADVISORY = re.compile(r"^complementary--maximum-speed-limit-(\d+)--")
 
 
 def mapillary_kind(value: str) -> str | None:
@@ -284,6 +326,9 @@ def mapillary_kind(value: str) -> str | None:
     m = _MLY_SPEED.match(value)
     if m:
         return f"{SIGN_SPEED_LIMIT}:{int(m.group(1))}"
+    m = _MLY_ADVISORY.match(value)
+    if m:
+        return f"{SIGN_ADVISORY}:{int(m.group(1))}"
     for prefix, kind in _MLY_PREFIX:
         if value.startswith(prefix):
             return kind
@@ -1208,6 +1253,8 @@ def plan_furniture(
     urban: np.ndarray | None = None,
     town_at: Callable[[np.ndarray], bool] | None = None,
     signal_nodes: Collection[int] = (),
+    network=None,
+    route_oneway: np.ndarray | None = None,
 ) -> FurniturePlan:
     """Every street item for the track (see the module notes), de-duplicated, with the pole
     wires and the route's markings. `coverage` is Mapillary's photo positions (N, 2) lon/lat
@@ -1217,7 +1264,9 @@ def plan_furniture(
     route's lanes (stop lines across the approach lanes only, turn arrows per lane); `urban`
     (N,) lets town junctions of arterials be signalized (`street_items.approach_stops`);
     `town_at(xz)` True in a town (no rule-made chevrons there); `signal_nodes` route nodes the
-    network knows to be signalised (besides OSM signal nodes and Mapillary traffic lights)."""
+    network knows to be signalised (besides OSM signal nodes and Mapillary traffic lights).
+    With `network` (`geometry.network.RoadNetwork`) and the route's `route_oneway` (N,), the
+    standard signs are filled in last (`geometry.standard_signs`)."""
     o = options or FurnitureOptions()
     s_range = s_range or (float(model.s[0]), float(model.s[-1]))
     way_id = np.asarray(way_id if way_id is not None else np.zeros(0), np.int64)
@@ -1260,13 +1309,30 @@ def plan_furniture(
     pl.items = dedupe(pl.items, o.dedupe_m, pole_radius_m=o.pole_dedupe_m, sides=sides(pl.items))
     _signals(pl, juncs, osm, list(mapillary), surf, signal_nodes)
     stats += clear(first=False)  # what the pole lines put on a side road or junction
+    if network is not None:
+        from driftmaps.geometry.standard_signs import standard_signs
+
+        def clear_new(its: list[StreetItem]) -> list[StreetItem]:
+            res = clear_items(
+                its, surf, ground, sign_gap_m=o.sign_edge_gap_m, pole_edge_m=POLE_EDGE_M,
+                plate_width=lambda k: 0.1 if k == SIGN_STREET_NAME else _plate_size(k, None)[0],
+                first=False,
+            )  # fmt: skip
+            stats.update(res.stats)
+            return res.items
+
+        new, std = standard_signs(pl, network, route_oneway=route_oneway, clear=clear_new,
+                                  group=_dedupe_group)  # fmt: skip
+        pl.items += new
+        pl.plan.standard = dict(sorted(std.items()))
     pl.items = _attach_lights(pl.items)
     plan = pl.plan
     plan.items = pl.items
     plan.clearance = dict(sorted(stats.items())) | _on_surface(plan.items, surf)
     plan.markings = _dedupe_markings(pl.markings)
     for it in plan.items:
-        kind = _dedupe_group(it.kind) if it.kind.startswith(SIGN_SPEED_LIMIT) else it.kind
+        grouped = it.kind.startswith((SIGN_SPEED_LIMIT, SIGN_ADVISORY))
+        kind = _dedupe_group(it.kind) if grouped else it.kind
         plan.counts.setdefault(kind, {})
         plan.counts[kind][it.source] = plan.counts[kind].get(it.source, 0) + 1
     for mk in plan.markings:
@@ -1482,6 +1548,18 @@ def _plate_size(kind: str, speed: int | None) -> tuple[float, float]:
         return 0.6, 0.2
     if kind == SIGN_STREET_NAME:
         return 1.2, 0.2
+    # The standard signs (`geometry.standard_signs`; OTM Book 5 / 6 conventional sizes):
+    # alignment diamonds and NO EXIT as the other diamonds, the Wa-7t tab 450 (600 at 70 km/h
+    # and up, ASSUMED to match the 750 diamond), Rb-21 900 x 300, Rb-19 600 x 600, lane
+    # designation 600 x 750 (ground mounted).
+    if kind.startswith(SIGN_ADVISORY):
+        return (0.6, 0.6) if fast else (0.45, 0.45)
+    if kind == SIGN_NO_EXIT or any(kind.startswith(b) for b in ALIGNMENT_SIGNS):
+        return (0.75, 0.75) if fast else (0.6, 0.6)
+    if kind in (SIGN_ONE_WAY_LEFT, SIGN_ONE_WAY_RIGHT):
+        return 0.9, 0.3
+    if kind.startswith(SIGN_LANE):
+        return 0.6, 0.75
     return 0.6, 0.6
 
 
@@ -1511,7 +1589,34 @@ def _face(kind: str) -> tuple[str, str, bool] | None:
         except ValueError:
             return None
         return (f"speed_limit:{v}", "rect", False) if v in SPEEDS else None
+    for base in ALIGNMENT_SIGNS:
+        if kind in (base + "_left", base + "_right"):
+            return base.split(":", 1)[1], "diamond", kind.endswith("_right")
+    if kind == SIGN_NO_EXIT:
+        return "no_exit", "diamond", False
+    if kind == SIGN_DO_NOT_ENTER:
+        return "do_not_enter", "rect", False
+    if kind == SIGN_ONE_WAY_LEFT:
+        return "one_way_left", "rect", False
+    if kind == SIGN_ONE_WAY_RIGHT:
+        return "one_way_right", "rect", False
+    if kind.startswith(SIGN_ADVISORY + ":"):
+        try:
+            v = int(kind.rsplit(":", 1)[1])
+        except ValueError:
+            return None
+        return (f"advisory:{v}", "rect", False) if v in ADVISORY else None
+    if kind.startswith(SIGN_LANE + ":"):
+        code = kind.split(":")[2]
+        mirrored = code in ("right", "through_right")
+        base = {"right": "left", "through_right": "through_left"}.get(code, code)
+        return f"lane:{base}", "rect", mirrored
     return None
+
+
+def _is_tab(kind: str) -> bool:
+    """A tab below the main sign on its post (ALL WAY, the advisory speed)."""
+    return kind == SIGN_ALL_WAY or kind.startswith(SIGN_ADVISORY)
 
 
 class _Builder:
@@ -1686,9 +1791,9 @@ class _Renderer:
     # -- signs ----------------------------------------------------------------------------------
 
     def sign_post(self, base: np.ndarray, facing: np.ndarray, stack: list[StreetItem],
-                  speed: int | None, post: bool = True) -> None:  # fmt: skip
+                  speed: int | None, post: bool = True) -> float:  # fmt: skip
         """One post carrying `stack` (top first): plates with grey backs. `post` False: the
-        plates go on a post already drawn (a back-to-back pair)."""
+        plates go on a post already drawn (a back-to-back pair). Returns the post's top."""
         c = self.cell(base[0], base[2])
         f3 = np.array([facing[0], 0.0, facing[1]])
         right = np.cross(_UP, f3)  # viewer's right when facing the sign
@@ -1712,24 +1817,37 @@ class _Renderer:
                 c.signs.polygon(pts, f3, _face_uv(face[0], face[1], face[2]))
             c.furn.polygon(pts - f3 * 0.006, -f3, self.back)
             y -= 0.03
+        return top
 
-    def street_name(self, it: StreetItem) -> None:
-        idx = self.names.get(it.text)
-        base = np.array(it.position)
-        c = self.cell(base[0], base[2])
-        f3 = np.array([it.facing[0], 0.0, it.facing[1]])
-        right = np.cross(_UP, f3)
-        c.furn.prism(base + np.array([0.0, -0.4, 0.0]), 3.25, 0.04, 0.04, 4, self.metal, top=True)
-        if idx is None:
+    def street_names(self, blades: list[StreetItem], host_top: float | None) -> None:
+        """Street name blades on one post, one per street, the first on top, crossed at the
+        angle of their streets (Ontario practice: both names at a corner, on the stop sign's
+        post where there is one: `host_top` is that post's top, else a 3.1 m post of its own
+        (blades 2.6-3.0 m up, above the 2.1 m pedestrian clearance; ASSUMED)."""
+        blades = [it for it in blades if self.names.get(it.text) is not None]
+        if not blades:
             return
-        w, h = _plate_size(SIGN_STREET_NAME, None)
-        w = min(1.5, max(0.8, 0.09 * len(it.text) + 0.2))
-        centre = base + np.array([0.0, 2.75, 0.0])
-        local = _SHAPES["rect"] * np.array([w, h])
-        for sgn in (1.0, -1.0):  # readable from both sides
-            pts = centre + sgn * f3 * 0.02 + sgn * local[:, :1] * right + local[:, 1:] * _UP
-            uv = _face_uv("", "rect", False, idx)
-            c.signs.polygon(pts, sgn * f3, uv)
+        base = np.array(blades[0].position, float)
+        c = self.cell(base[0], base[2])
+        _, h = _plate_size(SIGN_STREET_NAME, None)
+        gap = 0.03
+        bottom = (host_top + 0.06) if host_top is not None else base[1] + 2.6
+        top = bottom + len(blades) * (h + gap)
+        start = (host_top - 0.05) if host_top is not None else base[1] - 0.4
+        c.furn.prism(np.array([base[0], start, base[2]]), top - start + 0.02, 0.035, 0.035, 4,
+                     self.metal, top=True)  # fmt: skip
+        y = top
+        for it in blades:
+            y -= h + gap
+            f3 = np.array([it.facing[0], 0.0, it.facing[1]])
+            right = np.cross(_UP, f3)
+            w = min(1.5, max(0.8, 0.075 * len(it.text) + 0.25))
+            centre = np.array([base[0], y + h / 2, base[2]])
+            local = _SHAPES["rect"] * np.array([w, h])
+            uv = _face_uv("", "rect", False, self.names[it.text])
+            for sgn in (1.0, -1.0):  # readable from both sides
+                pts = centre + sgn * f3 * 0.02 + sgn * local[:, :1] * right + local[:, 1:] * _UP
+                c.signs.polygon(pts, sgn * f3, uv)
 
     # -- poles, lights, signals -----------------------------------------------------------------
 
@@ -1934,18 +2052,36 @@ def furniture_meshes(
         else:
             posts.append([it])
     drawn: list[np.ndarray] = []  # posts already standing (back-to-back plates share one)
+    tops: list[tuple[np.ndarray, float]] = []
     for grp in posts:
-        grp.sort(key=lambda it: it.kind == SIGN_ALL_WAY)  # tabs below the main sign
+        grp.sort(key=lambda it: _is_tab(it.kind))  # tabs below the main sign
         g = grp[0]
         base = np.array(g.position, float)
         speed = speed_at(base[[0, 2]]) if speed_at is not None else None
         shared = any(float(np.hypot(*(d[[0, 2]] - base[[0, 2]]))) < 0.3 for d in drawn)
-        r.sign_post(base, np.array(g.facing, float), grp, speed, post=not shared)
+        top = r.sign_post(base, np.array(g.facing, float), grp, speed, post=not shared)
         if not shared:
             drawn.append(base)
+        tops.append((base[[0, 2]], top))
+    # Street name blades: grouped per post, on a sign post standing there (its top) if any.
+    name_posts: list[list[StreetItem]] = []
+    for it in items:
+        if it.kind != SIGN_STREET_NAME:
+            continue
+        for grp in name_posts:
+            if math.hypot(grp[0].position[0] - it.position[0],
+                          grp[0].position[2] - it.position[2]) < 0.3:  # fmt: skip
+                grp.append(it)
+                break
+        else:
+            name_posts.append([it])
+    for grp in name_posts:
+        p = np.array([grp[0].position[0], grp[0].position[2]])
+        host = [t for q, t in tops if float(np.hypot(*(q - p))) < 0.8]
+        r.street_names(grp, max(host) if host else None)
     for it in items:
         if it.kind == SIGN_STREET_NAME:
-            r.street_name(it)
+            continue
         elif it.kind == LIGHT_STREET:
             st, off, inside = frame.project(np.array([[it.position[0], it.position[2]]]))
             toward = (
@@ -1992,12 +2128,12 @@ def furniture_meshes(
 
 
 def street_names(items: Sequence[StreetItem], signals: SignalPlan | None = None) -> dict[str, int]:
-    """Atlas index per street name on the blades and the signal mast arms (the first
-    MAX_NAMES names, sorted)."""
-    names = {it.text for it in items if it.kind == SIGN_STREET_NAME and it.text}
-    names |= {p.name for p in (signals.poles if signals is not None else ()) if p.name}
-    names = sorted(names)
-    return {n: k for k, n in enumerate(names[:MAX_NAMES])}
+    """Atlas index per street name on the blades and the signal mast arms: at most MAX_NAMES
+    names, the ones on the most blades and arms first (then by name)."""
+    count: Counter = Counter(it.text for it in items if it.kind == SIGN_STREET_NAME and it.text)
+    count.update(p.name for p in (signals.poles if signals is not None else ()) if p.name)
+    names = sorted(count, key=lambda n: (-count[n], n))[:MAX_NAMES]
+    return {n: k for k, n in enumerate(sorted(names))}
 
 
 # --------------------------------------------------------------------------------------------

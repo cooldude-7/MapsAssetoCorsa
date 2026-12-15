@@ -563,6 +563,12 @@ class BuildResult:
                     f"{fu['mapillary_used']} items, photos on "
                     f"{100 * fu['mapillary_photo_coverage']:.0f}% of the road"
                 )
+                st = fu.get("standard_signs") or {}
+                if st:
+                    lines.append(
+                        "standard "
+                        + ", ".join(f"{k.removeprefix('sign:')} {v}" for k, v in st.items())
+                    )
                 sg = fu.get("signals") or {}
                 if sg.get("junctions"):
                     lines.append(
@@ -2260,7 +2266,8 @@ def _furniture(
         m, geo.projection, geo.route, ground, s_range=(geo.s_a, geo.s_b), way_id=geo.way_id,
         items=street_items, osm=osm, mapillary=mly, coverage=coverage, surface=surface,
         options=options.furniture_options, lanes=geo.lane_layout, urban=geo.urban,
-        town_at=_town_at(sc), signal_nodes=_signal_nodes(sc),
+        town_at=_town_at(sc), signal_nodes=_signal_nodes(sc), network=sc.network,
+        route_oneway=geo.oneway,
     )  # fmt: skip
     sc.furniture = plan
     names = street_names(plan.items, plan.signals)
@@ -2439,6 +2446,7 @@ def _furniture_stats(sc: _Scenery) -> dict:
         "route_controls": [c for c in plan.controls if c["control"]],
         "mapillary_driveways": plan.driveways,
         "clearance": plan.clearance,
+        "standard_signs": plan.standard,
         "signals": plan.signals.stats()
         | {"stops_dropped": plan.stops_under_signals, "stations": plan.signal_stations},
     }

@@ -38,6 +38,9 @@ Highway Traffic Act s.124 and OTM Book 12), the rest ASSUMED:
   them (`SignalPole.right_arm`); heads that no pole reaches are left out.
 - A street name sign (white on green, the furniture atlas's blades) on each mast arm, naming
   the street the approach crosses.
+- Lane designation signs (OTM Book 5 Rb-41 / Rb-42 style, 750 x 900 overhead, ASSUMED size)
+  hang from the arm beside the head of every lane whose `turn:lanes` designation is not plain
+  through (left only, through or left, ...), on the side away from the pole.
 - Pedestrian signals: at both ends of a crosswalk across every leg (centred 2.5 m beyond the
   crossing road's edge: a 3 m crosswalk 1 m out, intersections.md §3), a countdown head
   (bottom `PED_HEAD_M`, 2.75 m, §3.6.4) facing across the street, on the corner pole when one
@@ -94,6 +97,8 @@ CROSSWALK_SETBACK_M = 2.5  # crosswalk centre this far beyond the crossing road'
 HEAD_W, HEAD_H, HEAD_D = 0.36, 1.10, 0.24  # 3-section 300 mm head housing
 PLATE_W, PLATE_H, PLATE_BORDER = 0.66, 1.36, 0.075  # backplate and its yellow border
 LANE_W = (2.8, 3.75)  # lane width clamp
+LANE_SIGN_W, LANE_SIGN_H = 0.75, 0.9  # overhead lane designation sign (ASSUMED)
+LANE_SIGN_OFF_M = 1.2  # its centre beside the lane's head, away from the pole
 _UP = np.array([0.0, 1.0, 0.0])
 
 
@@ -125,6 +130,16 @@ def _turns(value: str | None) -> list[str] | None:
     if not value:
         return None
     return [lane.strip() for lane in str(value).split("|")]
+
+
+def approach_turns(tags: Mapping[str, str], toward: bool | None) -> list[str] | None:
+    """The `turn:lanes` values (left to right) of the lanes arriving on a way, or None."""
+    if str(tags.get("oneway", "")) in ("yes", "1", "true", "-1"):
+        return _turns(tags.get("turn:lanes"))
+    tf, tb = _turns(tags.get("turn:lanes:forward")), _turns(tags.get("turn:lanes:backward"))
+    if toward is None:
+        return max((tf or [], tb or []), key=lambda t: sum("left" in x for x in t)) or None
+    return tf if toward else tb
 
 
 def approach_lanes(tags: Mapping[str, str], toward: bool | None) -> tuple[int, int]:
@@ -221,6 +236,7 @@ class SignalPole:
     post: bool = False
     right_arm: bool = False  # a median pole: the arm reaches right over the approach
     median_lat: float | None = None  # where this approach's median pole stands (divided road)
+    lane_signs: list[tuple[float, str]] = field(default_factory=list)  # (offset, lane code)
 
     def arm_heads(self, xz: np.ndarray) -> list[tuple[float, str]]:
         """(distance along the arm, kind) of the heads an arm on a pole at `xz` reaches."""
@@ -231,6 +247,16 @@ class SignalPole:
         sgn = -1.0 if self.right_arm else 1.0
         out = [(sgn * (lat - off), kind) for off, kind in self.heads]
         return [(a, k) for a, k in out if 0.6 <= a <= MAX_ARM_M]
+
+    def arm_lane_signs(self, xz: np.ndarray) -> list[tuple[float, str]]:
+        """(distance along the arm, lane code) of the lane designation signs it carries."""
+        if self.post or self.axis is None:
+            return []
+        r = _right(_unit(self.axis))
+        lat = float((np.asarray(xz, np.float64)[:2] - self.origin) @ r)
+        sgn = -1.0 if self.right_arm else 1.0
+        out = [(sgn * (lat - off) + LANE_SIGN_OFF_M, c) for off, c in self.lane_signs]
+        return [(a, c) for a, c in out if 0.6 + LANE_SIGN_OFF_M <= a <= MAX_ARM_M + 1.5]
 
 
 @dataclass
@@ -250,6 +276,7 @@ class SignalPlan:
             "heads": sum(len(p.heads) + len(p.side) for p in arms),
             "arrow_heads": sum(1 for p in arms for _, k in p.heads if k == "left"),
             "ped_heads": sum(len(p.ped) for p in self.poles),
+            "lane_signs": sum(len(p.lane_signs) for p in arms),
             "push_buttons": sum(len(p.buttons) for p in self.poles),
         }
 
@@ -291,6 +318,23 @@ def _lane_offsets(leg: SignalApproach) -> list[tuple[float, str]]:
     return [(start + (i + 0.5) * w, k) for i, k in enumerate(kinds)]
 
 
+def _lane_sign_offsets(leg: SignalApproach) -> list[tuple[float, str]]:
+    """(lateral offset, lane code) of the overhead lane designation signs: one per lane with
+    a head (`_lane_offsets`, right-only lanes have none) whose designation is not plain
+    through, in `turn:lanes` order (module notes)."""
+    from driftmaps.geometry.street_items import lane_code
+
+    turns = approach_turns(leg.tags, leg.toward)
+    if not turns:
+        return []
+    codes = [lane_code(t) for t in turns]
+    codes = [c for c in codes if c != "right"]
+    offs = _lane_offsets(leg)
+    if len(codes) != len(offs):
+        return []
+    return [(o, c) for (o, _), c in zip(offs, codes, strict=True) if c not in (None, "through")]
+
+
 def plan_junction(
     node: int, centre: np.ndarray, legs: Sequence[SignalApproach]
 ) -> tuple[list[SignalPole], float]:
@@ -325,6 +369,7 @@ def plan_junction(
             origin=c,
             axis=t,
             heads=heads,
+            lane_signs=_lane_sign_offsets(leg),
             name=name,
             go=leg.on_route,
             median_lat=lo_lane - MEDIAN_POLE_M if median else None,
@@ -611,6 +656,7 @@ def draw_pole(
     r = _right(t)
     sgn = 1.0 if pole.right_arm else -1.0  # the arm reaches left (corner) or right (median)
     lanes = pole.arm_heads(pxz)
+    lane_signs = pole.arm_lane_signs(pxz) if lanes else []
     hxz = [pxz + sgn * r * along for along, _ in lanes]
     # The road under the heads (never more than 3 m off the pole's ground: another road's
     # deck or a bad lookup must not stretch the pole).
@@ -625,7 +671,7 @@ def draw_pole(
     if lanes:
         sign_w = float(np.clip(0.11 * len(pole.name) + 0.5, 1.2, 2.4)) if pole.name else 0.0
         near = min(a for a, _ in lanes) - HEAD_W  # free arm between the pole and the 1st head
-        far = max(a for a, _ in lanes) + 0.5
+        far = max([a for a, _ in lanes] + [a + LANE_SIGN_W / 2 for a, _ in lane_signs]) + 0.5
         sign_at = None
         if sign_w:
             if near >= sign_w + 0.6:
@@ -640,6 +686,16 @@ def draw_pole(
             hc = p0 + a3 * along - _UP * (0.25 + HEAD_H / 2)
             cell.furn.box(p0 + a3 * along - _UP * 0.12, (0.06, 0.24, 0.06), a3, metal)  # hanger
             _vehicle_head(cell, hc, f2, kind, pole.go)
+        for along, code in lane_signs:
+            mirrored = code in ("right", "through_right")
+            base_code = {"right": "left", "through_right": "through_left"}.get(code, code)
+            u0, v0, u1, v1 = sign_tile(f"lane:{base_code}").uv
+            uv = (u1, v0, u0, v1) if mirrored else (u0, v0, u1, v1)
+            sc = p0 + a3 * along - _UP * (0.14 + LANE_SIGN_H / 2)
+            right = np.cross(_UP, f3)
+            _quad_uv(cell.signs, sc + f3 * 0.03, right, _UP, LANE_SIGN_W, LANE_SIGN_H, f3, uv)
+            _quad_uv(cell.furn, sc + f3 * 0.02, right, _UP, LANE_SIGN_W, LANE_SIGN_H, -f3,
+                     swatch_uv("sign_back"))  # fmt: skip
         idx = names.get(pole.name) if pole.name else None
         if sign_at is not None and idx is not None:
             sc = p0 + a3 * sign_at - _UP * (0.1 + 0.25)

@@ -28,11 +28,58 @@ SIGN_CHEVRON_RIGHT = "sign:chevron_right"
 SIGN_DEAD_END = "sign:dead_end"
 SIGN_SPEED_LIMIT = "sign:speed_limit"  # + ":<km/h>"
 SIGN_STREET_NAME = "sign:street_name"  # `text` holds the name
+# Standard signs filled in by rule (`geometry.standard_signs`). Alignment warnings come in a
+# left and a right version (the direction of the first bend): "<base>_left|_right".
+SIGN_TURN = "sign:turn"  # Wa-1
+SIGN_CURVE = "sign:curve"  # Wa-2
+SIGN_REVERSE_TURN = "sign:reverse_turn"  # Wa-3
+SIGN_REVERSE_CURVE = "sign:reverse_curve"  # Wa-4
+SIGN_WINDING = "sign:winding"  # Wa-5
+ALIGNMENT_SIGNS = (SIGN_TURN, SIGN_CURVE, SIGN_REVERSE_TURN, SIGN_REVERSE_CURVE, SIGN_WINDING)
+SIGN_ADVISORY = "sign:advisory"  # Wa-7t tab, + ":<km/h>"
+SIGN_ONE_WAY_LEFT = "sign:one_way_left"  # Rb-21, the arrow pointing left as seen
+SIGN_ONE_WAY_RIGHT = "sign:one_way_right"
+SIGN_DO_NOT_ENTER = "sign:do_not_enter"  # Rb-19
+SIGN_NO_EXIT = "sign:no_exit"
+SIGN_LANE = "sign:lane"  # lane designation, + ":<code>[:overhead]" (code: see `lane_code`)
 POLE_UTILITY = "pole:utility"  # wooden hydro pole
 LIGHT_STREET = "light:street"
 SIGNAL_TRAFFIC = "signal:traffic"
 MAILBOX = "mailbox"
 HYDRANT = "hydrant"
+
+
+def alignment_kind(base: str, left: bool) -> str:
+    """The kind of an alignment warning sign whose (first) bend turns left or right."""
+    return f"{base}_{'left' if left else 'right'}"
+
+
+def lane_code(turn: str) -> str | None:
+    """The lane designation sign of one `turn:lanes` value: "left", "right", "through_left",
+    "through_right", "left_right" or "through"; None for no designation (none, merges)."""
+    parts = set()
+    for t in str(turn).split(";"):
+        t = t.strip()
+        if t in ("left", "slight_left", "sharp_left"):
+            parts.add("left")
+        elif t in ("right", "slight_right", "sharp_right"):
+            parts.add("right")
+        elif t == "through":
+            parts.add("through")
+    if parts == {"left"}:
+        return "left"
+    if parts == {"right"}:
+        return "right"
+    if parts == {"through", "left"}:
+        return "through_left"
+    if parts == {"through", "right"}:
+        return "through_right"
+    if parts == {"left", "right"}:
+        return "left_right"
+    if parts == {"through"}:
+        return "through"
+    return None
+
 
 # Where an item came from, best first: a measured position beats an inferred one.
 SOURCE_PRIORITY = ("municipal", "osm", "mapillary", "rule")
@@ -94,7 +141,8 @@ def approach_stops(
     `mapped` is what the data says for this approach ("stop", "yield", "signal", "all_way"
     from OSM `highway=stop|give_way|traffic_signals`, `stop=all`, a Mapillary stop sign facing
     this approach, a municipal sign inventory); it always wins ("all_way" returns "stop").
-    Without data: an approach entering a roundabout yields; otherwise, as on Ontario roads
+    Without data: an approach entering a roundabout yields, and so does a ramp or a
+    channelized turning roadway (`_link`); otherwise, as on Ontario roads
     (Highway Traffic Act s.136/138 practice, OTM Book 5), the approach of a lower class than
     the busiest other road at the junction stops, and equal classes get no inferred control
     (all-way stops are only placed where the data says so). In a town (`urban`), a junction
@@ -109,6 +157,11 @@ def approach_stops(
         return "yield"
     if not other_highways:
         return None
+    if approach_highway.endswith("_link"):
+        # A ramp or a channelized turning roadway (OSM `*_link`) merging into the road it
+        # serves yields (OTM Book 5 Ra-2: at channelized right turns and where a ramp joins
+        # a road without an acceleration lane; ASSUMED for every link without data).
+        return "yield"
     if urban and signalized(approach_highway, other_highways if crossing is None else crossing):
         return "signal"
     if highway_rank(approach_highway) < max(highway_rank(h) for h in other_highways):

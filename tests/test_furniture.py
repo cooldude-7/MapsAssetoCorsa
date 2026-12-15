@@ -288,7 +288,7 @@ def test_parse_speed_and_mapillary_classes():
     assert fu.parse_speed("signals") is None and fu.parse_speed(None) is None
     assert fu.mapillary_kind("regulatory--maximum-speed-limit-70--g3") == "sign:speed_limit:70"
     assert fu.mapillary_kind("regulatory--stop--g1") == SIGN_STOP
-    assert fu.mapillary_kind("complementary--maximum-speed-limit-40--g1") is None
+    assert fu.mapillary_kind("complementary--maximum-speed-limit-40--g1") == "sign:advisory:40"
     assert fu.mapillary_kind("object--support--utility-pole") == POLE_UTILITY
 
 
@@ -342,12 +342,12 @@ def test_markings_lie_on_the_road():
 
 def test_atlas_draws_the_faces():
     img = furniture_atlas(["Appleby Line"])
-    assert img.size == (ATLAS_SIZE, ATLAS_SIZE)
+    assert img.size == (ATLAS_SIZE, 2 * ATLAS_SIZE)
     t = sign_tile("stop")
     r, g, b = img.getpixel((t.x + t.w // 2, t.y + t.h // 5))  # red above the legend
     assert r > 150 and g < 60 and b < 60
     tex = furniture_atlas_texture("dm_furniture.dds", ["Appleby Line"])
-    assert tex.data[:4] == b"DDS " and len(tex.data) < 800_000
+    assert tex.data[:4] == b"DDS " and len(tex.data) < 1_500_000  # 1024 x 2048 BC1 + mips
     with pytest.raises(ValueError):
         furniture_atlas_texture("x.jpg")
 
