@@ -326,6 +326,12 @@ def build(
     aerial_colours: str = typer.Option(
         "summer", help="Aerial photo colours: summer (green grass) or as-is (spring photo)."
     ),
+    lidar: bool = typer.Option(
+        True,
+        "--lidar/--no-lidar",
+        help="Lidar point clouds (Ontario, OGL-Ontario): measured roofs, real trees and the "
+        "ground near the road, where the survey covers the route.",
+    ),
     guardrails_file: Path = typer.Option(
         None,
         exists=True,
@@ -345,6 +351,7 @@ def build(
     from driftmaps.ac.track_files import make_track_id, validate_track_id
     from driftmaps.build import BuildOptions, build_track
     from driftmaps.geometry.aerial_ground import AerialOptions
+    from driftmaps.geometry.lidar_detail import LidarOptions
 
     if aerial not in ("off", "normal", "high"):
         raise typer.BadParameter("--aerial must be off, normal or high")
@@ -402,6 +409,7 @@ def build(
         route_reversed=reverse,
         offline=offline,
         aerial=AerialOptions(quality=aerial, colours=aerial_colours.replace("-", "_")),
+        lidar=LidarOptions(on=lidar),
     )
     if dem_file is not None:
         from driftmaps.elevation.sources import local_dem_source

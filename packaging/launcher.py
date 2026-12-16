@@ -8,8 +8,9 @@ console window stays open while the app runs; closing the window quits it.
 
 `--self-test` checks that the build has everything it needs (every driftmaps module, the map
 page, numpy/scipy/shapely, Pillow with FreeType, rasterio opening a GeoTIFF and reprojecting with
-PROJ's data) and exits 0 or 1; `--network` also reads a real elevation tile and OpenStreetMap
-over HTTPS. Built by packaging/acmg.spec; also runs unfrozen: `uv run python packaging/launcher.py`.
+PROJ's data, laspy/lazrs compressing and reading LAZ points) and exits 0 or 1; `--network` also
+reads a real elevation tile and OpenStreetMap over HTTPS. Built by packaging/acmg.spec; also
+runs unfrozen: `uv run python packaging/launcher.py`.
 
 While it runs, the app holds the named mutex APP_MUTEX (Windows): the installer
 (packaging/installer.iss) waits for it to go before replacing the files, and starts the app
@@ -255,6 +256,30 @@ _SELFTEST_OSM = """<?xml version='1.0' encoding='UTF-8'?>
 _SELFTEST_POLY = "t\n1\n -80.5 43.5\n -79.5 43.5\n -79.5 44.1\n -80.5 44.1\nEND\nEND\n"
 
 
+def _check_lidar() -> str:
+    """laspy + lazrs (the lidar point clouds): LAZ-compress points in memory and read them back
+    through lazrs, and load the COPC reader geo.lidar uses."""
+    import io
+
+    import laspy
+    import lazrs
+    import numpy as np
+    from laspy.copc import CopcReader, load_octree_for_query  # noqa: F401 - geo.lidar's API
+
+    las = laspy.LasData(laspy.LasHeader(point_format=6, version="1.4"))
+    las.x = np.arange(100.0)
+    las.y = np.arange(100.0) * 2
+    las.z = np.full(100, 7.5)
+    las.classification = np.full(100, 6, np.uint8)
+    buf = io.BytesIO()
+    las.write(buf, do_compress=True, laz_backend=laspy.LazBackend.Lazrs)
+    buf.seek(0)
+    back = laspy.read(buf, laz_backend=laspy.LazBackend.Lazrs)
+    if not (np.allclose(back.y, las.y) and np.all(back.classification == 6)):
+        raise RuntimeError("LAZ round trip gave nonsense")
+    return f"laspy {laspy.__version__}, lazrs ({lazrs.__name__}), LAZ round trip"
+
+
 def _check_osmium() -> str:
     """pyosmium reads an OSM file and the offline road database answers a tile from it, built
     in a child process as the app does (multiprocessing in the frozen app; the temporary
@@ -316,6 +341,7 @@ def self_test(network: bool = False) -> int:
         ("Pillow", _check_pillow),
         ("rasterio/GDAL/PROJ", _check_rasterio),
         ("pyosmium/offline roads", _check_osmium),
+        ("laspy/lazrs lidar", _check_lidar),
     ]
     if network:
         checks.append(("HTTPS (Python)", _check_https_python))

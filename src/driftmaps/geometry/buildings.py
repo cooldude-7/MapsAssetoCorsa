@@ -29,6 +29,9 @@ builders' buildings.md (2026-10-16: sources, conflation, heights, typical Ontari
    house-deep one (>= 18 m by 7-16 m, >= 180 m2) a townhouse row; only an OSM-tagged barn
    stays a barn.
 4. Heights, the first that applies (buildings.md §4):
+   - **point cloud** (`place_buildings(roof_fit=...)`, `geometry.lidar_detail`): a roof fitted
+     to the lidar points inside the footprint, when the fit is clear, sets the shape, the ridge
+     direction (along or across the long axis), eave and rise, over everything below;
    - **measured**: municipal eave + peak (Burlington EAVEHGT / PEAKHGT, Milton): the roof
      exactly; a municipal or NRCan lidar peak (`heightmax`, median +0.24 m against Burlington)
      alone: the peak, the pitch as below.
@@ -1390,6 +1393,7 @@ def place_buildings(
     report: dict[str, int] | None = None,
     areas: Sequence[tuple[shapely.Geometry, Mapping[str, str]]] | None = None,
     local_roads: Sequence[np.ndarray] | None = None,
+    roof_fit: Callable[..., object] | None = None,
 ) -> list[Building]:
     """Turn footprints into `Building`s (module docstring, steps 1-7), sorted by id.
 
@@ -1409,7 +1413,9 @@ def place_buildings(
     candidates, town, street front, landmarks, placed, budget). `areas` are OSM landuse and
     campus polygons (XZ) with their tags: what a commercial building is for (`_use`).
     Landmarks (`_landmark`) are placed whatever the budget, and cut back where they overlap
-    the road instead of dropped.
+    the road instead of dropped. `roof_fit(footprint, polygon, frame)` (frame: the minimum
+    rotated rectangle's centre, axes, half sizes) may return a roof measured from lidar points
+    (`geometry.lidar_detail.RoofFit`): it then sets the shape, ridge direction, eave and rise.
     """
     o = options or BuildingOptions()
     rep = report if report is not None else {}
@@ -1565,13 +1571,19 @@ def place_buildings(
         src, eave, rise, shape, cat = _heights(
             fp, cat, poly.area, poly.length, hw, hl / max(hw, 1e-9), lid, eroded[k], o, seed, town
         )
+        # Hook: a roof measured from the lidar point cloud (geometry.lidar_detail).
+        fit = roof_fit(fp, poly, (centre, L, S, hl, hw)) if roof_fit is not None else None
+        if fit is not None:
+            src, eave, rise, shape = "lidar_pc", fit.eave_h, fit.rise, fit.shape
+            if fit.across:  # the ridge runs along the short axis (same handedness)
+                L, S, hl, hw = S, -L, hw, hl
         if town and cat == "house" and shape == ROOF_FLAT and poly.area >= 400.0:
             cat = "commercial"  # a big flat-roofed building in town: shops, offices, a school
         use = _use(fp, cat, poly.area, 2.0 * hl, 2.0 * hw, eave, around[k])
         if use and src == "default" and shape == ROOF_FLAT:
             hosp = fp.kind == "hospital" or fp.tags.get("amenity") == "hospital"
             eave = _HOSPITAL_PEAK_M if hosp else _USE_DEFAULT_PEAK_M[use]
-        if use and fp.levels and shape == ROOF_FLAT:  # a gym or a plant room is not a storey
+        if use and fp.levels and shape == ROOF_FLAT and fit is None:  # a gym is not a storey
             eave = max(min(eave, fp.levels * _MAX_LEVEL_M + _PARAPET_M), _MIN_EAVE_M[cat])
         wall_style, roof_style = _styles(fp, cat, poly.area, shape, seed, town, use)
         roof = Roof(shape, centre, L, S, hl, hw, rise if shape != ROOF_FLAT else 0.0)

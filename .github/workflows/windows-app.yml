@@ -122,7 +122,7 @@ jobs:
       - name: Build the app (PyInstaller)
         run: uv run --locked pyinstaller --noconfirm --clean packaging/acmg.spec
 
-      - name: Self-test the app (modules, map page, rasterio/GDAL/PROJ, Pillow, pyosmium)
+      - name: Self-test the app (modules, map page, rasterio/GDAL/PROJ, Pillow, pyosmium, lazrs)
         run: .\dist\AssettoCorsaMapGenerator\AssettoCorsaMapGenerator.exe --self-test
 
       # Informational: can the frozen app reach OpenStreetMap and the elevation tiles?

@@ -189,6 +189,7 @@ from driftmaps.geo.buildings import (
     route_boxes,
     within_route,
 )
+from driftmaps.geo.lidar import LIDAR_ATTRIBUTION
 from driftmaps.geo.mapillary import (
     MAPILLARY_ATTRIBUTION,
     MapFeature,
@@ -263,6 +264,7 @@ from driftmaps.geometry.furniture import (
     street_names,
 )
 from driftmaps.geometry.lanes import PaintLine, RoadLanes, paint_lines, road_lanes, way_lanes
+from driftmaps.geometry.lidar_detail import LidarDetail, LidarOptions, open_lidar
 from driftmaps.geometry.network import (
     MATERIALS as NETWORK_MATERIALS,
 )
@@ -505,6 +507,10 @@ class BuildOptions:
     # `aerial_source`: a hook for tests (None: the Ontario ImageServer through the cache).
     aerial: AerialOptions = field(default_factory=AerialOptions)
     aerial_source: AerialSource | None = field(default=None, repr=False)
+    # Lidar point-cloud detail (geometry.lidar_detail; Ontario only): measured roofs, trees and
+    # near ground. `lidar_reader`: a hook for tests (None: the Ontario tiles through the cache).
+    lidar: LidarOptions = field(default_factory=LidarOptions)
+    lidar_reader: object | None = field(default=None, repr=False)
     # Called at each major step with a short plain-English step name and the overall progress
     # (0..1), e.g. for the local app's progress bar. None: no reports.
     progress: Callable[[str, float], None] | None = field(default=None, repr=False)
@@ -610,6 +616,18 @@ class BuildResult:
                         f"stop signs dropped: {sg['stops_dropped']}; "
                         f"at {', '.join(f'{v:.0f}' for v in sg.get('stations', []))} m"
                     )
+            li = sc.get("lidar") or {}
+            if li:  # lidar point-cloud detail (geometry.lidar_detail)
+                rf, gr = li.get("roofs") or {}, li.get("ground") or {}
+                lines.append(
+                    f"lidar    {li.get('tiles', 0)} tiles {li.get('surveys')}, "
+                    f"{li.get('points', 0):,} points, {li.get('requests', 0)} downloads "
+                    f"({li.get('downloaded_mb', 0)} MB), {li.get('cached', 0)} cached, "
+                    f"{li.get('seconds', 0)} s; roofs {rf.get('fitted', 0)} of {rf.get('of', 0)} "
+                    f"{rf.get('shapes', {})}; trees in lidar {li.get('trees_in_lidar', 0)}"
+                    + (f"; ground moved {gr.get('moved_over_30cm', 0)} of {gr.get('points', 0)} "
+                       f"points > 30 cm (p95 {gr.get('p95_shift_m')} m)" if gr else "")
+                )  # fmt: skip
             ae = sc.get("aerial") or {}
             if ae:
                 ed = ae.get("edges") or {}
@@ -1600,6 +1618,7 @@ class _Scenery:
     street_items: list[StreetItem] = field(default_factory=list)  # signs, mailboxes ...
     drape: DrapePlan | None = field(default=None, repr=False)  # aerial photo terrain tiles
     aerial: dict[str, object] = field(default_factory=dict)  # its stats
+    lidar: dict[str, object] = field(default_factory=dict)  # lidar detail stats
 
 
 def _ground_fn(terrain: Terrain, road_height: Callable[[np.ndarray], np.ndarray]):
@@ -2235,6 +2254,7 @@ def _buildings(
     options: BuildOptions,
     track_id: str,
     sc: _Scenery,
+    roof_fit: Callable[..., object] | None = None,
 ) -> None:
     osm_base = None
     if options.building_footprints is not None:
@@ -2282,6 +2302,7 @@ def _buildings(
             res.footprints, geo.projection, geo.model, ground,
             corridor=corridor, canopy=c, seed=track_id, roads=roads, landcover=landcover,
             paved=paved, report=sc.building_report, areas=areas, local_roads=local,
+            roof_fit=roof_fit,
         )  # fmt: skip
 
     try:
@@ -2504,6 +2525,7 @@ def _trees(
     options: BuildOptions,
     track_id: str,
     sc: _Scenery,
+    crowns: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
 ) -> None:
     density = max(0.0, float(options.scenery_density))
     if canopy is None or density <= 0.0:
@@ -2519,7 +2541,8 @@ def _trees(
     exclude = _tree_exclusion(geo, sc)
     try:
         sc.trees = place_trees(
-            geo.model, canopy, landcover=landcover, exclude=exclude, seed=track_id, options=vopt
+            geo.model, canopy, landcover=landcover, exclude=exclude, seed=track_id, options=vopt,
+            crowns=crowns,
         )
     except _DATA_ERRORS as e:
         warnings.warn(f"lidar canopy unavailable ({_short(e)}); no trees", stacklevel=2)
@@ -2637,6 +2660,7 @@ def _scenery_stats(sc: _Scenery, geo: TrackGeometry, extra: Mapping[str, object]
         "terrain_triangles_dropped": sc.terrain_dropped,
         "furniture": _furniture_stats(sc),
         "aerial": dict(sc.aerial),
+        "lidar": dict(sc.lidar),
     }
 
 
@@ -2915,6 +2939,15 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             net = _network(geo, osm_net, ends, options, urban_ctx, walk_index, width_fix)
             geo.model = net.model  # heights moved onto roundabout planes
         m = geo.model
+        # Hook: lidar point clouds (geometry.lidar_detail); None = off, no coverage or failed.
+        progress("Reading the lidar point clouds", 0.33)
+        lidar: LidarDetail | None = open_lidar(
+            m, geo.projection, Path(options.cache_dir or default_cache_dir()), options.lidar,
+            offline=options.offline, reader=options.lidar_reader,  # type: ignore[arg-type]
+        )  # fmt: skip
+        terrain_fn = _terrain_height_fn(geo)
+        if lidar is not None:
+            terrain_fn = lidar.terrain_fn(terrain_fn, m)
         progress("Building the road and terrain", 0.35)
         roads = build_road_meshes(
             m,
@@ -2927,7 +2960,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             m,
             roads.left_outer,
             roads.right_outer,
-            _terrain_height_fn(geo),
+            terrain_fn,
             options.terrain,
             _terrain_extra(net),
         )
@@ -2985,7 +3018,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 canopy = CanopySampler(geo.projection, cache_dir=options.cache_dir)
         if options.buildings:
             progress("Placing buildings", 0.55)
-            _buildings(geo, ground, corridor, canopy, options, track_id, sc)
+            _buildings(geo, ground, corridor, canopy, options, track_id, sc,
+                       roof_fit=lidar.roof_fit() if lidar is not None else None)
             if aerial is not None and options.aerial.roofs and sc.buildings:
                 t0 = time.perf_counter()
                 sc.aerial["roofs"] = roof_styles(sc.buildings, aerial, _roof_palette())
@@ -3017,11 +3051,17 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             _furniture(geo, item_ground, options, sc, street_items, feats)
         if options.trees:
             progress("Planting trees", 0.7)
-            _trees(geo, canopy, options, track_id, sc)
+            if lidar is None:
+                _trees(geo, canopy, options, track_id, sc)
+            else:
+                _trees(geo, lidar.tree_canopy(canopy), options, track_id, sc, lidar.crowns())
         for line in getattr(canopy, "attributions", None) or []:
             if line not in sc.attributions:  # lidar used for building heights only
                 sc.attributions.append(line)
         sc.street_items = street_items
+        if lidar is not None:
+            sc.lidar = lidar.stats(sc.buildings, sc.trees)
+            sc.attributions.append(LIDAR_ATTRIBUTION)
         progress("Adding the start, timing gates and AI line", 0.82)
         dummies = _dummies(geo, options)
         ai, ai_slice = _ai_line(geo, options)
@@ -3059,6 +3099,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     scenery_text = ""
     if sc.trees is not None and len(sc.trees):
         scenery_text += " Trees placed from NRCan lidar."
+    if sc.lidar:
+        scenery_text += " Roofs, trees and ground from Ontario lidar point clouds (OGL-Ontario)."
     if sc.buildings:
         scenery_text += " Buildings from " + _building_credit(sc) + "."
     if sc.furniture is not None and sc.furniture.mapillary_used:
