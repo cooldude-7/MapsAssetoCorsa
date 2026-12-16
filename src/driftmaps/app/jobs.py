@@ -286,6 +286,7 @@ class BuildRequest:
     aerial: str = "normal"  # aerial photo: "off" | "normal" | "high"
     aerial_colours: str = "summer"  # "summer" | "as_is"
     lidar: bool = True  # lidar point clouds: measured roofs, trees, near ground (Ontario)
+    places: bool = True  # fields, tracks, parking lots, bus stops, ponds (geometry.places)
 
 
 BUILD_START, BUILD_END = 0.02, 0.94  # build_track's 0..1 maps onto this part of the bar
@@ -351,6 +352,7 @@ class BuildRunner:
             scenery_density=req.scenery_density,
             aerial=AerialOptions(quality=req.aerial, colours=req.aerial_colours),
             lidar=LidarOptions(on=req.lidar),
+            places=req.places,
             progress=progress,
         )
         build_fn = self.build_fn or build_mod.build_track

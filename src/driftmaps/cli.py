@@ -332,6 +332,11 @@ def build(
         help="Lidar point clouds (Ontario, OGL-Ontario): measured roofs, real trees and the "
         "ground near the road, where the survey covers the route.",
     ),
+    places: bool = typer.Option(
+        True,
+        help="Recognized places from OSM, checked against the aerial photo: sports fields, "
+        "running tracks, parking lots, bus stops, ponds and playgrounds.",
+    ),
     guardrails_file: Path = typer.Option(
         None,
         exists=True,
@@ -410,6 +415,7 @@ def build(
         offline=offline,
         aerial=AerialOptions(quality=aerial, colours=aerial_colours.replace("-", "_")),
         lidar=LidarOptions(on=lidar),
+        places=places,
     )
     if dem_file is not None:
         from driftmaps.elevation.sources import local_dem_source

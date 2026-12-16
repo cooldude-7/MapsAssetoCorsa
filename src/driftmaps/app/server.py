@@ -32,7 +32,8 @@ Binds 127.0.0.1 only. Endpoints (all JSON; errors are `{"error": "<plain English
   rules call for one; default true),
   `scenery_density` (0..2), `aerial` ("off" | "normal" | "high", the photo on the ground),
   `aerial_colours` ("summer" | "as_is"), `lidar` (lidar point clouds: measured roofs, trees
-  and near ground; default true);
+  and near ground; default true), `places` (sports fields, running tracks, parking lots, bus
+  stops, ponds and playgrounds; default true);
   `GET /api/jobs/<job_id>`: one build at a time, the rest queued (see `jobs.py`). A loop route
   builds a circuit; `loop` is optional and, if sent, must match the route.
 - `POST /api/roads {tiles: ["14/x/y", ...]}` (at most 16): the drivable roads crossing those
@@ -1086,6 +1087,7 @@ class App:
                 aerial=aerial,
                 aerial_colours=colours,
                 lidar=bool(opts.get("lidar", True)),
+                places=bool(opts.get("places", True)),
             )
         )
         return {"job_id": job.id}

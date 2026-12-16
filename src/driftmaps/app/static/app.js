@@ -3963,6 +3963,7 @@ function buildOptions() {
     aerial: $("opt-aerial").value,
     aerial_colours: $("opt-aerial-summer").checked ? "summer" : "as_is",
     lidar: $("opt-lidar").checked,
+    places: $("opt-places").checked,
   };
 }
 
