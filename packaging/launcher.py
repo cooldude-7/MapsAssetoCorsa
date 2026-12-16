@@ -277,8 +277,7 @@ def _check_lidar() -> str:
     back = laspy.read(buf, laz_backend=laspy.LazBackend.Lazrs)
     if not (np.allclose(back.y, las.y) and np.all(back.classification == 6)):
         raise RuntimeError("LAZ round trip gave nonsense")
-    version = getattr(lazrs, "__version__", "?")
-    return f"laspy {laspy.__version__}, lazrs {version}, LAZ round trip"
+    return f"laspy {laspy.__version__}, lazrs ({lazrs.__name__}), LAZ round trip"
 
 
 def _check_osmium() -> str:
