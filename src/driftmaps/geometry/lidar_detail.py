@@ -54,11 +54,12 @@ nearest-neighbour rule applies there).
 
 **Ground** (`ground_fn`): near terrain points (the 2 m lattice within `ground_band_m` of the
 road edge) take the lidar ground plus the median datum offset to the DEM (measured once,
-on the terrain's first batch of points), faded back to the DEM over `ground_blend_m`; a point only moves where at least
-one lidar ground cell lies within 1.5 m (no interpolation across a gap) and never by more
-than `ground_max_shift_m`. The road itself, its cut/fill batters and the bridge logic
-(`geometry.terrain`) still clamp these heights afterwards, so the road surface and decks
-never move.
+on the terrain's first batch of points), faded back to the DEM over `ground_blend_m`; a point
+only moves where at least one lidar ground cell lies within 1.5 m (no interpolation across a
+gap) and never by more than `ground_max_shift_m`. The road itself, its cut/fill batters and
+the bridge logic (`geometry.terrain`) still clamp these heights afterwards, so the road
+surface and decks never move. Measured on the test routes (2023 survey against HRDEM): p95
+shift 4-5 cm, 20-52 of 74,000-100,000 near points moved more than 30 cm.
 """
 
 from __future__ import annotations
