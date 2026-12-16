@@ -146,7 +146,7 @@ def test_script_follows_the_api_contract_and_map_sources():
     for field in (
         "route_id", "track_id", "install", "scenery_density", "reverse", "loop", "ac_root",
         "alternatives", "snapped", "far_pin", "tiles", "path", "start_t", "end_t",
-        "auto_guardrails", "build", "zip_path", "size_mb", "aerial", "aerial_colours",
+        "auto_guardrails", "build", "zip_path", "size_mb", "aerial", "aerial_colours", "places",
     ):  # fmt: skip
         assert re.search(rf"\b{field}\b", js), f"app.js never sends/reads {field}"
 

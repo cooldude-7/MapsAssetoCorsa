@@ -285,6 +285,7 @@ class BuildRequest:
     scenery_density: float = 1.0
     aerial: str = "normal"  # aerial photo: "off" | "normal" | "high"
     aerial_colours: str = "summer"  # "summer" | "as_is"
+    places: bool = True  # fields, tracks, parking lots, bus stops, ponds (geometry.places)
 
 
 BUILD_START, BUILD_END = 0.02, 0.94  # build_track's 0..1 maps onto this part of the bar
@@ -348,6 +349,7 @@ class BuildRunner:
             auto_guardrails=req.auto_guardrails,
             scenery_density=req.scenery_density,
             aerial=AerialOptions(quality=req.aerial, colours=req.aerial_colours),
+            places=req.places,
             progress=progress,
         )
         build_fn = self.build_fn or build_mod.build_track

@@ -209,6 +209,7 @@ from driftmaps.geo.overpass import (
     fetch_network,
     load_cached,
 )
+from driftmaps.geo.places import Places, PlacesUnavailable, fetch_places  # recognized places
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.router import Continuation, Route, route_continuations
 from driftmaps.geo.sidewalks import SIDEWALK_SOURCES, fetch_sidewalks
@@ -273,6 +274,14 @@ from driftmaps.geometry.network import (
     RoadNetwork,
     build_driveways,
     build_network,
+)
+from driftmaps.geometry.places import (  # recognized places
+    PlaceContext,
+    PlaceOptions,
+    PlacesBuild,
+    add_places,
+    drivable_corridor,
+    plan_places,
 )
 from driftmaps.geometry.primitives import MeshData, split
 from driftmaps.geometry.road import (
@@ -504,6 +513,12 @@ class BuildOptions:
     # `aerial_source`: a hook for tests (None: the Ontario ImageServer through the cache).
     aerial: AerialOptions = field(default_factory=AerialOptions)
     aerial_source: AerialSource | None = field(default=None, repr=False)
+    # Recognized places (geometry.places): sports fields, running tracks, parking lots, bus
+    # stops, ponds, playgrounds from OSM, checked against the aerial photo. `osm_places`: the
+    # OSM data (None: fetched from Overpass, failing soft).
+    places: bool = True
+    place_options: PlaceOptions = field(default_factory=PlaceOptions)
+    osm_places: Places | None = None
     # Called at each major step with a short plain-English step name and the overall progress
     # (0..1), e.g. for the local app's progress bar. None: no reports.
     progress: Callable[[str, float], None] | None = field(default=None, repr=False)
@@ -609,6 +624,9 @@ class BuildResult:
                         f"stop signs dropped: {sg['stops_dropped']}; "
                         f"at {', '.join(f'{v:.0f}' for v in sg.get('stations', []))} m"
                     )
+            pl = sc.get("places") or {}
+            if pl:  # recognized places (geometry.places)
+                lines.append(_places_summary(pl))
             ae = sc.get("aerial") or {}
             if ae:
                 ed = ae.get("edges") or {}
@@ -1542,6 +1560,12 @@ def _assemble_kn5(
             for fm in scenery.furniture_meshes:
                 key = "scenery_collision" if fm.material == "hidden" else "furniture"
                 _add_split(scene, fm.mesh, fm.name, fmats[fm.material], counts, key, **fm.flags)
+        if scenery.places is not None:  # recognized places (geometry.places)
+
+            def add(mesh, name, material, key, **flags):
+                _add_split(scene, mesh, name, material, counts, key, **flags)
+
+            add_places(scene, scenery.places, ext, add)
         if scenery.trees is not None and len(scenery.trees) and ground is not None:
             scene.textures.setdefault(TREE_ATLAS, _atlas(TREE_ATLAS))
             stats = tree_scene(scene, scenery.trees, ground, texture_format="dds")
@@ -1598,6 +1622,7 @@ class _Scenery:
     street_items: list[StreetItem] = field(default_factory=list)  # signs, mailboxes ...
     drape: DrapePlan | None = field(default=None, repr=False)  # aerial photo terrain tiles
     aerial: dict[str, object] = field(default_factory=dict)  # its stats
+    places: PlacesBuild | None = field(default=None, repr=False)  # recognized places
 
 
 def _ground_fn(terrain: Terrain, road_height: Callable[[np.ndarray], np.ndarray]):
@@ -2367,6 +2392,58 @@ def _street_features(geo: TrackGeometry, options: BuildOptions) -> StreetFeature
         return None
 
 
+# --------------------------------------------------------------------------------------------
+# Recognized places (geometry.places)
+# --------------------------------------------------------------------------------------------
+
+
+def _places_osm(geo: TrackGeometry, options: BuildOptions) -> Places | None:
+    """The OSM places near the route (`geo.places`; failing soft: no places)."""
+    if not options.places:
+        return None
+    if options.osm_places is not None:
+        return options.osm_places
+    try:
+        return fetch_places(_route_lonlat(geo), cache_dir=options.cache_dir,
+                            offline=options.offline)  # fmt: skip
+    except (PlacesUnavailable, *_DATA_ERRORS) as e:
+        warnings.warn(f"OSM fields, parking lots and bus stops unavailable ({_short(e)})",
+                      stacklevel=2)  # fmt: skip
+        return None
+
+
+def _places(geo, terrain, ground, osm: Places, aerial, walks, lot_ids, options, sc) -> PlacesBuild:
+    """Plan the recognized places on the final terrain (`geometry.places.plan_places`)."""
+    m = geo.model
+    paved = corridor_polygon(m, m.outer)
+    if sc.network is not None and not sc.network.paved.is_empty:
+        paved = shapely.union(paved, sc.network.paved)
+    surface = DrivableSurface.build(
+        m, oneway=geo.oneway, net=sc.network, driving_side=geo.driving_side
+    )
+    ctx = PlaceContext(
+        projection=geo.projection, terrain=terrain, ground=ground, route_xz=m.centre[:, [0, 2]],
+        paved=paved, surface=surface, aerial=aerial, buildings=[b.ring for b in sc.buildings],
+        walks=walks, reachable=lot_ids,
+    )  # fmt: skip
+    return plan_places(osm, ctx, options.place_options)
+
+
+def _places_summary(pl: dict) -> str:
+    built = pl.get("built") or {}
+    kinds = ", ".join(f"{k} {v}" for k, v in built.items() if not k.startswith("photo:"))
+    photo = pl.get("photo_found") or []
+    props = pl.get("props") or {}
+    return (
+        f"places   {kinds or 'none'}; {pl.get('stalls', 0)} stalls, "
+        f"{pl.get('drivable_lots', 0)} drivable lots; props "
+        + (", ".join(f"{k} {v}" for k, v in props.items()) or "none")
+        + (f"; photo found {len(photo)} track(s)" if photo else "")
+        + (f"; skipped {pl['skipped']}" if pl.get("skipped") else "")
+        + f"; {pl.get('vertices', 0):,} vertices, {pl.get('seconds', 0)} s"
+    )
+
+
 def _control_nodes(feats: StreetFeatures) -> tuple[OsmNode, ...]:
     """The street features' junction control nodes as the network's tagged nodes."""
     keep = ("stop", "give_way", "traffic_signals")
@@ -2625,6 +2702,7 @@ def _scenery_stats(sc: _Scenery, geo: TrackGeometry, extra: Mapping[str, object]
         "terrain_points_clamped": sc.terrain_clamped,
         "furniture": _furniture_stats(sc),
         "aerial": dict(sc.aerial),
+        "places": sc.places.stats() if sc.places is not None else {},
     }
 
 
@@ -2924,7 +3002,15 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if net is not None and not net.paved.is_empty:
             fine_zone = corridor.buffer(1.0)  # the route's walls keep their 2 m spacing
             corridor = shapely.union(corridor, net.corridor(options.verge_m))
-        lines = wall_lines(corridor, fine_zone=fine_zone)
+        # Recognized places: their OSM data; the parking lots touching the drivable corridor
+        # join the hidden walls' corridor (geometry.places.drivable_corridor).
+        places_osm = _places_osm(geo, options)
+        wall_corridor, lot_ids = corridor, frozenset()
+        if places_osm is not None and options.place_options.drivable_lots:
+            wall_corridor, lot_ids = drivable_corridor(
+                places_osm, geo.projection, corridor, m.centre[:, [0, 2]]
+            )
+        lines = wall_lines(wall_corridor, fine_zone=fine_zone)
         if net is not None:
             lines.rings += net.island_walls
 
@@ -2996,6 +3082,11 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if options.furniture:
             progress("Adding signs, poles and lights", 0.62)
             _furniture(geo, ground, options, sc, street_items, feats)
+        if places_osm is not None:  # recognized places (geometry.places)
+            progress("Adding fields, tracks, parking lots, bus stops and ponds", 0.66)
+            sc.places = _places(
+                geo, terrain, ground, places_osm, aerial, walks, lot_ids, options, sc
+            )
         if options.trees:
             progress("Planting trees", 0.7)
             _trees(geo, canopy, options, track_id, sc)

@@ -326,6 +326,11 @@ def build(
     aerial_colours: str = typer.Option(
         "summer", help="Aerial photo colours: summer (green grass) or as-is (spring photo)."
     ),
+    places: bool = typer.Option(
+        True,
+        help="Recognized places from OSM, checked against the aerial photo: sports fields, "
+        "running tracks, parking lots, bus stops, ponds and playgrounds.",
+    ),
     guardrails_file: Path = typer.Option(
         None,
         exists=True,
@@ -402,6 +407,7 @@ def build(
         route_reversed=reverse,
         offline=offline,
         aerial=AerialOptions(quality=aerial, colours=aerial_colours.replace("-", "_")),
+        places=places,
     )
     if dem_file is not None:
         from driftmaps.elevation.sources import local_dem_source
