@@ -3,8 +3,8 @@ colour atlas for the props, and an alpha-tested wire mesh for fences and nets.
 
 - Tiling surfaces (BC1 with mips, planar UVs, `TILE_M` metres per repeat): `dm_pl_turf`
   natural grass pitch with mowing stripes (two 5 m stripes per tile, laid in the pitch's own
-  frame), `dm_pl_artturf` artificial turf, `dm_pl_clay` infield dirt, `dm_pl_rubber` running
-  track, `dm_pl_water` pond water.
+  frame), `dm_pl_artturf` artificial turf, `dm_pl_clay` infield dirt, `dm_pl_dirt` pale
+  dirt (horse tracks), `dm_pl_rubber` running track, `dm_pl_water` pond water.
 - `dm_places` (256 px, BC1): 32 px colour swatches (`SWATCHES`, painted metal, wood,
   playground colours, court colours, mulch, concrete) and the bus stop sign face
   (`SIGN_RECT`): a white plate with a generic bus pictogram over "BUS STOP" (no transit agency
@@ -50,14 +50,22 @@ __all__ = [
 ATLAS = "dm_places"
 MESH = "dm_pl_mesh"
 GLASS = "dm_pl_glass"
-SURFACES = ("dm_pl_turf", "dm_pl_artturf", "dm_pl_clay", "dm_pl_rubber", "dm_pl_water")
+SURFACES = (
+    "dm_pl_turf",
+    "dm_pl_artturf",
+    "dm_pl_clay",
+    "dm_pl_dirt",
+    "dm_pl_rubber",
+    "dm_pl_water",
+)
 TILE_M = {  # metres per texture repeat
     "dm_pl_turf": 10.0,
     "dm_pl_artturf": 4.0,
     "dm_pl_clay": 4.0,
+    "dm_pl_dirt": 6.0,
     "dm_pl_rubber": 3.0,
     "dm_pl_water": 12.0,
-    MESH: 0.6,  # 50 mm chain link: 64 px = 12 diamonds
+    MESH: 0.6,  # 50 mm chain link: 12 diamonds per repeat
 }
 ATLAS_PX = 256
 CELL = 32
@@ -84,6 +92,7 @@ SWATCHES: dict[str, tuple[tuple[int, int], tuple[int, int, int]]] = {
     "concrete": ((2, 2), (178, 174, 166)),
     "rubber": ((3, 2), (150, 62, 48)),
     "black": ((4, 2), (22, 22, 24)),
+    "shore": ((5, 2), (94, 90, 72)),  # wet earth and stones at a pond edge
 }
 SIGN_RECT = (0.0, 96 / ATLAS_PX, 64 / ATLAS_PX, 192 / ATLAS_PX)  # (u0, v0, u1, v1), 2:3 plate
 
@@ -170,16 +179,16 @@ def _water(size: int = 128) -> Image.Image:
     return _to_image(rgb)
 
 
-def _mesh(size: int = 64) -> Image.Image:
-    """Chain link: two diagonal wire families, 12 diamonds across, galvanised grey."""
+def _mesh(size: int = 128) -> Image.Image:
+    """Chain link: two diagonal wire families, 12 diamonds across, galvanised grey. The wires
+    cover about a fifth of it, as real 50 mm mesh does, so a fence reads as a light haze."""
     y, x = np.mgrid[0:size, 0:size].astype(np.float32) + 0.5
     period = size / 12.0
     a = np.abs(((x + y) / period) % 1.0 - 0.5)
     b = np.abs(((x - y) / period) % 1.0 - 0.5)
-    wire = np.clip(1.0 - np.minimum(a, b) * period / 1.1, 0.0, 1.0)  # ~1.1 px wires
     rgba = np.zeros((size, size, 4), np.float32)
     rgba[..., :3] = (150, 154, 156)
-    rgba[..., 3] = np.where(wire > 0.35, 255, 0)
+    rgba[..., 3] = np.where(np.minimum(a, b) * period < 0.6, 255, 0)  # ~1.2 px wires
     return _to_image(rgba)
 
 
@@ -187,6 +196,7 @@ _PAINTERS = {
     "dm_pl_turf": _turf,
     "dm_pl_artturf": _artturf,
     "dm_pl_clay": lambda: _plain(128, (166, 106, 70), 23, 2.0, 0.06, 0.10),
+    "dm_pl_dirt": lambda: _plain(128, (170, 160, 138), 26, 2.0, 0.07, 0.10),
     "dm_pl_rubber": lambda: _plain(128, (150, 62, 48), 24, 1.5, 0.03, 0.08),
     "dm_pl_water": _water,
     ATLAS: atlas_image,

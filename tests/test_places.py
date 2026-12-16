@@ -244,6 +244,11 @@ def test_parking_stalls_along_aisle():
     assert lines.bounds[1] >= 12 - lay.AISLE_HALF - lay.STALL_D - 0.1
     narrow = shapely.box(0, 6, 60, 18)  # no room for stalls on either side
     assert lay.parking_stalls(narrow, [aisle])[1] == 0
+    # aisles 12 m apart share the one row between them; a doubled aisle adds nothing
+    big = shapely.box(0, 0, 60, 40)
+    a1, a2 = np.array([[0.0, 14.0], [60.0, 14.0]]), np.array([[0.0, 26.0], [60.0, 26.0]])
+    assert lay.parking_stalls(big, [a1, a2])[1] == 3 * per_side
+    assert lay.parking_stalls(big, [a1, a1])[1] == 2 * per_side
 
 
 # --------------------------------------------------------------------------------------------
@@ -388,7 +393,7 @@ def test_non_running_oval_is_a_gravel_band():
     places = gp.parse_places({"elements": [_way(5, ring, {"leisure": "track", "sport": "multi"})]})
     out = plan_places(places, _ctx(DirtAerial()))
     assert out.built["track:dirt_oval"] == 1 and out.built["track:400m"] == 0
-    assert any("gravel" in m.name for m in out.meshes)
+    assert any(m.material == "dirt" for m in out.meshes)
     grass = plan_places(places, _ctx(FakeAerial()))  # lawn: nothing to build
     assert grass.built["track:dirt_oval"] == 0
 

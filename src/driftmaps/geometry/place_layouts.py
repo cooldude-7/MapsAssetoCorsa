@@ -448,9 +448,22 @@ def parking_stalls(
 ) -> tuple[shapely.Geometry, int]:
     """Stall lines along the aisles (XZ polylines) inside the lot: perpendicular to each
     aisle on both sides, every `STALL_W`, from the aisle's edge `STALL_D` deep, wherever the
-    stall lies in the lot and off the other aisles and `keep_out`. (lines, stall count)."""
+    stall lies in the lot and off the other aisles, `keep_out` and stalls already laid out
+    (aisles closer than two stall rows, bends). (lines, stall count)."""
     if not aisles:
         return shapely.Polygon(), 0
+    grid: dict[tuple[int, int], list] = {}
+
+    def free(stall: shapely.Polygon) -> bool:
+        c = np.asarray(stall.centroid.coords[0]) // 8.0
+        for dx in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                for other in grid.get((int(c[0]) + dx, int(c[1]) + dz), ()):
+                    if stall.intersection(other).area > 0.1 * stall.area:
+                        return False
+        grid.setdefault((int(c[0]), int(c[1])), []).append(stall)
+        return True
+
     lanes = _union([shapely.buffer(shapely.LineString(a), AISLE_HALF - 0.05) for a in aisles])
     room = lot.buffer(-0.2)
     if keep_out is not None and not keep_out.is_empty:
@@ -476,7 +489,8 @@ def parking_stalls(
                     base = p + t * s + side * n * AISLE_HALF
                     tip = base + side * n * STALL_D
                     stall = shapely.Polygon([base, tip, tip + t * STALL_W, base + t * STALL_W])
-                    ok = i < k and room.contains(stall) and not lanes.intersects(stall.buffer(-0.3))
+                    ok = (i < k and room.contains(stall)
+                          and not lanes.intersects(stall.buffer(-0.3)) and free(stall))  # fmt: skip
                     if ok:
                         stalls += 1
                     if ok or ok_prev:

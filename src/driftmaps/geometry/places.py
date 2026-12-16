@@ -19,7 +19,9 @@ water).
 - running tracks (`leisure=track`, running, athletics or untagged; others only if the photo
   shows a track surface): a stadium oval fitted to the mapped shape (400 m: 84.39 m straights,
   36.5 m inner radius, 1.22 m lanes) in red rubber (or cinder where the photo is brown), lane
-  lines, a finish line and the infield; pitches inside keep their own surface.
+  lines, a finish line and the infield; pitches inside keep their own surface. Other ovals
+  (horse training, `sport=multi`) with no rubber in the photo: a plain 10 m pale dirt band
+  where the photo shows bare ground, the infield left to the terrain.
 - photo-found tracks (`place_photo.detect_band`): a red band surrounding a mapped pitch, with
   the field it encloses; only when the detection is clear (module notes there).
 - parking (`amenity=parking`, surface lots): asphalt (gravel when tagged so), stall lines
@@ -124,6 +126,7 @@ MATERIALS: dict[str, tuple[str, str, str]] = {
     "turf": ("dm_pl_turf", "dm_pl_turf", "plain"),
     "artturf": ("dm_pl_artturf", "dm_pl_artturf", "plain"),
     "clay": ("dm_pl_clay", "dm_pl_clay", "plain"),
+    "dirt": ("dm_pl_dirt", "dm_pl_dirt", "plain"),
     "rubber": ("dm_pl_rubber", "dm_pl_rubber", "plain"),
     "water": ("dm_pl_water", "dm_pl_water", "water"),
     "atlas": ("dm_places", ATLAS, "plain"),
@@ -596,9 +599,10 @@ class _Planner:
         self.lines(lines, poly.buffer(0.5), lift=self.o.dirt_lift_m)
         self.surface(whites, "atlas", _swatch("white"), lift=self.o.dirt_lift_m + 0.02,
                      take=False)  # fmt: skip
-        stop = shapely.Point(home).buffer(base_m * 0.66 + 1).difference(poly)
+        radius = float(np.clip(0.3 * base_m, 6.0, 9.0))  # municipal backstops: 6 to 9 m
+        stop = shapely.Point(home).buffer(radius + 1.0).difference(poly)
         if self.clear_of_road(stop, 2.0):
-            self.props.backstop(home, b, max(7.6, 0.66 * base_m))
+            self.props.backstop(home, b, radius)
         self.out.built[f"pitch:{sport}"] += 1
         self.out.built["diamond:" + ("skinned" if skinned else "grass")] += 1
 
@@ -651,7 +655,7 @@ class _Planner:
         self.out.built["track:" + ("400m" if standard else "oval")] += 1
 
     def dirt_oval(self, poly, centreline: bool) -> None:
-        """A non-running oval (horse training, multi-use): a plain gravel band, DIRT_TRACK_M
+        """A non-running oval (horse training, multi-use): a pale dirt band, DIRT_TRACK_M
         wide, where the photo shows bare ground; the infield is left to the terrain."""
         if centreline:
             band = shapely.LinearRing(poly.exterior.coords).buffer(DIRT_TRACK_M / 2)
@@ -661,7 +665,7 @@ class _Planner:
         if fr is None or fr["pave"] + fr["dirt"] < 0.45:
             self.out.skipped["track:not_running"] += 1
             return
-        self.surface(band, "gravel", _planar(8.0))
+        self.surface(band, "dirt", _planar(TILE_M["dm_pl_dirt"]))
         self.out.built["track:dirt_oval"] += 1
 
     def photo_track(self, b: photo.Band) -> None:
@@ -774,7 +778,7 @@ class _Planner:
         shore = poly.exterior.buffer(0.9).union(
             poly.difference(poly.buffer(-0.9)) if poly.area > 50 else shapely.Polygon()
         )
-        self.surface(shore, "atlas", _swatch("mulch"), take=False)
+        self.surface(shore, "atlas", _swatch("shore"), take=False)
         self.taken.append(poly)
         self.out.built["water"] += 1
 
