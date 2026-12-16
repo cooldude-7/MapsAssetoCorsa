@@ -651,3 +651,18 @@ def test_the_middle_of_a_divided_roads_junction_box_is_paved():
     assert fill.area == pytest.approx(13.0 * 13.0, rel=0.01)
     assert fill.contains(shapely.Point(10.0, -10.0))
     assert _box_fill(sides, carriage, junctions, frozenset(), []).is_empty  # no connectors
+
+
+def test_a_replaced_urban_shoulder_leaves_no_hole_at_a_corner():
+    """The network took the route's urban shoulder at a junction corner, but its bands cover
+    only part of it: the rest becomes boulevard instead of a hole to the sky."""
+    from driftmaps.geometry.network import _urban_gap
+
+    left = np.array([shapely.box(x, 3.5, x + 1.0, 8.0) for x in range(10)], dtype=object)
+    right = np.array([shapely.box(x, -8.0, x + 1.0, -3.5) for x in range(10)], dtype=object)
+    removed = {"left": np.arange(10) >= 5, "right": np.zeros(10, bool)}
+    covered = shapely.box(0.0, 3.5, 8.0, 6.0)  # the bands around the corner
+    gap = _urban_gap(left, right, removed, np.arange(10), covered)
+    assert gap.area == pytest.approx(2.0 * 4.5 + 3.0 * 2.0, rel=0.02)
+    assert gap.contains(shapely.Point(9.5, 5.0)) and gap.contains(shapely.Point(6.0, 7.0))
+    assert _urban_gap(left, right, removed, np.arange(5), covered).is_empty  # not replaced

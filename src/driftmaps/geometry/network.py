@@ -1580,6 +1580,13 @@ def build_network(
         sides, carriage, junctions, model, route_useg, near, hidden_seg, asphalt_q,
         sh_left_q, sh_right_q, masks, _union([paved_all, islands_all, shoulder_all]), walks,
     )  # fmt: skip
+    gap = _urban_gap(
+        sh_left_q, sh_right_q, removed, near_idx[route_useg[near_idx]],
+        _union([paved_all, islands_all, shoulder_all, route_kept, route_sh_kept,
+                *bands.values()]),
+    )  # fmt: skip
+    if not gap.is_empty:
+        bands["boulevard"] = _union([bands.get("boulevard"), gap])
     net.urban_bands, net.urban_base, net.route_urban_seg = bands, urban_base, route_useg
     net.paved = _union([paved_all, islands_all, *bands.values()])
     net.islands = islands
@@ -1901,6 +1908,32 @@ def _urban_section(
                 no_walk.append(shapely.make_valid(shapely.Polygon(ring)))
     bands = sts.urban_bands(base, exclude, _union(no_walk) if no_walk else None)
     return {k: v for k, v in bands.items() if not v.is_empty}, base
+
+
+def _urban_gap(
+    sh_left_q: np.ndarray,
+    sh_right_q: np.ndarray,
+    removed: Mapping[str, np.ndarray],
+    idx: np.ndarray,
+    covered: shapely.Geometry,
+) -> shapely.Geometry:
+    """The part of the route's urban shoulders the network replaced (segments `idx`) that
+    nothing covers: at a junction corner, the wedge between the route's and the side road's
+    bands. The route's terrain hole still spans it (the shoulder is not hidden, only not
+    drawn), so without a surface it is a hole to the sky: it becomes boulevard."""
+    gone = [
+        q
+        for q, g in zip(
+            np.concatenate([sh_left_q[idx], sh_right_q[idx]]),
+            np.concatenate([removed["left"][idx], removed["right"][idx]]),
+            strict=True,
+        )
+        if g
+    ]
+    if not gone:
+        return shapely.Polygon()
+    gap = _union(gone).difference(covered).buffer(-0.05).buffer(0.05)
+    return _union(_polygons(gap, 0.2))
 
 
 def urban_section_meshes(
