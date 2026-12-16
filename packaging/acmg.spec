@@ -16,6 +16,8 @@
 #   GDAL DLLs live in site-packages/rasterio.libs (a delvewheel folder);
 # - certifi (imported from rasterio's C code): the CA bundle GDAL uses for HTTPS downloads;
 # - pyosmium (the offline road data): compiled submodules and, on Windows, osmium.libs DLLs;
+# - laspy + lazrs (the lidar point clouds, geo.lidar): laspy picks its LAZ backend at run time
+#   and lazrs is one compiled (Rust) module, so both are listed by hand;
 # - driftmaps' metadata, so /api/status reports the real version.
 # numpy, scipy, shapely and Pillow come with hooks (PyInstaller, pyinstaller-hooks-contrib).
 #
@@ -169,6 +171,11 @@ hiddenimports += ["certifi"]
 hiddenimports += collect_submodules(
     "osmium", filter=lambda name: not name.startswith(SKIP_OSMIUM)
 )
+
+# laspy + lazrs (geo.lidar reads COPC point clouds): laspy imports its LAZ backends lazily, and
+# lazrs is a single compiled module (no DLLs beside it). laspy's CLI and plotting are never used.
+hiddenimports += collect_submodules("laspy", filter=lambda name: not name.startswith("laspy.cli"))
+hiddenimports += ["lazrs", "lazrs.lazrs"]
 
 datas = [(str(STATIC), "driftmaps/app/static")]
 datas += [(str(ROOT / "csp" / "new-modes"), "csp/new-modes")]

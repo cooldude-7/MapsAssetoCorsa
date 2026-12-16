@@ -1000,6 +1000,7 @@ def place_trees(
     seed: int | str = 0,
     options: VegetationOptions | None = None,
     attributions: Sequence[str] = (),
+    crowns: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
 ) -> TreeSet:
     """Place the trees along a road (see the module docstring for every step).
 
@@ -1009,6 +1010,8 @@ def place_trees(
     2 m, water, or the wall corridor); the CHM is masked there before the tree-top search and
     the gap fill. `seed`: int or string, e.g. the track id.
     `attributions` are added to the result's own (taken from the samplers' `attributions`).
+    `crowns(xz, height)` may give measured crown radii (NaN: the nearest-neighbour rule), e.g.
+    `geometry.lidar_detail.LidarScene.crowns`.
     """
     o = options or VegetationOptions()
     seed_i = _seed_int(seed)
@@ -1081,6 +1084,10 @@ def place_trees(
         dnn = np.full(1, o.crown_max_m / o.crown_factor)
     radius = np.clip(o.crown_factor * dnn, o.crown_min_m, o.crown_max_m)
     radius = np.minimum(radius, np.maximum(0.25 * height + 1.0, o.crown_min_m))
+    if crowns is not None:  # hook: crown sizes measured from lidar (geometry.lidar_detail)
+        measured = np.asarray(crowns(xz, height), np.float64).reshape(-1)
+        ok = np.isfinite(measured)
+        radius[ok] = np.clip(measured[ok], o.crown_min_m, o.crown_max_m)
 
     # 6. Kind and atlas tile.
     kind = _choose_kinds(hint, lc, height, _u01(qx, qz, seed_i, _S_KIND))

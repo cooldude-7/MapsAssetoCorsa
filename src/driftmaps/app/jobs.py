@@ -285,6 +285,7 @@ class BuildRequest:
     scenery_density: float = 1.0
     aerial: str = "normal"  # aerial photo: "off" | "normal" | "high"
     aerial_colours: str = "summer"  # "summer" | "as_is"
+    lidar: bool = True  # lidar point clouds: measured roofs, trees, near ground (Ontario)
 
 
 BUILD_START, BUILD_END = 0.02, 0.94  # build_track's 0..1 maps onto this part of the bar
@@ -311,6 +312,7 @@ class BuildRunner:
     def __call__(self, job: Job) -> dict:
         from driftmaps import build as build_mod
         from driftmaps.geometry.aerial_ground import AerialOptions
+        from driftmaps.geometry.lidar_detail import LidarOptions
 
         req: BuildRequest = job.request
         job.update(f"Getting ready to build {req.name}", 0.0)
@@ -348,6 +350,7 @@ class BuildRunner:
             auto_guardrails=req.auto_guardrails,
             scenery_density=req.scenery_density,
             aerial=AerialOptions(quality=req.aerial, colours=req.aerial_colours),
+            lidar=LidarOptions(on=req.lidar),
             progress=progress,
         )
         build_fn = self.build_fn or build_mod.build_track

@@ -50,3 +50,20 @@ def _no_aerial_network(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(aerial, "_open", blocked)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_lidar_network(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
+    """No test downloads lidar point clouds: the opener fails at once (tests bring their own),
+    except the live tests (`-m network`)."""
+    from driftmaps.geo import lidar
+
+    if request.node.get_closest_marker("network") is not None:
+        yield
+        return
+
+    def blocked(req, timeout):
+        raise lidar.LidarBlocked("network disabled in tests")
+
+    monkeypatch.setattr(lidar, "_open", blocked)
+    yield
