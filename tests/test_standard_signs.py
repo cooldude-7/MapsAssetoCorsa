@@ -288,3 +288,26 @@ def test_links_yield_and_every_new_face_is_in_the_atlas():
         assert px.std() > 20.0, k  # drawn, not the grey background
     assert fu._plate_size(SIGN_ONE_WAY_LEFT, 50) == (0.9, 0.3)
     assert fu._plate_size("sign:curve_left", 80) == (0.75, 0.75)
+
+
+def test_one_way_plates_once_per_spot_and_none_pointing_into_a_junction_box():
+    """A divided road's junction has a node per carriageway; two nodes on one spot with the
+    same arms put up one set of plates, not two."""
+    from driftmaps.geometry.standard_signs import _into
+
+    out = _side(0, NORTH, {"highway": "residential", "name": "Out Street", "oneway": "yes"},
+                oneway=1)  # fmt: skip
+    south = np.column_stack([np.full(200, 500.0), np.arange(0.0, 200.0)])
+    into = _side(1, south[::-1], {"highway": "residential", "name": "In Street",
+                                  "oneway": "yes"}, start=("cut", 0), end=("route", 2),
+                 oneway=1, start_node=98, end_node=2)  # fmt: skip
+    legs = [(0, "start"), (1, "end")]
+    j = Junction(2, np.array([500.0, 0.0]), 500.0, legs)
+    twin = Junction(7, np.array([500.3, 0.0]), 500.3, list(legs))
+    plan, _ = _plan(_net([out, into], [j, twin]))
+    assert len(_of(plan, SIGN_ONE_WAY_LEFT) + _of(plan, SIGN_ONE_WAY_RIGHT)) == 4
+    assert len(_of(plan, SIGN_DO_NOT_ENTER)) == 2
+    # An arm with another node of its junction just ahead leads into the box, not out.
+    d = np.array([1.0, 0.0])
+    assert _into(d, np.array([20.0, 1.0])) and not _into(d, np.array([0.0, 20.0]))
+    assert not _into(d, np.array([60.0, 0.0])) and not _into(d, np.array([-20.0, 0.0]))

@@ -404,17 +404,43 @@ class _Ctx:
 
     # -- 4. one way, do not enter, keep right ----------------------------------------------------
 
+    def _boxes(self) -> dict[int, list[np.ndarray]]:
+        """Junction node -> where the other nodes of its divided road's junction are (the
+        nodes linked by connectors, `network._junction_clusters`)."""
+        from driftmaps.geometry.network import _connectors, _junction_clusters
+
+        sides = self.net.side_roads
+        clusters = _junction_clusters(sides, _connectors(sides, self.ow, self.m))
+        at = {j.node: np.asarray(j.xz, float) for j in self.net.junctions}
+        return {n: [at[o] for o in group if o != n and o in at] for n, group in clusters.items()}
+
     def one_way(self) -> None:
+        boxes = self._boxes()
+        placed: list[tuple[str, np.ndarray, np.ndarray]] = []
+
+        def add(kind, xz, facing, ref) -> None:
+            # A divided road's junction has a node per carriageway: one plate per spot.
+            f = _unit(facing)
+            for k, q, g in placed:
+                if k == kind and float(np.hypot(*(q - xz))) < 3.0 and float(g @ f) > 0.7:
+                    return
+            placed.append((kind, np.asarray(xz, float), f))
+            self.add(kind, xz, f, ref=ref)
+
         for j in self.net.junctions:
             arms = self.arms(j)
             if len(arms) < 3 or len({a.key for a in arms if _public(a.highway)}) < 2:
                 continue  # a road dividing or merging (no cross street)
             if self.near_roundabout(np.asarray(j.xz, float), 15.0):
                 continue
+            jxz = np.asarray(j.xz, float)
+            box = boxes.get(j.node, [])
             for a in arms:
                 if (a.flow == 0 or not _public(a.highway) or a.highway.endswith("_link")
                         or a.length < CONNECTOR_M):  # fmt: skip
                     continue
+                if any(_into(a.d, q - jxz) for q in box):
+                    continue  # the arm leads on into the junction: its signs are at the far node
                 cross = max((b.half for b in arms if b is not a and b.key != a.key), default=4.0)
                 n = _left(a.d)
                 corner = (np.asarray(j.xz, float) + a.d * (cross + CORNER_GAP_M)
@@ -424,12 +450,12 @@ class _Ctx:
                     viewer_right = np.array([f[1], -f[0]])
                     kind = SIGN_ONE_WAY_RIGHT if float(arrow @ viewer_right) > 0 else (
                         SIGN_ONE_WAY_LEFT)  # fmt: skip
-                    self.add(kind, corner, f, ref=f"oneway:{j.node}:{a.side}")
+                    add(kind, corner, f, f"oneway:{j.node}:{a.side}")
                 if a.flow < 0:  # traffic only arrives: entering it is the wrong way
                     for sgn in (1.0, -1.0):
                         p = (np.asarray(j.xz, float) + a.d * (cross + CORNER_GAP_M + 1.0)
                              + sgn * n * (a.half + CORNER_GAP_M))  # fmt: skip
-                        self.add(SIGN_DO_NOT_ENTER, p, -a.d, ref=f"dne:{j.node}:{a.side}")
+                        add(SIGN_DO_NOT_ENTER, p, -a.d, f"dne:{j.node}:{a.side}")
 
     def keep_right(self) -> None:
         for poly in getattr(self.net, "medians", ()) or ():
@@ -508,6 +534,13 @@ class _Ctx:
                 xz = np.asarray(p)[[0, 2]] + np.asarray(left)[[0, 2]] * (hw + cur.shoulder + 2.3)
                 face = np.asarray(f)[[0, 2]]
             self.add(SIGN_NO_EXIT, xz, face, ref=f"noexit:{cur.index}")
+
+
+def _into(d: np.ndarray, v: np.ndarray) -> bool:
+    """Whether another node of the junction at offset `v` lies along the arm direction `d`
+    (within a connector's length)."""
+    dist = float(np.hypot(*v))
+    return 0.5 < dist <= CONNECTOR_M and float(d @ v) / dist > 0.7
 
 
 def _advance_m(v_kmh: float, adv_kmh: float) -> float:

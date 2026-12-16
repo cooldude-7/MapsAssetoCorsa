@@ -507,10 +507,18 @@ def deck_ceiling(
     *,
     clearance_m: float = 0.3,
     margin_m: float = 0.5,
+    side_slope: float = 0.5,
+    side_reach_m: float = 12.0,
 ) -> np.ndarray:
     """Maximum terrain height (M,) at XZ points so it stays `clearance_m` clear of every deck
     (underside over the open span, road surface over the seats), within `margin_m` beyond
-    the deck edges; +inf away from bridges. Clamp terrain heights with np.minimum."""
+    the deck edges, then rising `side_slope` (m per m) out to `side_reach_m` beyond them;
+    +inf away from bridges. Clamp terrain heights with np.minimum.
+
+    The slope keeps the terrain's triangles out of the deck, not just its points: a
+    triangle with one point clamped under the deck edge and the next one 2 m out on a
+    valley side, left high, would otherwise rise through the deck between them (1.4 m on
+    Dundas Street's Sixteen Mile Creek bridge)."""
     opt = options or BridgeOptions()
     p = np.asarray(xz, np.float64).reshape(-1, 2)
     out = np.full(len(p), np.inf)
@@ -519,7 +527,7 @@ def deck_ceiling(
         s = _rows(plan.s0, plan.s1, 0.5)
         c, f, left = _frame(model, s)
         tree = cKDTree(c[:, [0, 2]])
-        reach = float(_interp(model, half_all, s).max()) + margin_m + 0.5
+        reach = float(_interp(model, half_all, s).max()) + margin_m + side_reach_m + 0.5
         d, i = tree.query(p, distance_upper_bound=reach + 1.0)
         near = np.isfinite(d)
         if not near.any():
@@ -530,8 +538,10 @@ def deck_ceiling(
         lat = np.abs(np.einsum("ij,ij->i", rel, left[j]))
         sp = s[j] + along
         half = np.interp(sp, model.s, half_all)
-        inside = (sp >= plan.s0) & (sp <= plan.s1) & (lat <= half + margin_m)
+        beyond = np.maximum(lat - half - margin_m, 0.0)
+        inside = (sp >= plan.s0) & (sp <= plan.s1) & (beyond <= side_reach_m)
         lim = _deck_limit(model, plan, np.clip(sp, plan.s0, plan.s1), 0.05) - clearance_m
+        lim = lim + side_slope * beyond
         idx = np.flatnonzero(near)[inside]
         out[idx] = np.minimum(out[idx], lim[inside])
     return out

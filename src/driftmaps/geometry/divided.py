@@ -34,6 +34,7 @@ __all__ = [
     "Carriageway",
     "carriageway_key",
     "median_kind",
+    "median_length",
     "median_polygons",
     "median_width",
 ]
@@ -47,6 +48,7 @@ MIN_PAIR_M = 12.0  # a pair runs side by side at least this far
 RAISED_MEDIAN_MAX_M = 8.0
 CONCRETE_MEDIAN_MAX_M = 2.0  # narrower raised medians are concrete (ASSUMED, as built in Halton)
 MIN_MEDIAN_AREA_M2 = 4.0  # smaller leftovers (noses cut by a junction) are dropped
+MIN_MEDIAN_LEN_M = 6.0  # ... and shorter ones (a corner of a junction box, not an island)
 
 
 def carriageway_key(tags: Mapping[str, str]) -> frozenset[str]:
@@ -171,6 +173,14 @@ def median_width(poly: shapely.Geometry) -> float:
     """The mean width of a long strip: 2 x area / perimeter."""
     per = float(poly.length)
     return 2.0 * float(poly.area) / per if per > 0 else 0.0
+
+
+def median_length(poly: shapely.Geometry) -> float:
+    """The longest extent of a strip: the largest distance between two hull corners."""
+    hull = shapely.get_coordinates(poly.convex_hull)
+    if len(hull) < 2:
+        return 0.0
+    return float(np.max(np.linalg.norm(hull[:, None, :] - hull[None, :, :], axis=2)))
 
 
 def median_kind(poly: shapely.Geometry) -> str:

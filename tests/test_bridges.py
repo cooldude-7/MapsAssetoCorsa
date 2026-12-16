@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 from scipy.spatial import cKDTree
@@ -22,7 +24,7 @@ from driftmaps.geometry.bridges import (
 )
 from driftmaps.geometry.primitives import face_normals, to_kn5_mesh
 from driftmaps.geometry.road import RoadModel, build_road_meshes
-from driftmaps.geometry.terrain import build_terrain
+from driftmaps.geometry.terrain import build_terrain, clamp_heights, drop_above
 
 DEPTH = 12.0  # valley depth below the road
 
@@ -218,3 +220,60 @@ def test_deck_check_finds_a_bump_and_the_ceiling_clamps_it():
     # Away from the deck the ceiling is +inf.
     far = np.array([[262.0, 60.0], [100.0, 0.0]])
     assert np.all(np.isinf(deck_ceiling(m, [plan], far)))
+
+
+def _samples(terrain):
+    """Centroid and edge midpoints of every terrain triangle: XZ (T, 4, 2), height (T, 4)."""
+    w = np.array([[1 / 3, 1 / 3, 1 / 3], [0.5, 0.5, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5]])
+    tri = terrain.triangles
+    xz = np.einsum("sk,tkd->tsd", w, terrain.points[tri])
+    return xz, np.einsum("sk,tk->ts", w, terrain.heights[tri])
+
+
+def test_no_terrain_triangle_pokes_through_a_deck_end():
+    """Triangles from the shoulder-edge points, which `clamp_heights` never moves, across a
+    deck's first metres keep road height and poke through it: they go, the rest stays."""
+    m = valley_model()
+    roads = build_road_meshes(m)
+    terrain = build_terrain(
+        m, roads.left_outer, roads.right_outer, lambda xz, f: valley_ground()(xz)
+    )
+    ((s0, s1),) = bridge_spans(m)
+    plan = plan_bridge(m, s0, s1, valley_ground())
+    terrain, _ = clamp_heights(terrain, deck_ceiling(m, [plan], terrain.points))
+    # Stand-ins for such edge points: terrain points under the deck's first metres at road
+    # height (on the real Dundas Street bridge: triangles 0.2 m over the deck's shoulders).
+    d, i = cKDTree(m.centre[:, [0, 2]]).query(terrain.points)
+    under = (m.s[i] > s0 + 2.0) & (m.s[i] < s0 + 15.0) & (d < 4.0)
+    assert under.any()
+    heights = terrain.heights.copy()
+    heights[under] = m.centre[i[under], 1]
+    terrain = dataclasses.replace(terrain, heights=heights)
+
+    def deck(xz):
+        return deck_ceiling(m, [plan], xz, clearance_m=0.0, margin_m=0.0, side_reach_m=0.0)
+
+    xz, y = _samples(terrain)
+    over = y > deck(xz.reshape(-1, 2)).reshape(y.shape)
+    assert over.any()  # the bug: road-height triangles over the deck's ends
+    n_before = len(terrain.triangles)
+    out, dropped = drop_above(terrain, deck, tolerance_m=0.0)
+    assert dropped == int(over.any(axis=1).sum()) and len(out.triangles) == n_before - dropped
+    assert int(out.kept.sum()) == len(out.triangles)
+    xz, y = _samples(out)
+    assert not np.any(y > deck(xz.reshape(-1, 2)).reshape(y.shape) + 1e-9)
+    # Off the deck nothing changed: the ground beside the approaches is all still there.
+    assert np.isfinite(out.height_at(np.array([[100.0, 40.0], [400.0, -20.0]]))).all()
+
+
+def test_deck_ceiling_beside_the_deck_rises_with_the_side_slope():
+    m = valley_model()
+    ((s0, s1),) = bridge_spans(m)
+    plan = plan_bridge(m, s0, s1, valley_ground())
+    i = int(np.argmin(np.abs(m.s - 250.0)))
+    p, left = m.centre[i, [0, 2]], m.left[i, [0, 2]]
+    half = float(deck_half_width(m)[i])
+    pts = np.array([p + left * (half + d) for d in (1.0, 5.0, 20.0)])
+    lim = deck_ceiling(m, [plan], pts, margin_m=0.0)
+    assert np.isfinite(lim[:2]).all() and np.isinf(lim[2])  # beyond side_reach_m: no limit
+    assert lim[1] - lim[0] == pytest.approx(0.5 * 4.0, abs=0.05)  # a 1:2 slope off the edge

@@ -520,8 +520,30 @@ def clear_items(
                 stats["refaced:sign"] += 1
                 new = StreetItem(new.kind, new.position, (round(float(f[0]), 6),
                                  round(float(f[1]), 6)), new.source, new.text, new.ref)  # fmt: skip
+        if new is not it and it.source == "rule" and _is_sign(it.kind) and _twin(new, out):
+            # Moved onto the spot of the same sign (the two posts of one arm squeezed out of
+            # a junction box to the same free corner): one is enough.
+            stats[f"dropped_twin:{g}"] += 1
+            dropped.append((it, "twin"))
+            continue
         out.append(new)
     return ClearResult(out, _rewire(wires, moved, max_span_m), stats, dropped)
+
+
+TWIN_M = 2.0  # a moved rule sign this near the same sign facing the same way is a twin
+
+
+def _twin(it: StreetItem, placed: Sequence[StreetItem]) -> bool:
+    p, f = np.array([it.position[0], it.position[2]]), np.asarray(it.facing, float)
+    for o in placed:
+        if o.kind != it.kind or o.text != it.text:
+            continue
+        if (
+            float(np.hypot(o.position[0] - p[0], o.position[2] - p[1])) < TWIN_M
+            and float(np.asarray(o.facing, float) @ f) > 0.7
+        ):
+            return True
+    return False
 
 
 def _rewire(

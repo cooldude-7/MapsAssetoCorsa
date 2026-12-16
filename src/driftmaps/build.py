@@ -302,6 +302,7 @@ from driftmaps.geometry.terrain import (
     TerrainOptions,
     build_terrain,
     clamp_heights,
+    drop_above,
     tile_keys,
 )
 from driftmaps.geometry.vegetation import (
@@ -1589,6 +1590,7 @@ class _Scenery:
     user_bytes: bytes = b""  # the user file as read, rewritten after the folder is cleared
     deck_intrusion_m: float = 0.0
     terrain_clamped: int = 0
+    terrain_dropped: int = 0  # terrain triangles removed from under bridge decks
     ground: Callable[[np.ndarray], np.ndarray] | None = field(default=None, repr=False)
     furniture: FurniturePlan | None = None
     furniture_meshes: list[FurnitureMesh] = field(default_factory=list)
@@ -2008,6 +2010,15 @@ def _bridges(
     plans = [plan_bridge(m, s0, s1, ground, bopt, k) for k, (s0, s1) in enumerate(spans)]
     ceiling = deck_ceiling(m, plans, terrain.points, bopt)
     terrain, sc.terrain_clamped = clamp_heights(terrain, ceiling, options.terrain)
+    # The shoulder-edge points stay put: triangles from them across a deck end go (tested
+    # against the deck itself: under the deck width, the underside or the road surface).
+    terrain, sc.terrain_dropped = drop_above(
+        terrain,
+        lambda xz: deck_ceiling(m, plans, xz, bopt, clearance_m=0.0, margin_m=0.0,
+                                side_reach_m=0.0),
+        options.terrain,
+        tolerance_m=0.0,
+    )  # fmt: skip
     ground = _ground_fn(terrain, road_height)
     pieces, sc.plans = bridge_pieces(m, spans, ground, bopt)
     sc.pieces += pieces
@@ -2623,6 +2634,7 @@ def _scenery_stats(sc: _Scenery, geo: TrackGeometry, extra: Mapping[str, object]
         "bridges": bridges,
         "deck_intrusion_m": sc.deck_intrusion_m,
         "terrain_points_clamped": sc.terrain_clamped,
+        "terrain_triangles_dropped": sc.terrain_dropped,
         "furniture": _furniture_stats(sc),
         "aerial": dict(sc.aerial),
     }
@@ -2928,7 +2940,12 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if net is not None:
             lines.rings += net.island_walls
 
-        centres = m.centre if net is None else np.concatenate([m.centre, net.centre_points()])
+        # The ground in the terrain's holes (network surfaces): never a deck's height, as a
+        # road passing under a bridge is nearer the deck's centre line than its own.
+        on_ground = m.centre[~np.asarray(m.bridge, bool).reshape(-1)]
+        if not len(on_ground):
+            on_ground = m.centre
+        centres = on_ground if net is None else np.concatenate([on_ground, net.centre_points()])
         centre_tree = cKDTree(centres[:, [0, 2]])
 
         def road_height(xz: np.ndarray) -> np.ndarray:
@@ -2989,13 +3006,15 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 sc.aerial["edges"] = edge_fix.stats()
             if sc.drape is not None or edge_fix is not None:
                 sc.attributions.append(AERIAL_ATTRIBUTION)
+        # Signs and posts on a raised island stand on its top, not on the terrain under it.
+        item_ground = ground if net is None else net.on_islands(ground)
         if net is not None:  # driveways need the placed houses
             roads = _driveways(net, m, ground, options, sc, roads, geo.paint, geo.section)
-            street_items += net.street_items(ground)
+            street_items += net.street_items(item_ground)
             sc.pieces += net.urban_pieces  # sidewalks and curbs, with the driveways' curb cuts
         if options.furniture:
             progress("Adding signs, poles and lights", 0.62)
-            _furniture(geo, ground, options, sc, street_items, feats)
+            _furniture(geo, item_ground, options, sc, street_items, feats)
         if options.trees:
             progress("Planting trees", 0.7)
             _trees(geo, canopy, options, track_id, sc)

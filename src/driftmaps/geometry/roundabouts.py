@@ -477,6 +477,17 @@ def _ring_band(
     return compute_tangents(compute_normals(data))
 
 
+def _central_top(rb: Roundabout, r: float) -> float:
+    """The central island's top above the road surface at radius `r` inside its curb: the
+    curb top, rising over the mound (as `_central_island_meshes` builds it)."""
+    top = APRON_RAISE_M + 0.02 if rb.apron > MOUNTABLE_CURB_M + 0.2 else 0.0
+    curb_top = top + ISLAND_CURB_M
+    r0 = rb.island_r - CURB_FACE_RUN_M - CURB_TOP_M
+    if r >= r0:
+        return curb_top
+    return curb_top + MOUND_M * float(_smoothstep(np.array((r0 - r) / max(0.6 * r0, 1e-3))))
+
+
 def _central_island_meshes(rb: Roundabout, height: HeightField) -> list[tuple[str, MeshData]]:
     c = rb.centre
     n_ang = max(48, math.ceil(2 * math.pi * rb.inner_r / 1.5))
@@ -505,7 +516,7 @@ def _central_island_meshes(rb: Roundabout, height: HeightField) -> list[tuple[st
         )
     else:
         top = 0.0
-    curb_top = top + ISLAND_CURB_M
+    curb_top = _central_top(rb, r_isl - CURB_FACE_RUN_M)
     r_face = r_isl - CURB_FACE_RUN_M  # sloped face: AC's one-point tyre contact
     out.append(("curb", _ring_band(c, [r_isl, r_face], [top, curb_top], height, n_ang)))
     out.append(

@@ -307,6 +307,15 @@ def test_roundabout_islands_signs_and_markings(roundabout):
             v = np.asarray(it.xz) - rb.centre
             assert np.linalg.norm(v) < rb.island_r
             assert float(np.dot(v / np.linalg.norm(v), it.facing)) > 0.99
+    # They stand on the raised island's top, not in it on the terrain hidden under it.
+    on_top = net.on_islands(lambda xz: np.full(len(xz), -0.4))
+    for it in net.street_items(on_top):
+        if it.kind in (SIGN_CHEVRON_RIGHT, SIGN_KEEP_RIGHT):
+            road = float(net.height(np.array([[it.position[0], it.position[2]]]))[0])
+            assert it.position[1] >= road + 0.14, it
+    c = np.array([[rb.centre[0], rb.centre[1]]])
+    assert on_top(c)[0] > float(net.height(c)[0]) + 1.0  # the mound
+    assert on_top(c + [200.0, 0.0])[0] == -0.4
     names = {p.name[:9] for p in net.pieces}
     assert {"1ROAD_apr", "1GRASS_is", "1KERB_cur", "paint_whi"} <= names  # curbs: KERB
     # Hidden walls inside every island.
@@ -517,3 +526,128 @@ def test_every_town_garage_door_facing_a_built_road_gets_a_driveway():
     for d in inferred:
         assert d.road != -1 and d.normal == pytest.approx((1.0, 0.0), abs=1e-6)  # square
         assert d.polygon.area >= 3.0 * 8.0  # door width + margin, from the curb to the door
+
+
+# --------------------------------------------------------------------------------------------
+# Divided roads' junctions, medians, a side road under a route bridge
+# --------------------------------------------------------------------------------------------
+
+
+def _side_road(index, xz, tags, oneway=0, start=("cut", 0), end=("cut", 0), hw=3.5):
+    from driftmaps.geometry.network import SideRoad
+
+    m = _model(np.asarray(xz, float), hw)
+    return SideRoad(index, m, tags, np.zeros(len(m), np.int64), oneway, True, 1.0, start, end,
+                    start[1], end[1])  # fmt: skip
+
+
+def test_the_way_out_of_a_junction_box_is_past_its_last_carriageway():
+    """`_clear_distance` stops at the first gap; a leg leaving a divided road's junction has
+    to be past all of it (the second carriageway too)."""
+    from driftmaps.geometry.network import _clear_distance, _past_box
+
+    m = _model(np.array([[0.0, 0.0], [60.0, 0.0]]))
+    near, far = shapely.box(-5.0, -10.0, 5.2, 10.0), shapely.box(12.0, -10.0, 20.2, 10.0)
+    assert _clear_distance(m, 0.0, 1.0, (-3.5, 3.5), _union_of(near, far), 40.0) == 5.5
+    assert _past_box(m, 0.0, 1.0, (-3.5, 3.5), [near, far], 40.0) == 20.5
+    assert _past_box(m, 0.0, 1.0, (-3.5, 3.5), [], 40.0) == 0.0
+    assert _past_box(m, 60.0, -1.0, (-3.5, 3.5), [near], 40.0) == 0.0  # out of reach
+
+
+def _union_of(*g):
+    return shapely.union_all(list(g))
+
+
+def test_junction_clusters_follow_the_connectors():
+    from types import SimpleNamespace
+
+    from driftmaps.geometry.network import _junction_clusters
+
+    sides = [
+        SimpleNamespace(start=("route", 1), end=("road", 2)),
+        SimpleNamespace(start=("road", 2), end=("road", 3)),
+        SimpleNamespace(start=("route", 7), end=("road", 8)),
+        SimpleNamespace(start=("road", 3), end=("cut", 0)),  # an arm, not a connector
+    ]
+    cl = _junction_clusters(sides, frozenset({0, 1, 2}))
+    assert cl[1] == cl[2] == cl[3] == frozenset({1, 2, 3})
+    assert cl[7] == frozenset({7, 8}) and 0 not in cl
+
+
+def test_box_carriageways_leave_out_the_legs_alongside():
+    from driftmaps.geometry.network import _box_polys, _Leg
+
+    poly = shapely.box(0.0, 0.0, 1.0, 1.0)
+    leg = _Leg(np.array([0.0, -1.0]), "primary", "side", 5, "start", True, poly)
+    box = [
+        _Leg(np.array([0.0, -1.0]), "primary", "side", 6, "end", True, poly),  # its twin
+        _Leg(np.array([1.0, 0.0]), "primary", "side", 7, "start", True, poly),  # crossing
+        _Leg(np.array([0.0, -1.0]), "primary", "side", 8, "start", True, poly),  # connector
+        _Leg(np.array([1.0, 0.0]), "primary", "side", 5, "end", True, poly),  # its own road
+    ]
+    assert len(_box_polys(leg, box, frozenset({8}))) == 2
+
+
+def test_medians_skip_islands_connectors_and_scraps():
+    """Two one-way carriageways of one road 10 m apart: a median between them, but not
+    where an island is already built, not between a connector and anything, and no scrap
+    shorter than `divided.MIN_MEDIAN_LEN_M`."""
+    from driftmaps.geometry import divided
+    from driftmaps.geometry.network import _medians
+
+    tags = {"highway": "primary", "name": "Dundas Street West", "oneway": "yes"}
+    east = _side_road(0, [[0.0, 0.0], [100.0, 0.0]], tags, oneway=1)
+    west = _side_road(1, [[100.0, -10.0], [0.0, -10.0]], tags, oneway=1)
+    route = _model(np.array([[0.0, 200.0], [100.0, 200.0]]))
+    hidden = np.zeros(len(route) - 1, bool)
+    quads = np.array([shapely.Polygon()] * (len(route) - 1), dtype=object)
+    paved = shapely.union_all([shapely.LineString(sr.xz).buffer(3.5, cap_style="flat")
+                               for sr in (east, west)])  # fmt: skip
+
+    def medians(**kw):
+        return _medians(route, hidden, np.zeros(len(route), np.int64), None, None,
+                        [east, west], quads, paved, **kw)  # fmt: skip
+
+    (only,) = medians()
+    assert only[0].area > 250.0
+    assert medians(islands=shapely.box(-5.0, -8.0, 105.0, -2.0)) == []
+    assert medians(connectors=frozenset({1})) == []
+    left = shapely.box(-5.0, -8.0, 97.0, -2.0)  # leaves a 3 m x 3 m scrap at the east end
+    assert medians(islands=left) == []
+    assert divided.median_length(shapely.box(0.0, 0.0, 4.0, 2.0)) == pytest.approx(math.hypot(4, 2))
+
+
+def test_a_side_road_under_a_route_bridge_keeps_to_the_valley():
+    """The route crosses a valley road on a bridge 6 m up: the valley road passes beneath it
+    at its own height, not lifted to the deck where it runs under it."""
+    xz = np.stack([np.arange(0.0, 201.0), np.zeros(201)], axis=1)
+    model = _model(xz, 3.5, y=lambda p: np.full(len(p), 6.0))
+    model = RoadModel(s=model.s, centre=model.centre, half_width=3.5, shoulder=1.0,
+                      centre_line=True, bridge=(xz[:, 0] > 80.0) & (xz[:, 0] < 120.0))  # fmt: skip
+    ways = [NetWay(1, (11, 12), np.array([[100.0, 80.0], [100.0, -80.0]]),
+                   {"highway": "residential", "name": "Valley Road"})]  # fmt: skip
+    net = build_network(model, ways, route_nodes=list(range(1, 202)), route_segments=set(),
+                        dtm=flat, options=OPTS)  # fmt: skip
+    (sr,) = [sr for sr in net.side_roads if sr.tags.get("name") == "Valley Road"]
+    under = np.abs(sr.model.centre[:, 2]) < 6.0
+    assert under.any()
+    assert np.all(np.abs(sr.model.centre[under, 1]) < 0.5)
+
+
+def test_the_middle_of_a_divided_roads_junction_box_is_paved():
+    """Four connectors round a 20 m box (both carriageways of two divided roads): the ground
+    they enclose is asphalt, not a scrap of verge or a median."""
+    from driftmaps.geometry.network import Junction, _box_fill
+
+    corners = {1: (0.0, 0.0), 2: (20.0, 0.0), 3: (20.0, -20.0), 4: (0.0, -20.0)}
+    tags = {"highway": "primary", "oneway": "yes"}
+    sides, carriage = [], []
+    for k, (a, b) in enumerate([(1, 2), (2, 3), (3, 4), (4, 1)]):
+        xz = np.array([corners[a], corners[b]])
+        sides.append(_side_road(k, xz, tags, 1, ("road", a), ("road", b)))
+        carriage.append(shapely.LineString(xz).buffer(3.5, cap_style="square"))
+    junctions = [Junction(n, np.array(xz), None, []) for n, xz in corners.items()]
+    fill = _box_fill(sides, carriage, junctions, frozenset(range(4)), [])
+    assert fill.area == pytest.approx(13.0 * 13.0, rel=0.01)
+    assert fill.contains(shapely.Point(10.0, -10.0))
+    assert _box_fill(sides, carriage, junctions, frozenset(), []).is_empty  # no connectors

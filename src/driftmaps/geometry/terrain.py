@@ -50,6 +50,7 @@ __all__ = [
     "TerrainOptions",
     "build_terrain",
     "clamp_heights",
+    "drop_above",
     "terrain_points",
 ]
 
@@ -535,6 +536,45 @@ def clamp_heights(
     normals, dirt = _shading(terrain.points, heights, terrain.triangles, options.dirt_slope_deg)
     out = dataclasses.replace(terrain, heights=heights, normals=normals, dirt=dirt)
     return out, int(move.sum())
+
+
+def drop_above(
+    terrain: Terrain,
+    ceiling_fn: Callable[[np.ndarray], np.ndarray],
+    options: TerrainOptions | None = None,
+    *,
+    tolerance_m: float = 0.25,
+) -> tuple[Terrain, int]:
+    """Remove the triangles that still rise more than `tolerance_m` above a ceiling after
+    `clamp_heights` (`ceiling_fn(xz (K, 2)) -> (K,)`, +inf = no limit, e.g.
+    `geometry.bridges.deck_ceiling`), tested at each triangle's centroid and edge midpoints.
+
+    `clamp_heights` never moves the road's shoulder-edge points, so where a bridge starts,
+    triangles fanning from the last edge points on the ground across the deck (to the far
+    shoulder edge, or to a side road's edge beside the deck) keep road height and poke
+    through the deck and its shoulders. Under a deck such a triangle has no business at
+    road height at all: the abutment block hides the gap it leaves. Returns the new terrain
+    and how many triangles were dropped."""
+    options = options or TerrainOptions()
+    tris = terrain.triangles
+    if len(tris) == 0:
+        return terrain, 0
+    p, h = terrain.points, terrain.heights
+    w = np.array([[1 / 3, 1 / 3, 1 / 3], [0.5, 0.5, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5]])
+    xz = np.einsum("sk,tkd->tsd", w, p[tris])  # (T, 4, 2)
+    y = np.einsum("sk,tk->ts", w, h[tris])  # (T, 4)
+    lim = np.asarray(ceiling_fn(xz.reshape(-1, 2)), np.float64).reshape(y.shape)
+    drop = np.any(y > lim + tolerance_m, axis=1)
+    if not drop.any():
+        return terrain, 0
+    kept = terrain.kept.copy()
+    kept[np.flatnonzero(terrain.kept)[drop]] = False
+    tris = tris[~drop]
+    normals, dirt = _shading(p, h, tris, options.dirt_slope_deg)
+    out = dataclasses.replace(
+        terrain, triangles=tris, near=terrain.near[~drop], dirt=dirt, normals=normals, kept=kept
+    )
+    return out, int(drop.sum())
 
 
 def tile_keys(terrain: Terrain, select: np.ndarray, tile_m: float) -> np.ndarray:

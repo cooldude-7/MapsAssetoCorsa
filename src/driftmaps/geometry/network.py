@@ -798,6 +798,36 @@ class RoadNetwork:
             return np.zeros((0, 3))
         return np.concatenate([r.model.centre for r in self.side_roads])
 
+    def on_islands(
+        self, ground: Callable[[np.ndarray], np.ndarray]
+    ) -> Callable[[np.ndarray], np.ndarray]:
+        """`ground` with the tops of the raised islands (`islands`: roundabout central and
+        splitter islands, raised medians, turning loops) where they stand: what a sign on an
+        island stands on, not the terrain hidden under it."""
+        if self.height is None or not self.islands:
+            return ground
+        from driftmaps.geometry.roundabouts import SPLITTER_CURB_M, _central_top
+
+        tree = shapely.STRtree(self.islands)
+        rbs = list(self.roundabouts or ())
+
+        def surface(xz: np.ndarray) -> np.ndarray:
+            xz = np.asarray(xz, np.float64).reshape(-1, 2)
+            h = np.array(ground(xz), np.float64)
+            lift = np.full(len(xz), np.nan)
+            pt, _ = tree.query(shapely.points(xz), predicate="within")
+            lift[np.unique(pt)] = SPLITTER_CURB_M
+            for rb in rbs:  # the central island's mound
+                r = np.hypot(*(xz - np.asarray(rb.centre, np.float64)).T)
+                for i in np.flatnonzero(r < rb.island_r):
+                    lift[i] = _central_top(rb, float(r[i]))
+            on = np.isfinite(lift)
+            if on.any():
+                h[on] = self.height(xz[on]) + lift[on]
+            return h
+
+        return surface
+
     def street_items(self, ground: Callable[[np.ndarray], np.ndarray]) -> list[StreetItem]:
         """The planned items on the ground (`ground(xz)` = visible terrain height)."""
         if not self.planned_items:
@@ -1115,6 +1145,9 @@ def build_network(
     masks.hidden = hidden
     route_xz = model.centre[:, [0, 2]]
     route_tree = cKDTree(route_xz)
+    route_bridge = np.asarray(model.bridge, bool).reshape(-1)
+    if len(route_bridge) != len(route_xz):
+        route_bridge = np.zeros(len(route_xz), bool)
     route_cl = CentreLine(route_xz, model.centre[:, 1], model.half_width, "route")
     planes = [rb.zone for rb in rbs]
 
@@ -1230,7 +1263,9 @@ def build_network(
         samples = allz[bounds[i] : bounds[i + 1]].reshape(-1, 3)
         target = np.full(len(xz), np.nan)
         d_r, h_r = route_cl.project(xz, 30.0)
-        on_route = d_r <= 0.3
+        # A side road under a route bridge passes beneath it: only an at-grade crossing (or
+        # its junction) pins the profile to the route's height.
+        on_route = (d_r <= 0.3) & ~route_bridge[route_tree.query(xz)[1]]
         target[on_route] = h_r[on_route]
         for z in planes:
             inz = z.distance(xz) <= 0.0
@@ -1296,6 +1331,9 @@ def build_network(
         owners.append(CentreLine(xz, y, m0.half_width, f"side{sr.index}"))
     net.side_roads = sides
     kept_station = np.concatenate([~hidden, [False]]) | np.concatenate([[False], ~hidden])
+    # The deck is not the ground: network surfaces under a route bridge keep their own
+    # heights (a valley road passing beneath it, not one lifted to the deck).
+    kept_station &= ~route_bridge
     pieces = [
         CentreLine(route_xz[a : b + 1], model.centre[a : b + 1, 1], model.outer[a : b + 1])
         for a, b in _runs(kept_station)
@@ -1441,9 +1479,12 @@ def build_network(
     ]
 
     # ---- Divided roads: the median between two carriageways ---------------------------------
+    connectors = _connectors(sides, route_oneway, model)
     medians = _medians(
         model, hidden_seg, route_oneway, route_way_id, route_way_tags, sides, asphalt_q,
         _union([*carriage, *(j.fillets for j in junctions), *(p.pavement for p in rb_parts)]),
+        islands=_union([*(isl for p in rb_parts for isl, _ in p.islands), *loop_islands]),
+        connectors=connectors,
     )  # fmt: skip
     raised = [(p, k) for p, k in medians if k != "grass"]
 
@@ -1451,8 +1492,10 @@ def build_network(
     islands = [isl for p in rb_parts for isl, _ in p.islands] + loop_islands
     islands += [p for p, _ in raised]
     islands_all = _union(islands)
+    # The middle of a divided road's junction box, between its connectors: asphalt too.
+    box_fill = _box_fill(sides, carriage, junctions, connectors, asphalt_q[~hidden_seg])
     paved_raw = _union(
-        [*carriage, *(j.fillets for j in junctions), *(p.pavement for p in rb_parts)]
+        [*carriage, *(j.fillets for j in junctions), *(p.pavement for p in rb_parts), box_fill]
     )
     cover = _union([paved_raw, islands_all])
     near = np.zeros(n_st - 1, bool)
@@ -1511,6 +1554,7 @@ def build_network(
             *(j.fillets for j in junctions),
             *(p.pavement for p in rb_parts),
             *gone_sh,
+            box_fill,
         ]
     )
     gravel_road = unpaved.difference(paved_hard).intersection(paved_all)
@@ -1597,11 +1641,22 @@ def build_network(
     stop_paint: list[shapely.Geometry] = []
     side_cut: dict[tuple[int, str], float] = {}  # centre line ends at the stop bar
     centre_off: list[tuple[float, float]] = []
-    connectors = _connectors(sides, route_oneway, model)
+    legs_at = {
+        j.node: _legs(j, sides, carriage, model, route_highway, route_oneway, asphalt_q, hidden_seg)
+        for j in junctions
+    }
+    clusters = _junction_clusters(sides, connectors)
     for j in junctions:
-        legs = _legs(j, sides, carriage, model, route_highway, route_oneway, asphalt_q, hidden_seg)
+        legs = legs_at[j.node]
         if len(legs) < 2:
             continue
+        box = [
+            lg
+            for n in clusters.get(j.node, ())
+            if n != j.node and n in legs_at
+            for lg in legs_at[n]
+            if lg.kind == "side"
+        ]
         if j.route_s is not None and route_urban is not None:
             j_urban = bool(route_urban[model.index_at(j.route_s)])
         else:
@@ -1625,6 +1680,7 @@ def build_network(
             options,
             j_urban,
             connectors,
+            box,
         )
     others_for_lines = _union(
         [
@@ -1651,8 +1707,9 @@ def build_network(
     for p in rb_parts:
         items += p.items
         stop_paint += [g for k, g in p.paint if k == "paint_white"]
-    for g in stop_paint:
-        add("paint_white", g, lift=PAINT_LIFT_M + 0.004, tile=1.0)
+    # One surface for all of it: crosswalks and stop lines of two legs (a divided road's
+    # carriageways, a turn lane) can overlap, and two coplanar copies flicker.
+    add("paint_white", _union(stop_paint), lift=PAINT_LIFT_M + 0.004, tile=1.0)
     for p in rb_parts:
         for key, g in p.paint:
             if key != "paint_white":
@@ -1715,9 +1772,16 @@ def _medians(
     sides: Sequence[SideRoad],
     asphalt_q: np.ndarray,
     paved: shapely.Geometry,
+    islands: shapely.Geometry | None = None,
+    connectors: frozenset[int] = frozenset(),
 ) -> list[tuple[shapely.Polygon, str]]:
     """(median polygon, `divided.median_kind`) between every pair of carriageways of a divided
-    road: the route's one-way stretches and the one-way side roads (`geometry.divided`)."""
+    road: the route's one-way stretches and the one-way side roads (`geometry.divided`).
+
+    Not medians: the ground inside a divided road's junction (`connectors`, the short pieces
+    between its carriageways, pair with nothing: their "median" is the junction box), and
+    `islands` already built (roundabout splitter and central islands, turning loops), which
+    a median would only double; leftovers shorter than `divided.MIN_MEDIAN_LEN_M` go too."""
     from driftmaps.geometry import divided
 
     cws: list[divided.Carriageway] = []
@@ -1742,6 +1806,8 @@ def _medians(
                 if cw is not None:
                     cws.append(cw)
     for sr in sides:
+        if sr.index in connectors:
+            continue
         cw = divided.carriageway(sr.xz, sr.model.half_width, sr.oneway, sr.tags, f"side{sr.index}")
         if cw is not None:
             cws.append(cw)
@@ -1749,12 +1815,14 @@ def _medians(
     if not strips:
         return []
     route_asphalt = _union(list(asphalt_q[~hidden]))
-    taken = _union([paved, route_asphalt]).buffer(0.02)
+    taken = _union([paved, route_asphalt, islands]).buffer(0.02)
     out = []
     for p in _polygons(_union(strips).difference(taken), divided.MIN_MEDIAN_AREA_M2):
         p = p.buffer(-0.05).buffer(0.05)  # no hair-thin spikes where edges nearly touch
         for q in _polygons(p, divided.MIN_MEDIAN_AREA_M2):
-            if divided.median_width(q) >= 0.6:
+            if divided.median_width(q) >= 0.6 and divided.median_length(q) >= (
+                divided.MIN_MEDIAN_LEN_M
+            ):
                 out.append((q, divided.median_kind(q)))
     return out
 
@@ -2016,6 +2084,71 @@ def _clear_distance(
     return limit
 
 
+def _past_box(
+    m: RoadModel,
+    s0: float,
+    direction: float,
+    offsets: tuple[float, float],
+    box: Sequence[shapely.Geometry],
+    limit: float,
+) -> float:
+    """How far from `s0` (stepping by `direction` = +-1) the lane edge points at `offsets`
+    are past the last of the `box` carriageways they touch within `limit` (0 if none): unlike
+    `_clear_distance`, a gap between two of the junction's carriageways is not the way out."""
+    if not box:
+        return 0.0
+    obstacle = _union(list(box))
+    if obstacle.is_empty:
+        return 0.0
+    shapely.prepare(obstacle)
+    last = None
+    for d in np.arange(0.0, limit, 0.5):
+        s = s0 + direction * d
+        if s < m.s[0] or s > m.s[-1]:
+            break
+        p, _, left = m.at(s)
+        pts = [p + left * o for o in offsets]
+        if any(obstacle.contains(shapely.Point(q[0], q[2])) for q in pts):
+            last = float(d)
+    return 0.0 if last is None else min(last + 0.5, limit)
+
+
+def _junction_clusters(
+    sides: Sequence[SideRoad], connectors: frozenset[int]
+) -> dict[int, frozenset[int]]:
+    """Junction node -> the nodes of its divided road's junction: the nodes linked by
+    `connectors` (only nodes that hold one are listed)."""
+    parent: dict[int, int] = {}
+
+    def find(a: int) -> int:
+        while parent.setdefault(a, a) != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for k in sorted(connectors):
+        (_, a), (_, b) = sides[k].start, sides[k].end
+        parent[find(a)] = find(b)
+    groups: dict[int, set[int]] = {}
+    for n in list(parent):
+        groups.setdefault(find(n), set()).add(n)
+    return {n: frozenset(g) for g in groups.values() for n in g}
+
+
+def _box_polys(leg: _Leg, box: Sequence[_Leg], connectors: frozenset[int]) -> list:
+    """The carriageways of the rest of a divided road's junction that `leg` has to cross on
+    its way out: the connectors, and the other nodes' legs, but not those leaving alongside it
+    (the other carriageway of its own road, a turn lane) nor the leg's own road."""
+    out = []
+    for lg in box:
+        if lg.road == leg.road or lg.poly is None:
+            continue
+        if lg.road not in connectors and float(lg.direction @ leg.direction) > 0.7:
+            continue
+        out.append(lg.poly)
+    return out
+
+
 def _control(
     j: Junction,
     legs: list[_Leg],
@@ -2032,11 +2165,14 @@ def _control(
     options: NetworkOptions,
     urban: bool = False,
     connectors: frozenset[int] = frozenset(),
+    box: Sequence[_Leg] = (),
 ) -> None:
     """Junction control for every approach (`approach_stops`): stop bars and stop signs; at
     signals (`urban` town junctions of arterials, or mapped) a crosswalk across every side
     leg, the stop line behind it and a signal item. `connectors`: side roads inside a
-    divided road's junction (between its two carriageways), which get no control."""
+    divided road's junction (between its two carriageways), which get no control. `box`:
+    the side legs at the other nodes of that junction (`_junction_clusters`): a leg's
+    crosswalk and stop line stand beyond all of it, not just beyond this node's roads."""
     right = driving_side == "right"
     mapped: dict[int, str] = {}
     for c in controls:
@@ -2079,9 +2215,10 @@ def _control(
             ctrl = None  # inside a divided road's junction: the traffic stopped before it
         j.controls.append((leg.kind, leg.highway, ctrl))
         signal = ctrl == "signal"
+        in_box = _box_polys(leg, box, connectors) if leg.kind == "side" else []
         if leg.kind == "side":
             marks, cut = _side_crosswalk(
-                sides[leg.road], leg.end, legs, k, j, hw_route, route_kept, signal
+                sides[leg.road], leg.end, legs, k, j, hw_route, route_kept, signal, in_box
             )
             if signal and options.stop_bars:
                 paint += marks
@@ -2113,7 +2250,9 @@ def _control(
                 lane = (0.0, hw) if sr.oneway == 0 else (-hw, hw)
                 if not right and sr.oneway == 0:
                     lane = (-hw, 0.0)
-                d = _clear_distance(m, m.s[0], 1.0, lane, crossing, min(40.0, sr.length - 1.0))
+                reach = min(40.0, sr.length - 1.0)
+                d = _clear_distance(m, m.s[0], 1.0, lane, crossing, reach)
+                d = max(d, _past_box(m, m.s[0], 1.0, lane, in_box, reach))
                 s_bar = m.s[0] + d + (signal_extra if signal else STOP_BAR_SETBACK_M)
                 if s_bar + STOP_BAR_WIDTH_M > m.s[-1]:
                     continue
@@ -2124,7 +2263,9 @@ def _control(
                 lane = (-hw, 0.0) if sr.oneway == 0 else (-hw, hw)
                 if not right and sr.oneway == 0:
                     lane = (0.0, hw)
-                d = _clear_distance(m, m.s[-1], -1.0, lane, crossing, min(40.0, sr.length - 1.0))
+                reach = min(40.0, sr.length - 1.0)
+                d = _clear_distance(m, m.s[-1], -1.0, lane, crossing, reach)
+                d = max(d, _past_box(m, m.s[-1], -1.0, lane, in_box, reach))
                 s_bar = m.s[-1] - d - (signal_extra if signal else STOP_BAR_SETBACK_M)
                 if s_bar - STOP_BAR_WIDTH_M < m.s[0]:
                     continue
@@ -2225,10 +2366,12 @@ def _side_crosswalk(
     hw_route: float,
     route_kept: shapely.Geometry,
     signal: bool = True,
+    box: Sequence[shapely.Geometry] = (),
 ) -> tuple[list[shapely.Geometry], float | None]:
     """(zebra (ladder) blocks across a side road's leg of a signalized junction, just beyond
     the crossed roads (`CROSSWALK_EDGE_M`), the station where the leg's lines end): without
-    `signal` only the station where the leg leaves the junction box."""
+    `signal` only the station where the leg leaves the junction box. `box`: the rest of a
+    divided road's junction (`_box_polys`), which the leg also has to be past."""
     m = sr.model
     crossing = _union(
         [
@@ -2249,6 +2392,7 @@ def _side_crosswalk(
     sign = 1.0 if end == "start" else -1.0
     s_end = m.s[0] if end == "start" else m.s[-1]
     d = _clear_distance(m, s_end, sign, (-hw, hw), crossing, reach)
+    d = max(d, _past_box(m, s_end, sign, (-hw, hw), box, reach))
     s_clear = s_end + sign * d
     if not signal:
         return [], s_clear
@@ -2267,6 +2411,40 @@ def _side_crosswalk(
         s_l = s_c + off * (CROSSWALK_LEN_M / 2 - CROSSWALK_LINE_M / 2)
         out.append(_lane_quad(m, s_l, -hw, hw, CROSSWALK_LINE_M))
     return out, s_c + sign * (CROSSWALK_LEN_M / 2 + 0.3)
+
+
+BOX_FILL_MAX_M2 = 400.0  # a hole in a divided road's junction box up to this big is paved
+
+
+def _box_fill(
+    sides: Sequence[SideRoad],
+    carriage: Sequence[shapely.Geometry],
+    junctions: Sequence[Junction],
+    connectors: frozenset[int],
+    route_quads: Sequence[shapely.Geometry],
+) -> shapely.Geometry:
+    """The ground enclosed by a divided road's junction (its connectors, the corner fillets
+    of its nodes and the route's asphalt `route_quads` through it): the middle of one paved
+    junction box, which no carriageway covers (OSM draws the turning paths, not the box)."""
+    clusters = _junction_clusters(sides, connectors)
+    if not clusters:
+        return shapely.Polygon()
+    at = {j.node: j for j in junctions}
+    quads = list(route_quads)
+    tree = shapely.STRtree(quads) if quads else None
+    out = []
+    for group in {g for g in clusters.values()}:
+        polys = [carriage[k] for k in connectors if sides[k].start[1] in group]
+        polys += [at[n].fillets for n in group if n in at]
+        box = _union(polys)
+        if box.is_empty:
+            continue
+        if tree is not None:
+            polys += [quads[i] for i in tree.query(box.envelope.buffer(2.0))]
+            box = _union(polys)
+        for p in _polygons(box, 0.0):
+            out += [shapely.Polygon(r) for r in p.interiors]
+    return _union([h for h in out if h.area <= BOX_FILL_MAX_M2])
 
 
 def _connectors(

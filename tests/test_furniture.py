@@ -519,3 +519,19 @@ def test_nothing_ends_up_on_the_surface():
     plan = _plan_on(surface, mapillary=feats, items=rule)
     assert len(plan.items) > 20
     _assert_clear(plan, surface)
+
+
+def test_two_rule_signs_squeezed_onto_one_spot_leave_one():
+    """The two posts of one arm, both in a junction box, move out to the same free corner:
+    one sign there, not two in one place (a sign standing clear stays, twin or not)."""
+    road = shapely.box(-50.0, -6.0, 50.0, 6.0)
+    surface = DrivableSurface(road, shapely.Polygon(), [], [])
+    a = StreetItem(SIGN_YIELD, (0.0, 0.0, 5.0), (0.0, 1.0), "rule")
+    b = StreetItem(SIGN_YIELD, (0.3, 0.0, 5.5), (0.0, 1.0), "rule")
+    res = clear_items([a, b], surface, ground, plate_width=lambda k: 0.75, sign_gap_m=2.0,
+                      pole_edge_m=fu.POLE_EDGE_M)  # fmt: skip
+    assert len(res.items) == 1 and res.stats["dropped_twin:sign"] == 1
+    far = StreetItem(SIGN_YIELD, (0.0, 0.0, -5.0), (0.0, 1.0), "rule")
+    res = clear_items([a, far], surface, ground, plate_width=lambda k: 0.75, sign_gap_m=2.0,
+                      pole_edge_m=fu.POLE_EDGE_M)  # fmt: skip
+    assert len(res.items) == 2
