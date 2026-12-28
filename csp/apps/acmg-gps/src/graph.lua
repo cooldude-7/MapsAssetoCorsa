@@ -44,7 +44,7 @@ function M.build(data, pause)
     return nil, 'nodes or edges are missing'
   end
   local g = setmetatable({
-    nodes = {}, edges = {}, out = {}, places = {}, cells = {}, skipped = 0, vmax = 1, length = 0,
+    nodes = {}, edges = {}, out = {}, against = {}, places = {}, cells = {}, skipped = 0, vmax = 1, length = 0,
   }, Graph)
   for i, p in ipairs(data.nodes) do
     if not point(p) then return nil, 'node ' .. (i - 1) .. ' has no position' end
@@ -68,12 +68,19 @@ function M.build(data, pause)
     local fwd = 2 * i - 1
     local oa, ob = g.out[e.a], g.out[e.b]
     oa[#oa + 1] = fwd
-    if not e.oneway then ob[#ob + 1] = fwd + 1 end
+    if not e.oneway then
+      ob[#ob + 1] = fwd + 1
+    else
+      local against = g.against[e.b] or {}
+      g.against[e.b] = against
+      against[#against + 1] = fwd + 1
+    end
     g.vmax = max(g.vmax, e.speed)
     g.length = g.length + e.len
   end
   pause()
   g:_rings()
+  g:_groups()
   pause()
   for _, p in ipairs(type(data.places) == 'table' and data.places or {}) do
     if type(p) == 'table' and type(p.name) == 'string' and p.name ~= '' and num(p.x) and num(p.z) then
@@ -304,6 +311,39 @@ function Graph:around(x, z, radius, out, seen)
     end
   end
   return n
+end
+
+-- Which edges are joined up at all: edge.group is the same for all of them. `self.main` is the
+-- group with the most road; a map can also hold short pieces cut off from it.
+function Graph:_groups()
+  local up = {}
+  for i = 1, #self.nodes do up[i] = i end
+  local function root(i)
+    while up[i] ~= i do
+      up[i] = up[up[i]]
+      i = up[i]
+    end
+    return i
+  end
+  for _, e in ipairs(self.edges) do up[root(e.a)] = root(e.b) end
+  local length = {}
+  for _, e in ipairs(self.edges) do
+    e.group = root(e.a)
+    length[e.group] = (length[e.group] or 0) + e.len
+    if not self.main or length[e.group] > length[self.main] then self.main = e.group end
+  end
+end
+
+-- The closest point within `limit` on a road of the main group, or nil.
+function Graph:nearestMain(x, z, limit)
+  local radius = 60
+  while true do
+    for _, c in ipairs(self:near(x, z, min(radius, limit))) do
+      if self.edges[c.edge].group == self.main then return c end
+    end
+    if radius >= limit then return nil end
+    radius = radius * 3
+  end
 end
 
 -- Roundabouts: short, round, one-way loops. Marks edge.ring = ring number on their edges.

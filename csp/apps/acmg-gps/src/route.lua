@@ -9,6 +9,7 @@ local sqrt, max, abs = math.sqrt, math.max, math.abs
 M.UTURN_S = 20 -- turning around where you start
 M.UTURN_NODE_S = 35 -- turning around at a junction
 M.DEAD_END_S = 10 -- at the end of a dead end there is nothing else to do
+M.AGAINST = 8 -- a one-way road the wrong way counts as this many times longer
 local JUNCTION_S = 1.5 -- any junction
 local RIGHT_S, LEFT_S = 3, 6 -- turning, where traffic drives on the right (swapped otherwise)
 local SHARP_S = 3
@@ -56,11 +57,13 @@ end
 
 local GOAL = 0
 
--- from: {edge, s, hx, hz} (the car's place and heading); to: {edge, s}.
-function Router:start(from, to)
+-- from: {edge, s, hx, hz} (the car's place and heading); to: {edge, s}. `anyWay` also allows
+-- one-way roads the wrong way (not roundabouts): where a map ends it cuts through divided roads,
+-- and some places can then not be reached, or left, by the rules.
+function Router:start(from, to, anyWay)
   local g = self.graph
   local goalEdge = g.edges[to.edge]
-  self.from, self.to = from, to
+  self.from, self.to, self.anyWay = from, to, anyWay
   self.gx, self.goalY, self.gz = graphlib.at(goalEdge, to.s)
   self.cost, self.parent, self.closed = {}, {}, {}
   self.hf, self.ha, self.n = {}, {}, 0
@@ -69,14 +72,15 @@ function Router:start(from, to)
   local x, _, z, k = graphlib.at(e, from.s)
   local dx, dz = e.px[k + 1] - e.px[k], e.pz[k + 1] - e.pz[k]
   local forward = dx * (from.hx or 0) + dz * (from.hz or 0) >= 0
-  for dir = 1, e.oneway and 1 or 2 do
+  for dir = 1, e.oneway and not (anyWay and not e.ring) and 1 or 2 do
+    local speed = e.oneway and dir == 2 and e.speed / M.AGAINST or e.speed
     local arc = 2 * from.edge - 2 + dir
     local left = dir == 1 and e.len - from.s or from.s
     local turn = (dir == 1) ~= forward and M.UTURN_S or 0
-    self:_open(arc, turn + left / e.speed, nil)
+    self:_open(arc, turn + left / speed, nil)
     if from.edge == to.edge then
       local ahead = dir == 1 and to.s - from.s or from.s - to.s
-      if ahead >= 0 then self:_goal(turn + ahead / e.speed, -arc) end -- -arc: never leaves the edge
+      if ahead >= 0 then self:_goal(turn + ahead / speed, -arc) end -- -arc: never leaves the edge
     end
   end
   self.x, self.z = x, z
@@ -113,8 +117,18 @@ function Router:turnCost(arc, nxt, choices)
   return JUNCTION_S + (right and RIGHT_S or LEFT_S) + (dot < -0.5 and SHARP_S or 0)
 end
 
--- Looks at up to `budget` arcs, or for about `ms` milliseconds if a clock was given. Returns 'busy', 'none' (no way there) or the route:
--- {arcs, fromS, toS, time}.
+function Router:_visit(arc, cost, nxt, choices, slower)
+  local e = self.graph.edges[graphlib.arcEdge(nxt)]
+  local at = cost + self:turnCost(arc, nxt, choices)
+  if graphlib.arcEdge(nxt) == self.to.edge then
+    local part = nxt % 2 == 1 and self.to.s or e.len - self.to.s
+    self:_goal(at + part / e.speed * slower, { arc, nxt })
+  end
+  if not self.closed[nxt] then self:_open(nxt, at + e.time * slower, arc) end
+end
+
+-- Looks at up to `budget` arcs, or for about `ms` milliseconds if a clock was given. Returns
+-- 'busy', 'none' (no way there) or the route: {arcs, fromS, toS, time}.
 function Router:step(budget, clock, ms)
   if not self.busy then return 'none' end
   local g = self.graph
@@ -137,15 +151,15 @@ function Router:step(budget, clock, ms)
       local cost = self.cost[arc]
       local node = g:to(arc)
       local out = g.out[node]
-      for i = 1, #out do
-        local nxt = out[i]
-        local e = g.edges[graphlib.arcEdge(nxt)]
-        local at = cost + self:turnCost(arc, nxt, #out)
-        if graphlib.arcEdge(nxt) == self.to.edge then
-          local part = nxt % 2 == 1 and self.to.s or e.len - self.to.s
-          self:_goal(at + part / e.speed, { arc, nxt })
+      local against = self.anyWay and g.against[node]
+      local choices = #out + (against and #against or 0)
+      for i = 1, #out do self:_visit(arc, cost, out[i], choices, 1) end
+      if against then
+        for i = 1, #against do
+          if not g.edges[graphlib.arcEdge(against[i])].ring then
+            self:_visit(arc, cost, against[i], choices, M.AGAINST)
+          end
         end
-        if not self.closed[nxt] then self:_open(nxt, at + e.time, arc) end
       end
     end
   end
@@ -170,8 +184,8 @@ function Router:_result()
 end
 
 -- The whole search at once (tests, and small maps).
-function Router:run(from, to)
-  self:start(from, to)
+function Router:run(from, to, anyWay)
+  self:start(from, to, anyWay)
   while true do
     local r = self:step(10000)
     if r ~= 'busy' then return r end

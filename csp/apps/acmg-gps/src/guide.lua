@@ -28,8 +28,9 @@ function M.build(graph, found, dest)
     s0, s1 = min(s0, s1), max(s0, s1)
     local leg = {
       arc = arc, edge = ei, name = e.name, speed = e.speed, ring = e.ring, oneway = e.oneway,
-      s0 = r.n > 0 and r.s[r.n] or 0, t0 = time,
+      s0 = r.n > 0 and r.s[r.n] or 0, t0 = time, against = e.oneway and not fwd,
     }
+    r.against = r.against or leg.against
     r:_add(graphlib.at(e, fwd and s0 or s1))
     if fwd then
       for k = 1, e.n do if e.s[k] > s0 and e.s[k] < s1 then r:_add(e.px[k], e.py[k], e.pz[k]) end end
@@ -179,7 +180,7 @@ function Route:_junction(i, a, b, s)
   local ax, az = self:_dir(max(0, s - LOOK_M), s)
   local bx, bz = self:_dir(s, min(self.length, s + LOOK_M))
   local angle = M.angle(ax, az, bx, bz)
-  local choices, straighter, close = 0, false, false
+  local choices, straighter, close = b.against and 1 or 0, false, false
   local lx, lz = g:arriveDir(a.arc)
   for _, arc in ipairs(out) do
     if arc ~= back then

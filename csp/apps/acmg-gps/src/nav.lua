@@ -14,6 +14,9 @@ M.WRONG_WAY_REROUTE_S = 5 -- ...and this long looks for a way on from here
 M.ARRIVE_M = 18
 M.ARRIVED_SHOW_S = 10
 M.FAILED_SHOW_S = 12
+M.NOTE_SHOW_S = 8
+M.JOIN_M = 25 -- a line starting further from the car than this has to be driven to first
+M.OTHER_GOAL_M = 40 -- a road this much further from the place than the nearest will do as well
 M.SNAP_LIMIT_M = 600
 M.SEARCH_MS = 1.5
 local REROUTE_GAP_S = 1.5
@@ -59,7 +62,9 @@ function Nav:_goals(dest)
   end
   local out = {}
   for _, c in ipairs(g:nearest(dest.x, dest.z, M.SNAP_LIMIT_M)) do
-    if #out < 3 then out[#out + 1] = { edge = c.edge, s = c.s } end
+    if #out < 3 and (#out == 0 or c.dist < out[1].dist + M.OTHER_GOAL_M) then
+      out[#out + 1] = { edge = c.edge, s = c.s, dist = c.dist }
+    end
   end
   return out
 end
@@ -92,7 +97,8 @@ function Nav:_search(car)
         end
       end
     end
-    self.pair, self.frames = 0, 0
+    self:_joinUp(car)
+    self.pair, self.frames, self.anyWay = 0, 0, false
     self.hx, self.hz = car.hx, car.hz
     self:_nextPair()
   end
@@ -108,20 +114,47 @@ function Nav:_search(car)
   self.route, self.state = route, 'driving'
   self.s, self.hint, self.turnHint, self.offFor, self.againstFor = 0, 1, 1, 0, 0
   self.warning = nil
+  self.note = route.against and 'No other way: part of this is one-way against you' or nil
+  if self.short then
+    self.note = 'No road joins up there: the line ends ' .. M.distance(max(10, self.short), self.miles) .. ' away'
+  end
+  self.joining = sqrt((route.x[1] - car.x) ^ 2 + (route.z[1] - car.z) ^ 2) > M.JOIN_M and self.clock or nil
   self.lastRoute = self.clock
   local ax, az = route:_dir(0, min(route.length, 10))
   self.behind = ax * car.hx + az * car.hz < -0.3 -- it starts by turning around
   self.routedAt = self.clock
-  self.log(string.format('route to %s (%s): %.0f m, %d roads, %d turns, %d looked at in %d frames',
-    tostring(self.dest.label), self.reason, route.length, #route.legs, #route.turns,
+  self.log(string.format('route to %s (%s)%s: %.0f m, %d roads, %d turns, %d looked at in %d frames',
+    tostring(self.dest.label), self.reason, route.against and ' against a one-way road' or '', route.length, #route.legs, #route.turns,
     self.router.expanded, self.frames))
+end
+
+-- The car or the place is on a piece of road that isn't joined to the rest (a car park, a road cut
+-- off by the edge of the map): go from, or to, the nearest road that is.
+function Nav:_joinUp(car)
+  local g = self.graph
+  self.short = nil
+  for _, p in ipairs(self.pairs) do
+    if g.edges[p[1].edge].group == g.edges[p[2].edge].group then return end
+  end
+  local start, goal = self.starts[1], self.goals[1]
+  if g.edges[start.edge].group ~= g.main then start = g:nearestMain(car.x, car.z, M.SNAP_LIMIT_M) end
+  if g.edges[goal.edge].group ~= g.main then
+    local x, _, z = graphlib.at(g.edges[goal.edge], goal.s)
+    goal = g:nearestMain(x, z, M.SNAP_LIMIT_M)
+    if goal then self.short = goal.dist end
+  end
+  if start and goal then self.pairs = { { start, goal } } end
 end
 
 function Nav:_nextPair()
   self.pair = self.pair + 1
   local p = self.pairs[self.pair]
+  if not p and not self.anyWay then -- by the rules there is no way: try against one-way roads
+    self.anyWay, self.pair = true, 1
+    p = self.pairs[1]
+  end
   if not p then return false end
-  self.router:start({ edge = p[1].edge, s = p[1].s, hx = self.hx, hz = self.hz }, p[2])
+  self.router:start({ edge = p[1].edge, s = p[1].s, hx = self.hx, hz = self.hz }, p[2], self.anyWay)
   return true
 end
 
@@ -177,7 +210,10 @@ function Nav:_follow(car, dt)
     return
   end
 
-  if off > M.OFF_ROUTE_M then
+  if self.joining and (off < M.OFF_ROUTE_M / 2 or self.clock - self.joining > 30) then self.joining = nil end
+  if self.joining then
+    self.offFor = 0 -- still on the way to where the line starts
+  elseif off > M.OFF_ROUTE_M then
     self.offFor = self.offFor + dt
     if self.offFor > M.OFF_ROUTE_S or off > 80 then
       self:_want('left the route')
@@ -191,7 +227,7 @@ function Nav:_follow(car, dt)
   self.againstFor = against and self.againstFor + dt or 0
   if self.againstFor > M.WRONG_WAY_S and off <= M.OFF_ROUTE_M then
     -- against the line on a one-way piece of road is worse than just the wrong direction
-    self.warning = leg.oneway and off < 6 and 'Wrong way: one-way road' or 'Turn around when it is safe'
+    self.warning = leg.oneway and not leg.against and off < 6 and 'Wrong way: one-way road' or 'Turn around when it is safe'
     if self.againstFor > M.WRONG_WAY_REROUTE_S and not (self.behind and self.clock - self.routedAt < 15 and off < 12) then
       self:_want('going the other way')
       self.againstFor = M.WRONG_WAY_S
@@ -199,6 +235,7 @@ function Nav:_follow(car, dt)
   else
     self.warning = nil
   end
+  if self.note and self.clock - self.routedAt > M.NOTE_SHOW_S then self.note = nil end
 end
 
 -- Distances and times as text.

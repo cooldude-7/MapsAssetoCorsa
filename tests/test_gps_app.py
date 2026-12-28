@@ -488,6 +488,40 @@ def test_starting_the_wrong_way_round():
     assert not game.nav.behind and game.nav.turn.type == "arrive"
 
 
+def test_against_a_one_way_road_only_when_there_is_no_other_way():
+    # the map ends before the other half of the divided road: its far end can't be reached legally
+    edges = [(0, 1, "Main Street", False), (2, 1, "Wide Road", True), (2, 3, "Far Court", False)]
+    nav = gps_town.small(edges, [(0, 0), (300, 0), (300, 400), (500, 400)])
+    game = Game(nav)
+    game.car(10, 0, 1, 0)
+    game.ready().go("far court")
+    assert game.nav.state == "driving" and "against a one-way road" in game.log
+    assert game.nav.note and game.nav.route.length > 600
+    game.drive(20000)
+    assert game.nav.state == "arrived" and game.nav.reroutes == 0 and game.errors() == []
+    # with a legal way round, however long, that one is taken
+    nodes = [(0, 0), (300, 0), (300, 400), (500, 400), (900, 0), (900, 400)]
+    edges += [(1, 4, "Long Way", False), (4, 5, "Long Way", False), (5, 3, "Long Way", False)]
+    game = Game(gps_town.small(edges, nodes))
+    game.car(10, 0, 1, 0)
+    game.ready().go("far court")
+    assert game.nav.route.length > 1500 and game.nav.note is None
+
+
+def test_pieces_of_road_that_are_not_joined_up():
+    edges = [(0, 1, "Main Street", False), (2, 3, "Car Park", False), (4, 5, "Cut Road", False)]
+    ends = [(0, 0), (1000, 0), (50, 60), (90, 60), (900, -80), (1000, -80)]
+    game = Game(gps_town.small(edges, ends))
+    game.car(60, 60, 1, 0)
+    game.ready().go("cut road")
+    assert game.nav.state == "driving", game.log
+    assert game.nav.note == "No road joins up there: the line ends 80 m away"
+    game.frames(100, dt=0.1)  # staying in the car park does not look for a new way all the time
+    assert game.nav.reroutes == 0
+    game.drive(20000)
+    assert game.nav.state == "arrived" and game.errors() == []
+
+
 def test_teleport(small_town):
     game = started(small_town)
     game.go("tenth & rowan")
@@ -504,14 +538,14 @@ def test_teleport(small_town):
 
 def test_too_far_away_and_no_way_there():
     edges = [(0, 1, "Here", False), (2, 3, "Island", False)]
-    nav = gps_town.small(edges, [(0, 0), (100, 0), (0, 500), (100, 500)])
+    nav = gps_town.small(edges, [(0, 0), (100, 0), (0, 5000), (90, 5000)])
     game = Game(nav)
     game.car(10, 0, 1, 0)
     game.ready().go("island")
     assert game.nav.state == "failed" and "No road" in game.nav.message
     game.frames(130, dt=0.1)
     assert game.nav.state == "idle"
-    game.car(9000, 9000)
+    game.car(90000, 90000)
     game.frames(5)
     game.go("here")
     assert game.nav.state == "failed" and "too far" in game.nav.message

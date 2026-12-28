@@ -240,6 +240,7 @@ local function tick(dt)
   if not app.graph or not readCar() then return end
   local t0 = clock()
   app.nav.router.keepRight = app.settings.keepRight
+  app.nav.miles = app.settings.miles
   app.nav:update(car, dt, jumped)
   jumped = false
   follow(math.max(dt, 0.001))

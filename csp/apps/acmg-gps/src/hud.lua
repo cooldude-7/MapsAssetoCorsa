@@ -290,7 +290,7 @@ local function drawGuide(L, app)
   end
   drawMap(L, app, app.view)
   if nav.street and nav.street ~= '' then label(L, L.street, nav.street, C.text, L.font.small) end
-  if nav.warning then notice(L, nav.warning, C.act) end
+  if nav.warning or nav.note then notice(L, nav.warning or nav.note, C.act) end
   fill(L.strip, C.card, L.round)
   if nav.route and nav.left then
     text(navlib.duration(nav.timeLeft) .. '  ·  ' .. navlib.distance(nav.left, miles), L.font.title, L.trip, C.text)

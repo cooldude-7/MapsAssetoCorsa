@@ -32,6 +32,10 @@ It only adds that one folder. To remove it, delete the folder.
 3. Follow the line. It is green-blue, and turns orange with white arrows before a turn.
 4. The red X ends the route. If you miss a turn it finds a new way by itself.
 
+It follows one-way roads. A map cuts through roads at its edges, so sometimes there is no legal way.
+Then it goes the wrong way along a one-way road and says so. If a place isn't joined to the other
+roads, the line ends at the nearest road that is.
+
 Drag the window by its title bar and pull its corner to resize it. The line stays when you close the
 window. The gear in the title bar has the line's length, brightness and position, miles, north up,
 and driving on the left.
