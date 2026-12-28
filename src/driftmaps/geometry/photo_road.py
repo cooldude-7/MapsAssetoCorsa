@@ -1,0 +1,450 @@
+"""Reading a road from the aerial photo: where its pavement ends and which lines are on it.
+
+The Ontario photo (16 cm, read here at 0.2 m) shows curbs, lane lines, bike and parking lanes
+and arrows. `read_road` unrolls it along a road (one row every `ROW_M`, one sample every
+`COL_M` across, + = left) and finds, without knowing anything about the road:
+
+- **the pavement's edges** (`_edges`): every sample is road, concrete (brighter than this
+  road's asphalt over more than a line's width) or soft ground (vegetation, soil). The edge is
+  the smooth line along the road that has the most road inside it and the least just outside
+  it: a driveway, a parked car or a tree's shadow does not pull it off, because the line may
+  only bend slowly (`EDGE_SLOPE`);
+- **the painted lines** (`_tracks`): thin ridges brighter (white) or yellower than the asphalt
+  on *both* sides, averaged along the road over `WINDOW_M` (a dashed line still adds up, a
+  crack or a car does not), linked from row to row. Each is then followed at full resolution:
+  solid where it is painted nearly everywhere, dashed where paint and gaps alternate, with
+  the dashes' length, gap and position.
+
+Everything unclear is left out: `RoadRead.edge_ok` and `seen` say where the photo shows the
+road well enough, and the callers (`geometry.road_lines`) use Ontario's rules elsewhere.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy.ndimage import maximum_filter1d, median_filter, minimum_filter1d, uniform_filter1d
+
+__all__ = ["RoadRead", "Track", "read_road", "read_strip"]
+
+ROW_M = 0.5
+COL_M = 0.1
+REACH_M = 13.0
+RES_M = 0.2
+
+WINDOW_M = 12.0  # lines are averaged over this much road
+SLOPES = np.arange(-6, 7) * 0.025  # sideways drift of a line per metre of road
+WHITE_MIN = 0.022  # least mean ridge height (luminance 0-1) over the window
+YELLOW_MIN = 0.020  # ... (yellowness (R + G) / 2 - B, 0-1)
+LINK_M = 0.35  # a line moves at most this far from one node row to the next
+NODE_M = 2.0  # one node row every 2 m
+MIN_TRACK_M = 14.0
+
+HOLE_M = 10.5  # a longer stretch without paint is no dash's gap
+
+EDGE_SLOPE = 0.2  # the pavement's edge moves sideways at most this much per metre
+CONCRETE_M = 1.0  # concrete or gravel this wide ends the pavement
+CONCRETE_STEP = 0.085  # ... and this much brighter than the asphalt (luminance 0-1)
+CURB_M = 0.6  # gutter and curb: between the asphalt and the grass behind a curb
+EDGE_OUT_M = 0.8  # the ground looked at outside the edge
+
+
+@dataclass
+class Track:
+    """One painted line along the road's rows: `offset` (N,) metres left of the centreline (NaN
+    outside its extent), `paint` (N,) True where paint is seen, `style` (N,) 0 none, 1 solid,
+    2 dashed."""
+
+    colour: str
+    offset: np.ndarray
+    paint: np.ndarray
+    style: np.ndarray
+    height: float  # mean ridge height where painted
+    width_m: float = 0.0  # width at half height in the photo: a double line is wider
+    dash: tuple[float, float, float] | None = None  # line, gap, phase (m) of the dashed part
+
+    @property
+    def rows(self) -> np.ndarray:
+        return np.flatnonzero(np.isfinite(self.offset))
+
+
+@dataclass
+class RoadRead:
+    """What the photo shows along a road; rows at `s` (N,) metres."""
+
+    s: np.ndarray
+    left: np.ndarray  # (N,) pavement edge left of the centreline (metres, > 0), NaN unclear
+    right: np.ndarray  # (N,) ... right of it (metres, > 0)
+    seen: np.ndarray  # (N,) asphalt clearly visible across the middle
+    tracks: list[Track] = field(default_factory=list)
+    outside_left: np.ndarray | None = None  # (N,) share of concrete in the 0.8 m outside
+    outside_right: np.ndarray | None = None
+    gravel_left: np.ndarray | None = None  # (N,) share of ground beyond the outermost white
+    gravel_right: np.ndarray | None = None  # line, up to the edge, that is no asphalt
+
+
+def _smooth(a: np.ndarray, m: float, axis: int, step: float) -> np.ndarray:
+    return uniform_filter1d(a, max(1, int(round(m / step))), axis=axis, mode="nearest")
+
+
+def _shift(a: np.ndarray, k: int) -> np.ndarray:
+    """`a` moved `k` columns (values from column + k), edges repeated."""
+    idx = np.clip(np.arange(a.shape[1]) + k, 0, a.shape[1] - 1)
+    return a[:, idx]
+
+
+def _ridge(a: np.ndarray) -> np.ndarray:
+    """Height of `a` above both its sides (the lower of 0.45 m and 0.95 m away on each: the
+    next line of a buffer may lie 0.5 m off): a line, not a step."""
+    near = _smooth(a, 0.2, 1, COL_M)
+    side = _smooth(a, 0.3, 1, COL_M)
+    k1, k2 = int(round(0.45 / COL_M)), int(round(0.95 / COL_M))
+    lo = [np.minimum(_shift(side, g * k1), _shift(side, g * k2)) for g in (1, -1)]
+    return near - np.maximum(*lo)
+
+
+def read_road(ground, s: np.ndarray, xz: np.ndarray, left: np.ndarray) -> RoadRead | None:
+    """`read_strip` of the photo along a road: stations `s` (K,), centreline `xz` (K, 2) and
+    unit left vectors `left` (K, 2); None without imagery."""
+    s = np.asarray(s, np.float64)
+    if len(s) < 2 or s[-1] - s[0] < 8.0:
+        return None
+    rows = np.arange(s[0], s[-1] + 1e-6, ROW_M)
+    p = np.stack([np.interp(rows, s, xz[:, k]) for k in (0, 1)], axis=1)
+    n = np.stack([np.interp(rows, s, left[:, k]) for k in (0, 1)], axis=1)
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+    off = offsets()
+    q = p[:, None, :] + off[None, :, None] * n[:, None, :]
+    px = ground.sample_at(q.reshape(-1, 2), RES_M).reshape(len(rows), len(off), 4)
+    if not np.isfinite(px).any():
+        return None
+    return read_strip(rows, px)
+
+
+def offsets() -> np.ndarray:
+    k = int(round(REACH_M / COL_M))
+    return np.arange(-k, k + 1) * COL_M
+
+
+def read_strip(rows: np.ndarray, px: np.ndarray) -> RoadRead:
+    """Edges and lines of an unrolled road: `px` (N, M, 4) R, G, B, NIR (0-255) at rows `rows`
+    (every `ROW_M`) and `offsets()`, NaN without imagery."""
+    off = offsets()
+    good = np.all(np.isfinite(px), axis=2)
+    f = np.where(good[..., None], px, 0.0) / 255.0
+    lum = f[..., :3] @ np.array([0.30, 0.59, 0.11])
+    yel = 0.5 * (f[..., 0] + f[..., 1]) - f[..., 2]
+    ndvi = (f[..., 3] - f[..., 0]) / (f[..., 3] + f[..., 0] + 1e-3)
+    mx, mn = f[..., :3].max(axis=2), f[..., :3].min(axis=2)
+    sat = (mx - mn) / (mx + 1e-3)
+    mid = np.abs(off) <= 2.5
+    grey = (ndvi < 0.10) & (sat < 0.27) & good & (lum > 0.10)
+    seen = _smooth(grey[:, mid].astype(float), 6.0, 0, ROW_M).mean(axis=1) > 0.6
+    # This road's asphalt: the median grey of its middle, following changes of asphalt.
+    lm = np.where(grey[:, mid], lum[:, mid], np.nan)
+    with np.errstate(all="ignore"):
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            base = np.nanmedian(lm, axis=1)
+    if not np.isfinite(base).any():
+        nan = np.full(len(rows), np.nan)
+        return RoadRead(rows, nan, nan.copy(), np.zeros(len(rows), bool))
+    k = np.arange(len(base))
+    base = np.interp(k, k[np.isfinite(base)], base[np.isfinite(base)])
+    base = median_filter(base, size=21, mode="nearest")
+
+    e_l, c_l = _edges(lum, grey, base, off, 1)
+    e_r, c_r = _edges(lum, grey, base, off, -1)
+    e_l[~seen], e_r[~seen] = np.nan, np.nan
+    inside = (off[None, :] < np.nan_to_num(e_l, nan=REACH_M)[:, None] + 0.3) & (
+        off[None, :] > -np.nan_to_num(e_r, nan=REACH_M)[:, None] - 0.3
+    )
+    white = np.where(inside & good, _ridge(lum), 0.0)
+    # Yellow paint is brighter and yellower; dead grass at a crack is yellower only.
+    yellow = np.where(inside & good, _ridge(yel), 0.0)
+    tracks = _tracks(yellow, "yellow", rows, off, YELLOW_MIN, seen)
+    for t in tracks:
+        t.width_m = _fwhm(yel, t, off)
+    white = _erase(white, tracks, off)
+    tracks += _tracks(white, "white", rows, off, WHITE_MIN, seen)
+    read = RoadRead(rows, e_l, e_r, seen, tracks, c_l, c_r)
+    read.gravel_left = _gravel(read, lum, sat, base, off, 1)
+    read.gravel_right = _gravel(read, lum, sat, base, off, -1)
+    return read
+
+
+def _gravel(read: RoadRead, lum, sat, base, off, sign: int) -> np.ndarray:
+    """(N,) share (over 30 m) of the ground between the outermost solid white line and the
+    pavement's edge that does not look like this road's asphalt."""
+    n = len(read.s)
+    line = np.full(n, np.nan)
+    for t in read.tracks:
+        if t.colour == "white" and t.height > 0.045:
+            o = sign * t.offset
+            k = np.isfinite(o) & (t.style == 1) & (o > 2.4)
+            line = np.where(k & ~(line >= o), o, line)
+    edge = read.left if sign > 0 else read.right
+    a = np.where(np.isfinite(line), line, 0.0) + 0.45
+    d = np.array([0.0, 0.2, 0.4])
+    j = np.clip(np.round((sign * (a[:, None] + d) - off[0]) / COL_M).astype(int), 0, len(off) - 1)
+    i = np.arange(n)[:, None]
+    inside = (a[:, None] + d) < (np.nan_to_num(edge) - 0.1)[:, None]
+    inside &= np.isfinite(line)[:, None]
+    odd = np.abs(lum[i, j] - base[:, None]) > 0.035
+    c = 61 * uniform_filter1d(inside.sum(axis=1).astype(float), 61, mode="constant")
+    v = 61 * uniform_filter1d((odd & inside).sum(axis=1).astype(float), 61, mode="constant")
+    return np.where(c > 20, v / np.maximum(c, 1), 1.0)
+
+
+# --------------------------------------------------------------------------------------------
+# Edges
+# --------------------------------------------------------------------------------------------
+
+
+def _edges(
+    lum: np.ndarray, grey: np.ndarray, base: np.ndarray, off: np.ndarray, sign: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """(distance of the pavement's edge (N,), NaN where unclear; share of concrete outside)."""
+    sel = np.flatnonzero(off * sign >= -1e-9)
+    sel = sel if sign > 0 else sel[::-1]
+    lum, grey = lum[:, sel], grey[:, sel]
+    # Concrete: brighter than the asphalt over `CONCRETE_M` at least (a median, a sidewalk at
+    # the curb, a gravel shoulder; not a painted line, nor a curb with grass behind it).
+    flat = _opened(_smooth(lum, 1.5, 0, ROW_M), int(round(CONCRETE_M / COL_M)))
+    concrete = grey & (flat - base[:, None] > CONCRETE_STEP)
+    bad = (~grey | concrete).astype(float)
+    n, m = bad.shape
+    out = int(round(EDGE_OUT_M / COL_M))
+    cum = np.concatenate([np.zeros((n, 1)), np.cumsum(bad, axis=1)], axis=1)
+    j = np.arange(m)
+    j1 = np.minimum(j + out, m)
+    inner = cum[:, j]  # bad samples inside
+    outer = (j1 - j)[None, :] - (cum[:, j1] - cum[:, j])  # road samples just outside
+    cost = 0.5 * inner + outer
+    cost[:, : int(round(1.8 / COL_M))] = 1e3
+    cost[:, m - out :] += 4.0
+    step = max(1, int(round(EDGE_SLOPE * ROW_M / COL_M)))
+    path = _viterbi(cost, step, 0.6)
+    i = np.arange(n)
+    # Clear where, around here, the ground just outside is not road and the ground inside is.
+    j0 = np.maximum(path - out, 0)
+    in_road = 1.0 - (cum[i, path] - cum[i, j0]) / np.maximum(path - j0, 1)
+    out_bad = (cum[i, np.minimum(path + out, m)] - cum[i, path]) / out
+    good = ((in_road > 0.7) & (out_bad > 0.6)).astype(float)
+    ok = (_smooth(good, 30.0, 0, ROW_M) > 0.3) & (path < m - out)
+    ccum = np.concatenate([np.zeros((n, 1)), np.cumsum(concrete, axis=1)], axis=1)
+    conc = (ccum[i, np.minimum(path + out, m)] - ccum[i, path]) / out
+    e = path * COL_M
+    e = median_filter(e, size=int(8.0 / ROW_M) | 1, mode="nearest").astype(float)
+    e[~ok] = np.nan
+    return e, conc
+
+
+def _opened(a: np.ndarray, size: int) -> np.ndarray:
+    """`a` without bright features narrower than `size` columns."""
+    return maximum_filter1d(minimum_filter1d(a, size, axis=1, mode="nearest"), size, axis=1,
+                            mode="nearest")  # fmt: skip
+
+
+def _viterbi(cost: np.ndarray, reach: int, bend: float) -> np.ndarray:
+    """The cheapest path down the rows of `cost` (N, M), moving at most `reach` columns a row
+    (each costs `bend`)."""
+    n, m = cost.shape
+    back = np.zeros((n, m), np.int8)
+    acc = cost[0].copy()
+    moves = np.arange(-reach, reach + 1)
+    for i in range(1, n):
+        best = np.full((len(moves), m), np.inf)
+        for q, d in enumerate(moves):
+            a, b = max(0, d), min(m, m + d)
+            best[q, a - d : b - d] = acc[a:b] + bend * abs(d)
+        w = np.argmin(best, axis=0)
+        back[i] = moves[w]
+        acc = best[w, np.arange(m)] + cost[i]
+    path = np.zeros(n, np.int64)
+    path[-1] = int(np.argmin(acc))
+    for i in range(n - 1, 0, -1):
+        path[i - 1] = path[i] + back[i, path[i]]
+    return path
+
+
+# --------------------------------------------------------------------------------------------
+# Lines
+# --------------------------------------------------------------------------------------------
+
+
+def _directional(r: np.ndarray, window: int) -> tuple[np.ndarray, np.ndarray]:
+    """(mean of `r` over `window` rows along the best slope, that slope) at the node rows."""
+    n, m = r.shape
+    nodes = np.arange(0, n, int(round(NODE_M / ROW_M)))
+    half = window // 2
+    best = np.full((len(nodes), m), -np.inf)
+    slope = np.zeros((len(nodes), m))
+    dk = np.arange(-half, half + 1)
+    for g in SLOPES:
+        acc = np.zeros((len(nodes), m))
+        cnt = np.zeros(len(nodes))
+        for d in dk[::2]:
+            i = nodes + d
+            ok = (i >= 0) & (i < n)
+            c = int(round(g * d * ROW_M / COL_M))
+            acc[ok] += _shift(r[i[ok]], c)
+            cnt[ok] += 1
+        v = acc / np.maximum(cnt, 1)[:, None]
+        v[cnt < 0.4 * len(dk[::2])] = -np.inf
+        up = v > best
+        best[up] = v[up]
+        slope[up] = g
+    return best, slope
+
+
+def _tracks(
+    r: np.ndarray, colour: str, rows: np.ndarray, off: np.ndarray, floor: float, seen: np.ndarray
+) -> list[Track]:
+    if len(rows) < 8:
+        return []
+    soft = np.clip(r, -0.03, 0.12)  # a car's roof or a manhole counts no more than paint
+    m, slope = _directional(soft, int(round(WINDOW_M / ROW_M)))
+    node = np.arange(0, len(rows), int(round(NODE_M / ROW_M)))
+    k = int(round(0.3 / COL_M))
+    high = np.max(np.stack([_shift(m, d) for d in range(-k, k + 1)]), axis=0)
+    peak = (m >= high - 1e-12) & (m > floor)
+    live: list[list[tuple[int, int]]] = []
+    done: list[list[tuple[int, int]]] = []
+    gap = int(round(14.0 / NODE_M))
+    for i in range(len(node)):
+        cols = np.flatnonzero(peak[i]).tolist()
+        cols.sort(key=lambda c: -m[i, c])
+        used = set()
+        still = []
+        for t in live:
+            i0, c0 = t[-1]
+            if i - i0 > gap:
+                done.append(t)
+                continue
+            want = c0 + slope[i0, c0] * (i - i0) * NODE_M / COL_M
+            lim = (LINK_M + 0.05 * (i - i0 - 1)) / COL_M
+            near = [c for c in cols if c not in used and abs(c - want) <= lim]
+            if near:
+                c = min(near, key=lambda c: abs(c - want) - 40.0 * m[i, c])
+                used.add(c)
+                t.append((i, c))
+            still.append(t)
+        live = still + [[(i, c)] for c in cols if c not in used]
+    out = []
+    for t in done + live:
+        if (t[-1][0] - t[0][0]) * NODE_M < MIN_TRACK_M - 4.0:
+            continue
+        tr = _follow(t, r, colour, rows, node, off, seen)
+        if tr is not None:
+            out.append(tr)
+    return out
+
+
+def _follow(t, r, colour, rows, node, off, seen) -> Track | None:
+    """A linked track at full resolution: its line, its paint and its style per row."""
+    ti = np.array([a for a, _ in t])
+    tc = np.array([c for _, c in t], float)
+    i0, i1 = node[ti[0]], min(node[ti[-1]], len(rows) - 1)
+    ext = int(round(4.0 / ROW_M))  # the window sees a line only once it is well inside it
+    i0, i1 = max(0, i0 - ext), min(len(rows) - 1, i1 + ext)
+    idx = np.arange(i0, i1 + 1)
+    c = np.interp(idx, node[ti], tc)
+    # Re-centre on the paint itself (+-0.3 m), smoothed.
+    w = int(round(0.3 / COL_M))
+    cand = np.stack([r[idx, np.clip(np.round(c).astype(int) + d, 0, len(off) - 1)]
+                     for d in range(-w, w + 1)], axis=1)  # fmt: skip
+    j = np.argmax(cand, axis=1)
+    h = cand[np.arange(len(idx)), j]
+    strong = h > 0.5 * np.percentile(h, 85)
+    if strong.sum() >= 4:
+        d = np.interp(idx, idx[strong], (j - w)[strong].astype(float))
+        d = uniform_filter1d(median_filter(d, size=9, mode="nearest"), 9, mode="nearest")
+        c = c + d
+    ci = np.clip(np.round(c).astype(int), 0, len(off) - 1)
+    h = np.max(np.stack([r[idx, np.clip(ci + d, 0, len(off) - 1)] for d in (-1, 0, 1)]), axis=0)
+    top = float(np.percentile(h, 90))
+    if top < 0.03:
+        return None
+    paint = h > max(0.4 * top, 0.015)
+    paint = median_filter(paint.astype(np.uint8), size=3, mode="nearest").astype(bool)
+    on = np.flatnonzero(paint)
+    if len(on) < 4:
+        return None
+    a, b = on[0], on[-1]
+    # Solid or dashed by the share painted, not counting holes longer than a dash's gap (a
+    # junction, a car) nor what lies beyond the line's ends.
+    count = np.zeros(len(paint), bool)
+    for p, q in zip(on[:-1], on[1:], strict=True):
+        count[p : q + 1] |= (q - p) * ROW_M <= HOLE_M
+    part = _smooth((paint & count).astype(float), 15.0, 0, ROW_M)
+    share = part / np.maximum(_smooth(count.astype(float), 15.0, 0, ROW_M), 1e-6)
+    style = np.where(share > 0.72, 1, np.where(share > 0.16, 2, 0))
+    style[~count] = 0
+    if (b - a) * ROW_M < MIN_TRACK_M - 6.0:
+        return None
+    keep = slice(a, b + 1)
+    offset = np.full(len(rows), np.nan)
+    pt = np.zeros(len(rows), bool)
+    st = np.zeros(len(rows), np.int8)
+    offset[idx[keep]] = np.interp(c[keep], np.arange(len(off)), off)
+    pt[idx[keep]] = paint[keep]
+    st[idx[keep]] = style[keep]
+    height = float(h[paint].mean())
+    tr = Track(colour, offset, pt, st, height)
+    tr.dash = _dash(tr, rows)
+    return tr
+
+
+def _fwhm(a: np.ndarray, t: Track, off: np.ndarray) -> float:
+    """Width at half height of a line in the photo, averaged over its painted rows."""
+    i = np.flatnonzero(t.paint)
+    d = np.arange(-1.0, 1.001, 0.05)
+    x = (t.offset[i][:, None] + d[None, :] - off[0]) / COL_M
+    j = np.clip(np.floor(x).astype(int), 0, len(off) - 2)
+    v = a[i[:, None], j] * (1 - (x - j)) + a[i[:, None], j + 1] * (x - j)
+    p = v.mean(axis=0)
+    p = p - 0.5 * (p[:5].mean() + p[-5:].mean())
+    c = int(np.argmax(p[12:-12])) + 12
+    lo = hi = c
+    while lo > 0 and p[lo - 1] > 0.5 * p[c]:
+        lo -= 1
+    while hi < len(p) - 1 and p[hi + 1] > 0.5 * p[c]:
+        hi += 1
+    if lo == 0 or hi == len(p) - 1 or p[c] <= 0:
+        return 0.0
+    h = 0.5 * p[c]
+    a0 = (p[lo] - h) / max(p[lo] - p[lo - 1], 1e-9)
+    a1 = (p[hi] - h) / max(p[hi] - p[hi + 1], 1e-9)
+    return float((hi - lo + a0 + a1) * 0.05)
+
+
+def _dash(tr: Track, rows: np.ndarray) -> tuple[float, float, float] | None:
+    """(line, gap, phase) of the dashed rows: the regular pattern that matches best."""
+    sel = tr.style == 2
+    if sel.sum() * ROW_M < 12.0:
+        return None
+    p = tr.paint[sel].astype(float) * 2 - 1
+    s = rows[sel]
+    best = None
+    for line, gap in ((3.0, 6.0), (3.0, 9.0), (3.0, 3.0), (1.5, 1.5), (1.0, 1.0)):
+        for period in np.arange(0.94, 1.061, 0.01) * (line + gap):
+            for ph in np.arange(0.0, period, 0.5):
+                want = ((s - ph) % period) < line * period / (line + gap)
+                v = float(np.mean(p * (want * 2.0 - 1.0)))
+                if best is None or v > best[0]:
+                    best = (v, line * period / (line + gap), gap * period / (line + gap), ph)
+    return best[1:] if best is not None and best[0] > 0.35 else None
+
+
+def _erase(r: np.ndarray, tracks: list[Track], off: np.ndarray) -> np.ndarray:
+    """`r` without what the (yellow) `tracks` already explain."""
+    r = r.copy()
+    for t in tracks:
+        i = t.rows
+        d = np.abs(off[None, :] - t.offset[i][:, None]) < 0.4
+        r[i] = np.where(d, 0.0, r[i])
+    return r

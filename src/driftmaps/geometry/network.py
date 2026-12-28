@@ -54,7 +54,14 @@ from scipy.spatial import cKDTree
 
 from driftmaps.ac.scene import DECAL_FLAGS
 from driftmaps.elevation import road_profile
-from driftmaps.geo.attributes import is_oneway, lane_width, parse_width, surface_class
+from driftmaps.geo.attributes import (
+    BIKE_LANE_M,
+    bike_lanes,
+    is_oneway,
+    lane_width,
+    parse_width,
+    surface_class,
+)
 from driftmaps.geometry import intersections as ix
 from driftmaps.geometry.barriers import ScenePiece
 from driftmaps.geometry.divided import carriageway_key
@@ -70,6 +77,7 @@ from driftmaps.geometry.road import (
     simplify,
     smooth_centreline,
 )
+from driftmaps.geometry.road_fit import PhotoRoads, RoadFit, apply_layout, merge_lines
 from driftmaps.geometry.seams import drape_paint
 from driftmaps.geometry.street_items import (
     MAILBOX,
@@ -219,14 +227,14 @@ def side_road_width(tags: Mapping[str, str]) -> float:
     hw = tags.get("highway", "")
     raw = tags.get("lanes", "").split(";")[0].strip()
     if raw.isdigit() and int(raw) > 0:
-        w = int(raw) * lane_width(hw, "na")
+        w = int(raw) * lane_width(hw, "na") + BIKE_LANE_M * sum(bike_lanes(tags))
         if int(raw) == 1:
             w += 1.0  # a single lane has some edge to spare
         return float(np.clip(w, MIN_SIDE_WIDTH_M, 20.0))
     if is_oneway(tags) and hw not in ("motorway", "trunk"):
         return ONEWAY_WIDTH_M
     cls = "link" if hw.endswith("_link") else hw
-    return ONTARIO_WIDTH_M.get(cls, 6.0)
+    return ONTARIO_WIDTH_M.get(cls, 6.0) + BIKE_LANE_M * sum(bike_lanes(tags))
 
 
 def corner_radius(highway_a: str, highway_b: str) -> float:
@@ -778,6 +786,7 @@ class SideRoad:
     along: bool = True  # s runs along its OSM way's direction
     start_nb: int = -1  # the OSM node next to the start / end node
     end_nb: int = -1
+    fit: RoadFit | None = None  # what the aerial photo shows (`geometry.road_fit`)
 
     @property
     def highway(self) -> str:
@@ -1163,6 +1172,7 @@ def build_network(
     width_fix: Callable | None = None,
     signs_seen: Sequence[SignSeen] = (),
     route_lanes: object | None = None,
+    photo_roads: PhotoRoads | None = None,
 ) -> RoadNetwork:
     """Build the network around the route `model` (see the module docstring).
 
@@ -1268,6 +1278,7 @@ def build_network(
                     end_nb=chain_nodes[-2],
                     chain=ci,
                     span=(i0, i1),
+                    deck=(i0 > 0 and bool(deck[i0 - 1]), i1 < len(st) - 1 and bool(deck[i1 + 1])),
                 )
             )
 
@@ -1294,6 +1305,9 @@ def build_network(
             r["start"], r["end"] = r["end"], r["start"]
             r["start_node"], r["end_node"] = r["end_node"], r["start_node"]
             r["start_nb"], r["end_nb"] = r["end_nb"], r["start_nb"]
+            r["deck"] = r["deck"][::-1]
+    if photo_roads is not None:  # their width, place and lines from the aerial photo
+        photo_roads.fit_sides(raw, graph, route_tree, urban)
 
     # Profile order: outward from the route (roads attached to built ones come after them).
     order = sorted(
@@ -1309,6 +1323,8 @@ def build_network(
         xz = r["xz"]
         tags = [graph.ways[w].tags for w in r["ways"].tolist()]
         width = _box(np.array([side_road_width(t) for t in tags]), 15)
+        if r.get("fit") is not None:
+            width = 2.0 * r["fit"].half
         s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(xz, axis=0), axis=1))])
         centre = np.stack([xz[:, 0], np.zeros(len(xz)), xz[:, 1]], axis=1)
         m0 = RoadModel(
@@ -1383,6 +1399,8 @@ def build_network(
         half = m0.half_width
         if width_fix is not None and paved:
             half = width_fix(xz, half, shoulder, shoulder == 0.0 and urban_flags is not None)
+            if r.get("fit") is not None:
+                half = np.where(r["fit"].measured, m0.half_width, half)
         m = RoadModel(
             s=m0.s,
             centre=np.stack([xz[:, 0], y, xz[:, 1]], axis=1),
@@ -1407,6 +1425,7 @@ def build_network(
             end_nb=r["end_nb"],
         )
         sr.urban = urban_flags
+        sr.fit = r.get("fit")
         sr.along = along
         built[i] = sr.index
         sides.append(sr)
@@ -1591,6 +1610,10 @@ def build_network(
         islands=_union([*(isl for p in rb_parts for isl, _ in p.islands), *loop_islands]),
         connectors=connectors,
     )  # fmt: skip
+    if photo_roads is not None:  # concrete or grass, as the aerial photo shows
+        medians = [part for p, kind in medians for part in photo_roads.median_parts(p, kind)]
+    painted = _union([p for p, kind in medians if kind == "paved"]).buffer(0.06)
+    medians = [(p, kind) for p, kind in medians if kind != "paved"]
     net.intersections = _plan_intersections(
         junctions, here, graph, connectors, nodes, signs_seen, route_urban
     )
@@ -1603,7 +1626,7 @@ def build_network(
     islands_all = _union(islands)
     # The middle of a divided road's junction box, between its connectors: asphalt too.
     box_fill = _box_fill(sides, carriage, junctions, connectors, asphalt_q[~hidden_seg])
-    box_fill = _union([box_fill, nose_fill])
+    box_fill = _union([box_fill, nose_fill, painted])
     paved_raw = _union(
         [*carriage, *(j.fillets for j in junctions), *(p.pavement for p in rb_parts), box_fill]
     )
@@ -1977,7 +2000,7 @@ def _decks(
         same = a[1] == "end"
         road = replace(
             sr, index=-1, model=m, way_ids=np.asarray(ways[i0 - 1 : i1 + 2]),
-            oneway=sr.oneway if same else -sr.oneway, along=sr.along == same,
+            oneway=sr.oneway if same else -sr.oneway, along=sr.along == same, fit=None,
             shoulder=shoulder, start=("cut", -1), end=("cut", -1), start_node=-1, end_node=-1,
             urban=None if sr.urban is None else np.full(len(s), float(np.mean(sr.urban)) > 0.5),
         )  # fmt: skip
@@ -2274,10 +2297,11 @@ def _side_lanes(sr: SideRoad, right_hand: bool = True):
     """The lane layout of a side road along its own stations (`geometry.lanes`)."""
     from driftmaps.geometry import lanes as lanes_mod
 
-    wl = lanes_mod.way_lanes(sr.tags)
+    wl = lanes_mod.way_lanes(sr.tags, sr.along)
     if sr.oneway < 0:  # traffic runs against s: its lanes are the "backward" ones
-        wl = lanes_mod.WayLanes(0, wl.forward, (), wl.turn_forward, 0, wl.tagged)
-    return lanes_mod.road_lanes(sr.model.half_width, [wl] * len(sr.model), right_hand=right_hand)
+        wl = lanes_mod.WayLanes(0, wl.forward, (), wl.turn_forward, 0, wl.tagged, wl.bike)
+    rule = lanes_mod.road_lanes(sr.model.half_width, [wl] * len(sr.model), right_hand=right_hand)
+    return apply_layout(rule, sr.fit)
 
 
 @dataclass
@@ -3000,6 +3024,7 @@ def _side_lines(
         centre_width=CENTRE_LINE_WIDTH_M,
         centre_gap=CENTRE_GAP_M, edge_width=EDGE_LINE_WIDTH_M, edge_inset=EDGE_LINE_INSET_M,
     )  # fmt: skip
+    plines = merge_lines(plines, sr.fit)
     if not plines:
         return
     other_roads = _union([c for k, c in enumerate(carriage) if k != sr.index])
