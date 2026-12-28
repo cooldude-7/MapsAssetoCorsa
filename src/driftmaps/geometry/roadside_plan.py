@@ -22,7 +22,7 @@ from driftmaps.geometry.roadside import (
     horizon_cards,
     rough_cards,
 )
-from driftmaps.geometry.roadside_fences import MAIN, FenceSite, plan_fences
+from driftmaps.geometry.roadside_fences import MAIN, FenceSite, front_yards, plan_fences
 from driftmaps.geometry.walls import corridor_polygon
 
 __all__ = ["RoadsideOptions", "RoadsideStage", "low_points", "roadside_summary", "span_lines"]
@@ -226,6 +226,7 @@ class RoadsideStage:
             junctions=self._base["junctions"], land=self._base["land"],
             drawn=_union(drawn), dense=lidar.covered if lidar is not None else None,
             houses=buildings if details is None else (), photo=photo,
+            fronts=front_yards(buildings, getattr(net, "driveways", None) or (), photo),
         )  # fmt: skip
         self.plan.fences, metres = plan_fences(site, self.low, self._lines(geo.projection),
                                                FENCE_REACH_M)  # fmt: skip

@@ -283,7 +283,9 @@ def test_fences_meet_and_do_not_cross():
     # A little past the corner post is how the lidar's lines meet; far past it is a fault.
     near = [fence((0, 10), (11, 10)), fence((10, 9), (10, 20))]
     assert kinds(placement.fences(scene(fences=near))) == {}
-    across = [fence((0, 10), (10, 10)), fence((5, 5), (5, 20))]
+    lots = [fence((0, 10), (10, 10)), fence((5, 5), (5, 20))]  # four back yards meet there
+    assert kinds(placement.fences(scene(fences=lots))) == {}
+    across = [fence((0, 10), (10, 10)), fence((0, 7), (10, 13))]
     assert kinds(placement.fences(scene(fences=across))) == {"fence_crossing": 1}
 
 

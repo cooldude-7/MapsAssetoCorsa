@@ -27,6 +27,7 @@ __all__ = [
     "Fence",
     "FenceSite",
     "finish_yards",
+    "front_yards",
     "measured_fences",
     "osm_fences",
     "plan_fences",
@@ -43,17 +44,22 @@ PICKET_PER_M = 0.9  # fewer returns than this from a tall fence: pickets, not bo
 CLEAR_M = 0.35  # a fence keeps this far from pavement, sidewalks and driveways
 SHORT_M = 3.5  # pieces shorter than this are left out
 CAR_TOP_M, CAR_ROW_M, PAVED_NDVI = 1.85, 16.0, 0.065
+DRIVE_NDVI = 0.10  # a driveway, with cars and the odd weed on it
 YARD_KINDS = ("wood", "wood_grey", "iron", "board", "link")  # these close a yard
 TOUCH_M = 0.35
 AHEAD_M = 7.0  # an end goes straight on to a wall or fence this far ahead
 GATE_M = 4.5  # from a fence beside a house to its wall
 YARD_MOST_M = 19.0  # between the fences of two neighbours
-ALONE_M = 14.0  # a shorter fence that leads from nothing to nothing is left out
+ALONE_M = 20.0  # a shorter fence that leads from nothing to nothing is left out
 STRAY_M = 10.0  # a fence this short does not stand alone
 WHITE_BY = (10.0, 22.0)  # `whiteness` of a painted fence: country, town
 RAIL_M = 3.0  # guide rails stand this near the pavement
 SIGHT_M = 12.0  # rule-made fences keep off corners by this much
 SIGN_VIEW_HALF_M = 0.6
+FRONT_SIDE_M = 1.0  # a front yard reaches this far past the house's sides ...
+FRONT_BACK_M = 1.5  # ... and this far behind its foremost wall
+FRONT_MOST_M = 30.0  # houses farther from their street have fences before them too
+FRONT_SHARE = 0.6  # a fence with more of it in front yards is none; a side fence may reach in
 MAIN = ("motorway", "trunk", "primary", "secondary", "tertiary")
 # The second look, only for lines along a road close by: these are the fences a driver sees.
 ALONG = FenceScan(least_on=6, cover_m=3.0, beside_share=(0.6, 3.0), per_m=0.5, over_share=0.6,
@@ -116,6 +122,7 @@ class FenceSite:
     dense: Callable[[np.ndarray], np.ndarray] | None = None  # where the cloud shows fences
     houses: Sequence = ()  # `geometry.buildings.Building`
     photo: Callable[[np.ndarray], np.ndarray] | None = None  # (N, 4) R, G, B, NIR, 0.1 m pixels
+    fronts: shapely.Geometry | None = None  # `front_yards`
 
     def __post_init__(self) -> None:
         self.edge = EdgeDistance(self.hard)
@@ -129,6 +136,57 @@ class FenceSite:
         if self.solid is None or self.solid.is_empty:
             return math.inf
         return float(shapely.distance(self.solid, line))
+
+
+def _ndvi(v: np.ndarray) -> np.ndarray:
+    """How green (N, 4) R, G, B, NIR pixels are: pavement about 0, lawns 0.2 and more."""
+    v = np.asarray(v, float)
+    return (v[:, 3] - v[:, 0]) / np.maximum(v[:, 3] + v[:, 0], 1.0)
+
+
+def _paved_drive(path: np.ndarray, photo: Callable[[np.ndarray], np.ndarray]) -> bool:
+    """Whether the photo shows pavement along a driveway between the street and the house."""
+    line = shapely.LineString(np.asarray(path, float))
+    at = shapely.get_coordinates(line.interpolate(np.linspace(0.25, 0.85, 13), normalized=True))
+    g = _ndvi(photo(at))
+    return bool(np.isfinite(g).any() and np.nanmedian(g) < DRIVE_NDVI)
+
+
+def front_yards(
+    houses: Sequence, driveways: Sequence, photo: Callable[[np.ndarray], np.ndarray] | None = None
+) -> shapely.Geometry:
+    """The ground between the town houses and their street, where what stands knee to chest high is
+    a porch rail, a garden wall, shrubs or a car, not a fence. Only a driveway that is paved in
+    the photo shows which side is the front: the street nearest to a corner house, where a
+    driveway is guessed, often runs along its side yard. None where another building stands
+    between house and street: a garage on a lane, a house behind."""
+    homes = [b for b in houses if b.category == "house" and b.town and len(b.ring) > 2]
+    if photo is not None:
+        driveways = [d for d in driveways if d.source == "osm" or _paved_drive(d.path, photo)]
+    if not homes or not len(driveways):
+        return shapely.Polygon()
+    every = [shapely.make_valid(shapely.Polygon(b.ring)) for b in houses if len(b.ring) > 2]
+    others = shapely.STRtree(every)
+    tree = shapely.STRtree([shapely.Polygon(b.ring) for b in homes])
+    ends = shapely.points(np.array([np.asarray(d.path, float)[-1] for d in driveways]))
+    out = []
+    for i, j in tree.query_nearest(ends, max_distance=3.0, all_matches=False).T:
+        n = -np.asarray(driveways[i].normal, float)
+        u = np.array([-n[1], n[0]])
+        ring = np.asarray(homes[j].ring, float)
+        s, front = ring @ u, float((ring @ n).max())
+        road = float(np.asarray(driveways[i].mouth, float) @ n)
+        if not 1.0 < road - front < FRONT_MOST_M:
+            continue
+        # A corner of the box: metres along the street, metres towards it.
+        (lawn, yard) = (
+            shapely.Polygon([u * p + n * q for p, q in ((a, c), (b, c), (b, road), (a, road))])
+            for a, b, c in ((s.min(), s.max(), front + 0.5),
+                            (s.min() - FRONT_SIDE_M, s.max() + FRONT_SIDE_M, front - FRONT_BACK_M))
+        )  # fmt: skip
+        if sum(every[k].intersection(lawn).area for k in others.query(lawn)) < 0.1 * lawn.area:
+            out.append(yard)
+    return shapely.union_all(out) if out else shapely.Polygon()
 
 
 def _straight(xz: np.ndarray, tol: float = 0.45) -> np.ndarray:
@@ -225,8 +283,7 @@ def _cars_on_a_driveway(f: FenceLine, site: FenceSite) -> bool:
     side = np.array([-way[1], way[0]])
     side *= 1.0 if (site.road_xz[j] - f.xz.mean(axis=0)) @ side > 0.0 else -1.0
     v = np.asarray(site.photo(np.concatenate([q + 1.5 * side, q + 2.5 * side])), float)
-    red, nir = v[:, 0], v[:, 3]
-    ndvi = (nir - red) / np.maximum(nir + red, 1.0)
+    ndvi = _ndvi(v)
     return bool(np.isfinite(ndvi).any() and np.nanmedian(ndvi) < PAVED_NDVI)
 
 
@@ -365,6 +422,17 @@ def rule_fences(site: FenceSite, seen: Callable[[np.ndarray], np.ndarray]) -> li
     return out
 
 
+def _off_fronts(fences: list[Fence], fronts: shapely.Geometry | None) -> list[Fence]:
+    """Without what stands in the `front_yards`, but for hedges and fences mapped in OSM."""
+    if fronts is None or fronts.is_empty:
+        return fences
+    shapely.prepare(fronts)
+    lines = [shapely.LineString(f.xz) for f in fences]
+    return [f for f, g in zip(fences, lines, strict=True) if f.kind == "hedge"
+            or f.source == "osm" or not fronts.intersects(g)
+            or g.intersection(fronts).length <= FRONT_SHARE * g.length]  # fmt: skip
+
+
 def _cut(fences: list[Fence], away: shapely.Geometry) -> list[Fence]:
     out = []
     shapely.prepare(away)
@@ -428,6 +496,7 @@ class _Yards:
     def __init__(self, fences: list[Fence], block: shapely.Geometry, site: FenceSite) -> None:
         self.f = fences
         self.block = block
+        self.front = site.fronts
         shapely.prepare(block)
         self.walls = np.array([]) if site.solid is None else shapely.get_parts(site.solid)
         self.wall_tree = shapely.STRtree(self.walls)
@@ -597,6 +666,11 @@ class _Yards:
         self.f += more
         self.index()
 
+    def fronts(self) -> None:
+        """Without the pieces these steps have put before a house."""
+        self.f = _off_fronts(self.f, self.front)
+        self.index()
+
     def drop(self) -> None:
         """Without the short pieces that still lead nowhere."""
         for _ in range(3):
@@ -622,7 +696,8 @@ def finish_yards(fences: list[Fence], block: shapely.Geometry, site: FenceSite) 
     of a row of yards and the gate beside a house added (source "yard"), and the short pieces
     that then still touch nothing left out. Nothing is drawn across `block`."""
     y = _Yards(fences, block, site)
-    for step in (y.straight_on, y.corners, y.gates, y.backs, y.straight_on, y.gates, y.drop):
+    steps = (y.straight_on, y.corners, y.gates, y.backs, y.straight_on, y.gates, y.fronts, y.drop)
+    for step in steps:
         step()
     return y.f
 
@@ -654,7 +729,7 @@ def plan_fences(
             if kind is None:
                 continue
             fences.append(Fence(_straight(f.xz), kind, float(np.clip(f.top, 0.9, 3.0)), "lidar"))
-    fences = _drop_strays(_cut(fences, away), site.house_m)
+    fences = _drop_strays(_off_fronts(_cut(fences, away), site.fronts), site.house_m)
 
     def add(more: list[Fence], gap: float) -> None:
         nonlocal fences

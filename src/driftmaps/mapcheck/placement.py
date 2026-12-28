@@ -10,6 +10,7 @@ from shapely import STRtree
 from driftmaps.mapcheck.context import Ctx
 
 IN_DRIVEWAY_M = 0.3  # this far inside it; a light on its very edge is fine
+LOT_CORNER_DEG = 60.0  # fences that cross at more than this are the corner of four yards
 FENCE_CROSS_M = 1.5  # both fences stick out this far past the crossing: no corner post
 FENCE_TOUCH_M = 1.0
 WALL_TOUCH_M = 1.5
@@ -57,8 +58,19 @@ def lights_in_driveways(ctx: Ctx) -> dict[str, list[dict]]:
     ]}  # fmt: skip
 
 
+def _angle_at(a: shapely.LineString, b: shapely.LineString, p: shapely.Point) -> float:
+    """Degrees (0-90) between two lines where they cross."""
+    way = []
+    for line in (a, b):
+        s = line.project(p)
+        q = shapely.get_coordinates(line.interpolate([max(s - 1.0, 0.0), s + 1.0]))
+        way.append((q[1] - q[0]) / max(float(np.hypot(*(q[1] - q[0]))), 1e-9))
+    return float(np.degrees(np.arccos(min(1.0, abs(float(way[0] @ way[1]))))))
+
+
 def fences(ctx: Ctx) -> dict[str, list[dict]]:
-    """Fences that run through each other, and pieces that touch no fence and no building."""
+    """Fences that run through each other, and pieces that touch no fence and no building. Four
+    back yards meet in one point: there two fences cross rightly, at about a right angle."""
     plan = ctx.sc.roadside.plan if ctx.sc.roadside is not None else None
     built = [f for f in plan.fences if len(f.xz) > 1] if plan is not None else []
     if not built:
@@ -71,7 +83,7 @@ def fences(ctx: Ctx) -> dict[str, list[dict]]:
         p = shapely.get_parts(lines[i].intersection(lines[j]))[0].representative_point()
         # How far the shorter end of either fence carries on past the crossing.
         past = min(min(d, ln.length - d) for ln in (lines[i], lines[j]) for d in [ln.project(p)])
-        if past > FENCE_CROSS_M:
+        if past > FENCE_CROSS_M and _angle_at(lines[i], lines[j], p) < LOT_CORNER_DEG:
             hits["fence_crossing"].append(
                 {**ctx.where((p.x, p.y)), "m": round(past, 1),
                  "src": f"{built[i].source}, {built[j].source}"}

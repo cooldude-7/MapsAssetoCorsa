@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import types
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -21,7 +22,9 @@ from driftmaps.geometry.roadside_fences import (
     EdgeDistance,
     Fence,
     FenceSite,
+    _off_fronts,
     finish_yards,
+    front_yards,
     osm_kind,
     plan_fences,
     rule_fences,
@@ -412,6 +415,37 @@ def test_no_yard_fence_across_a_driveway_and_no_lonely_piece():
     out = finish_yards(fences, drive, site(solid=shapely.union_all(houses)))
     assert all(not shapely.LineString(f.xz).intersects(drive) for f in out)
     assert all(f.xz[:, 0].max() < 40.0 for f in out)
+
+
+def test_no_fence_in_a_front_yard():
+    """Before a house, where its paved driveway is, a measured line is a rail or shrubs; the fence
+    beside the house stays, and so does the one along the side yard of a corner house, where
+    the photo shows lawn under the guessed driveway."""
+    def home(x0, x1, z0=12.0, z1=22.0):
+        ring = np.array([(x0, z0), (x1, z0), (x1, z1), (x0, z1)])
+        return SimpleNamespace(category="house", town=True, ring=ring)
+
+    def drive(x):
+        return SimpleNamespace(path=np.array([(x, 4.0), (x, 12.0)]), source="inferred",
+                               normal=np.array([0.0, 1.0]), mouth=np.array([x, 4.0]))  # fmt: skip
+
+    def photo(p):  # lawn from x = 40 on
+        green = np.asarray(p)[:, 0] > 40.0
+        return np.stack([np.full(len(p), 80.0)] * 3 + [np.where(green, 160.0, 82.0)], axis=1)
+
+    homes, drives = [home(0.0, 10.0), home(50.0, 60.0)], [drive(8.0), drive(55.0)]
+    fronts = front_yards(homes, drives, photo)
+    assert fronts.bounds == pytest.approx((-1.0, 4.0, 11.0, 13.5))
+    behind = [home(0.0, 10.0, 30.0, 40.0), home(0.0, 10.0)]
+    far = drive(5.0)
+    far.path = np.array([(5.0, 4.0), (5.0, 30.0)])
+    assert front_yards(behind, [far], photo).is_empty  # another house stands before it
+    lines = {"rail": [(1.0, 9.0), (9.0, 9.0)], "beside": [(10.5, 12.0), (10.5, 30.0)],
+             "side yard": [(48.0, 9.0), (62.0, 9.0)]}  # fmt: skip
+    kept = _off_fronts([Fence(np.array(q), "wood", 1.8, "lidar") for q in lines.values()], fronts)
+    assert [f.xz[0].tolist() for f in kept] == [[10.5, 12.0], [48.0, 9.0]]
+    mapped = Fence(np.array(lines["rail"]), "iron", 1.0, "osm")
+    assert _off_fronts([mapped], fronts) == [mapped]
 
 
 def test_a_fence_goes_on_to_the_wall_ahead():
