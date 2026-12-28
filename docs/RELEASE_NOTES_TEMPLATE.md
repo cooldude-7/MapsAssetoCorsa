@@ -15,6 +15,9 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
   and, for a corner house, on the correct street. Where the photo shows only lawn, there is no driveway.
 - **No fences in front yards.** Back-yard fences stay behind the house, and fewer short pieces of fence
   stand on their own.
+- **Rows of townhouses** get their driveways too; many had none.
+- **Fixed: roads near Lake Ontario.** The app tried to download photos of the whole lake (over 30,000), and
+  the build could then stop with an error. Now it only looks at the part of a lake near your road.
 
 Make your map again to get these; maps you already have do not change.
 

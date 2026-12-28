@@ -8,6 +8,7 @@ import io
 import json
 import math
 import urllib.parse
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -471,3 +472,20 @@ def test_area_polygons_project_and_validate():
     polys = area_polygons(gp.parse_places(_payload()), PROJ)
     pitch = next(p for a, p in polys if a.kind == "pitch")
     assert pitch.area == pytest.approx(100 * 64, rel=1e-3)
+
+
+def test_a_great_lake_is_only_built_near_the_road():
+    """A lakeshore road in Oakville: the app wanted 34,422 photos of Lake Ontario."""
+    lon, lat = PROJ.to_lonlat(np.array([-150e3, 150e3]), np.array([-100.0, -100e3]))
+    ring = np.array([[lon[i], lat[j]] for i, j in ((0, 0), (1, 0), (1, 1), (0, 1), (0, 0))])
+    places, ctx = gp.parse_places(_payload()), _ctx(None)
+    before = plan_places(places, ctx)
+    small = photo_jobs(places, ctx)
+    water = next(a for a in places.areas if a.kind != "pitch")
+    lake = replace(water, id=999, kind="water", tags={"natural": "water"}, outer=ring, inners=())
+    places = replace(places, areas=[*places.areas, lake])
+    assert sum(len(xz) for xz, _ in photo_jobs(places, ctx)) < sum(len(q) for q, _ in small) + 2000
+    got = plan_places(places, ctx)
+    assert got.built["water"] == before.built["water"] + 1
+    reach = max(float(np.abs(m.mesh.positions[:, [0, 2]]).max()) for m in got.meshes)
+    assert reach < np.abs(ctx.route_xz).max() + 1600.0

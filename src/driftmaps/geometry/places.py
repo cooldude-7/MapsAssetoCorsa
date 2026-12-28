@@ -206,6 +206,10 @@ def _polys(geom: shapely.Geometry) -> list[shapely.Polygon]:
     return [g for g in shapely.get_parts(geom) if g.geom_type == "Polygon" and g.area > 1e-6]
 
 
+REACH_M = 1500.0  # of a lake or park larger than this, only what is this near the route
+MAX_HEIGHTS = 250_000  # terrain heights read under one place
+
+
 def area_polygons(places: Places, projection) -> list[tuple[OsmArea, shapely.Geometry]]:
     """Every place area as a valid XZ polygon."""
     out = []
@@ -219,6 +223,28 @@ def area_polygons(places: Places, projection) -> list[tuple[OsmArea, shapely.Geo
         if not parts:
             continue
         out.append((a, shapely.union_all(parts) if len(parts) > 1 else parts[0]))
+    return out
+
+
+def _near_areas(
+    places: Places, projection, route: shapely.Geometry, max_distance_m: float
+) -> list[tuple[OsmArea, shapely.Geometry]]:
+    """The areas within `max_distance_m` of the route. Of one that reaches far beyond it (Lake
+    Ontario is 300 km long) only the part within `REACH_M`."""
+    out = []
+    reach = None
+    for a, p in area_polygons(places, projection):
+        if route.distance(p) > max_distance_m:
+            continue
+        x0, z0, x1, z1 = p.bounds
+        if max(x1 - x0, z1 - z0) > REACH_M:
+            reach = route.buffer(REACH_M) if reach is None else reach
+            parts = [q for q in _polys(shapely.make_valid(p.intersection(reach)))
+                     if route.distance(q) <= max_distance_m]  # fmt: skip
+            if not parts:
+                continue
+            p = shapely.union_all(parts) if len(parts) > 1 else parts[0]
+        out.append((a, p))
     return out
 
 
@@ -273,6 +299,7 @@ class Drape:
         """Terrain heights at a grid inside `geom` (2 m, at least 9 points)."""
         x0, z0, x1, z1 = geom.bounds
         step = max(1.0, min(2.0, math.sqrt(max(geom.area, 1.0) / 9.0)))
+        step = max(step, math.sqrt((x1 - x0) * (z1 - z0) / MAX_HEIGHTS))
         gx, gz = np.meshgrid(np.arange(x0, x1, step) + step / 2, np.arange(z0, z1, step) + step / 2)
         ins = shapely.contains_xy(geom, gx, gz)
         pts = np.stack([gx[ins], gz[ins]], axis=1)
@@ -781,6 +808,8 @@ class _Planner:
         shore = poly.exterior.buffer(0.9).union(
             poly.difference(poly.buffer(-0.9)) if poly.area > 50 else shapely.Polygon()
         )
+        if max(np.ptp(np.reshape(poly.bounds, (2, 2)), axis=0)) > REACH_M:
+            shore = shore.intersection(self.route.buffer(REACH_M - 3.0))  # not where it was cut
         self.surface(shore, "atlas", _swatch("shore"), take=False)
         self.taken.append(poly)
         self.out.built["water"] += 1
@@ -878,8 +907,8 @@ def photo_jobs(
     route = shapely.LineString(ctx.route_xz)
     used = {"pitch": o.pitches, "track": o.tracks, "parking": o.parking, "water": o.water}
     out = []
-    for a, p in area_polygons(places, ctx.projection):
-        if not used.get(a.kind) or route.distance(p) > o.max_distance_m:
+    for a, p in _near_areas(places, ctx.projection, route, o.max_distance_m):
+        if not used.get(a.kind):
             continue
         x0, z0, x1, z1 = p.bounds
         looks = [(0.0, 0.8)]
@@ -903,7 +932,7 @@ def plan_places(
     o = options or PlaceOptions()
     t0 = time.perf_counter()
     pl = _Planner(ctx, o)
-    areas = [(a, p) for a, p in area_polygons(places, ctx.projection) if pl.near(p)]
+    areas = _near_areas(places, ctx.projection, pl.route, o.max_distance_m)
     by_kind: dict[str, list] = {}
     for a, p in areas:
         by_kind.setdefault(a.kind, []).append((a, p))
