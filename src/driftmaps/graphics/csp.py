@@ -461,11 +461,17 @@ def _surface(w: Writer, names: Names, files: set[str], high: bool) -> None:
              {"ksSpecular": 0.4, "ksSpecularEXP": 40, "fresnelC": 0.08, "fresnelEXP": 4,
               "fresnelMaxLevel": 0.35, "isAdditive": 0, "useDetail": 0},
              {"txMaps": (0.8, 0.6, 0.7)})  # fmt: skip
+    _replace(w, _have(names, "dm_cars"), "ksPerPixelMultiMap",  # parked cars: paint and glass
+             {"ksSpecular": 0.3, "ksSpecularEXP": 60, "fresnelC": 0.05, "fresnelEXP": 4,
+              "fresnelMaxLevel": 0.3, "isAdditive": 0, "useDetail": 0},
+             {"txMaps": (0.7, 0.7, 0.6)})  # fmt: skip
     _replace(w, _have(names, "dm_pl_glass"), "ksPerPixelReflection",
              {"fresnelC": 0.08, "fresnelEXP": 4, "fresnelMaxLevel": 0.6, "isAdditive": 1})
     flat = _have(names, "grass", "dirt", "dm_trees", "dm_places", "dm_pl_artturf", "dm_pl_clay",
-                 "dm_pl_rubber", "dm_pl_turf") + _aerial(names)  # fmt: skip
-    _replace(w, [m for m in flat if m != "dm_trees"], "", {"ksSpecular": 0.02, "ksSpecularEXP": 5})
+                 "dm_pl_rubber", "dm_pl_turf", "dm_fences", "dm_verge", "dm_rough")
+    flat += _aerial(names)  # fmt: skip
+    _replace(w, [m for m in flat if m not in ("dm_trees", "dm_verge")], "",
+             {"ksSpecular": 0.02, "ksSpecularEXP": 5})  # fmt: skip
     if _have(names, "dm_buildings"):
         use("gfx_buildings_nm.dds", "gfx_buildings_maps.dds")
         _replace(w, ["dm_buildings"], "ksPerPixelMultiMap", _WALL_PROPS, _WALL_TEXTURES)
@@ -478,6 +484,8 @@ def _surface(w: Writer, names: Names, files: set[str], high: bool) -> None:
     if _have(names, "dm_trees"):
         w.comment("Hides tree cards seen edge-on, which show as thin lines.")
         w.section("SHADER_REPLACEMENT_...", {"MATERIALS": "dm_trees", "MATERIAL_FLAG_0": 1})
+    if _have(names, "dm_verge"):  # grass and brush cards (geometry.roadside)
+        w.section("SHADER_REPLACEMENT_...", {"MATERIALS": "dm_verge", "MATERIAL_FLAG_0": 1})
 
 
 _WALL_PROPS = {"ksSpecular": 0.5, "ksSpecularEXP": 80, "fresnelC": 0.1, "fresnelEXP": 4,
@@ -517,6 +525,7 @@ GRASS_OCCLUDERS = (
     *ROADS, ROAD_TAR, *STONE, *WALKS, "concrete", "pavers", "paint_white", "paint_yellow",
     "dm_buildings", "dm_house",
     "dm_places", "dm_pl_artturf", "dm_pl_clay", "dm_pl_rubber", "dm_pl_turf", "dm_pl_water",
+    "dm_rough",
 )  # fmt: skip
 
 
@@ -558,7 +567,8 @@ def _rain(w: Writer, names: Names, decks: Sequence[np.ndarray]) -> None:
         "SOAKING_MATERIALS": _have(names, *ROADS, ROAD_TAR, *WALKS, "concrete", "pavers"),
         "SMOOTH_MATERIALS": _have(names, "steel", "dm_signs", "dm_places_sign", "dm_pl_glass"),
         "ROUGH_MATERIALS": _have(names, "grass", "dirt", *STONE, "dm_trees", "dm_pl_artturf",
-                                 "dm_pl_clay", "dm_pl_turf") + _aerial(names),
+                                 "dm_pl_clay", "dm_pl_turf", "dm_fences", "dm_verge",
+                                 "dm_rough") + _aerial(names),
         "LINES_MATERIALS": _have(names, "paint_white", "paint_yellow"),
     }  # fmt: skip
     if any(lists.values()):

@@ -220,6 +220,7 @@ from driftmaps.geo.overpass import (
 )
 from driftmaps.geo.places import Places, PlacesUnavailable, fetch_places  # recognized places
 from driftmaps.geo.project import LocalProjection
+from driftmaps.geo.roadside_osm import RoadsideOsm, fetch_roadside_osm
 from driftmaps.geo.router import Continuation, Route, route_continuations, route_text
 from driftmaps.geo.sidewalks import SIDEWALK_SOURCES, fetch_sidewalks
 from driftmaps.geo.street_features import StreetFeatures, fetch_street_features
@@ -329,6 +330,15 @@ from driftmaps.geometry.road import (
     road_columns,
     simplify,
     smooth_centreline,
+)
+from driftmaps.geometry.roadside import add_roadside
+from driftmaps.geometry.roadside_items import small_items
+from driftmaps.geometry.roadside_plan import (
+    RoadsideOptions,
+    RoadsideStage,
+    low_points,
+    roadside_summary,
+    span_lines,
 )
 from driftmaps.geometry.roundabouts import pavers_texture
 from driftmaps.geometry.seams import step_faces
@@ -565,6 +575,11 @@ class BuildOptions:
     places: bool = True
     place_options: PlaceOptions = field(default_factory=PlaceOptions)
     osm_places: Places | None = None
+    # Fences, long grass, wood edges, tree lines and boxes beside the road
+    # (geometry.roadside). `roadside_osm`: the OSM data (None: fetched, failing soft).
+    roadside: bool = True
+    roadside_options: RoadsideOptions = field(default_factory=RoadsideOptions)
+    roadside_osm: RoadsideOsm | None = None
     # Free roam (geometry.area.AreaBuild, made by `driftmaps.area.build_area`): the route is
     # only one street of an area, and every street of it is built alike. None: a normal track.
     area: AreaBuild | None = field(default=None, repr=False)
@@ -700,6 +715,8 @@ class BuildResult:
             pl = sc.get("places") or {}
             if pl:  # recognized places (geometry.places)
                 lines.append(_places_summary(pl))
+            if sc.get("roadside"):  # geometry.roadside
+                lines.append(roadside_summary(sc["roadside"]))
             if sc.get("models"):  # detailed models (geometry.detail)
                 lines.append(models_summary(sc["models"]))
             if sc.get("parked_cars"):  # geometry.parked_cars
@@ -1760,6 +1777,13 @@ def _assemble_kn5(
                 _add_split(scene, mesh, name, material, counts, key, **flags)
 
             scenery.parked.add(scene, mats["wall_hidden"], add_car)
+        if scenery.roadside is not None:  # fences, long grass ... (geometry.roadside)
+
+            def add_side(mesh, name, material, key, **flags):
+                _add_split(scene, mesh, name, material, counts, key, **flags)
+
+            scenery.roadside.plan.stats |= add_roadside(
+                scene, scenery.roadside.plan, mats["wall_hidden"], add_side)  # fmt: skip
         if scenery.trees is not None and len(scenery.trees) and ground is not None:
             scene.textures.setdefault(TREE_ATLAS, _atlas(TREE_ATLAS))
             stats = tree_scene(scene, scenery.trees, ground, texture_format="dds")
@@ -1827,6 +1851,7 @@ class _Scenery:
     look: SurfaceLook | None = field(default=None, repr=False)  # geometry.surface_look
     details: DetailScene | None = field(default=None, repr=False)  # detailed models
     parked: parked_cars.ParkedCars | None = field(default=None, repr=False)
+    roadside: RoadsideStage | None = field(default=None, repr=False)  # geometry.roadside
 
 
 def _ground_fn(terrain: Terrain, road_height: Callable[[np.ndarray], np.ndarray]):
@@ -3031,6 +3056,10 @@ def _street_trees(geo: TrackGeometry, ground, options, track_id: str, sc: _Scene
         houses += sc.details.obstacles
     if sc.footprints is not None:
         houses += [_footprint_polygon(fp, geo.projection) for fp in sc.footprints.footprints]
+    low_leaves = None
+    if sc.roadside is not None:  # no tree in a fence (geometry.roadside)
+        houses += sc.roadside.plan.fence_area()
+        low_leaves = sc.roadside.low_leaves(lidar.covered) if lidar is not None else None
     houses = [p for p in houses if p is not None and not p.is_empty]
     walks = net.urban_bands.get("walk") if net is not None else None
     clear = options.verge_m + TREE_WALL_MARGIN_M
@@ -3042,11 +3071,83 @@ def _street_trees(geo: TrackGeometry, ground, options, track_id: str, sc: _Scene
         buildings=shapely.union_all(houses) if houses else None, walks=walks,
         driveways=_driveway_area(net), junctions=net.junction_xz if net is not None else None,
         medians=net.medians if net is not None else (), exclude=exclude, clear_m=clear,
-        seed=track_id,
+        seed=track_id, low_leaves=low_leaves,
     )  # fmt: skip
     sc.street = {**(sc.street or {}), "trees": stats}
     for name, mesh in trunk_colliders(sc.trees, surface, ground, within_m=clear):
         sc.trunk_walls.append((name, mesh))
+
+
+# --------------------------------------------------------------------------------------------
+# The strip beside the road (geometry.roadside)
+# --------------------------------------------------------------------------------------------
+
+
+def _roadside_stage(geo, net, lidar, mly, ground, options, sc) -> list[StreetItem]:
+    """Hook: read what the fences and the long grass are planned from, before the lidar drops
+    its loose points. Returns the boxes and hydrants for the furniture."""
+    if not options.roadside:
+        return []
+    osm = options.roadside_osm
+    if osm is None:
+        try:
+            osm = fetch_roadside_osm(_route_lonlat(geo, wide=True), cache_dir=options.cache_dir,
+                                     offline=options.offline)  # fmt: skip
+        except _DATA_ERRORS as e:
+            warnings.warn(f"OSM fences and fields unavailable ({_short(e)})", stacklevel=2)
+    low = low_points(lidar, _road_points(geo.model, net)) if lidar is not None else None
+    sc.roadside = RoadsideStage(low, osm, options.roadside_options)
+    if not options.furniture or net is None:
+        return []
+    hard = shapely.union(corridor_polygon(geo.model, geo.model.outer), net.paved)
+    signals = [j.xz for j in net.junctions if any(c[-1] == "signal" for c in j.controls)]
+    items = small_items(
+        geo.projection, ground, hard, features=(mly[0] if mly is not None else None) or (),
+        nodes=osm.nodes if osm is not None else (), signals=np.array(signals).reshape(-1, 2),
+        blocked=shapely.union_all([d.polygon for d in net.driveways]
+                                  + [b.polygon for b in sc.buildings]),
+        centre_xz=geo.model.centre[:, [0, 2]] if geo.area is None else None,
+    )  # fmt: skip
+    if geo.area is not None:
+        box = geo.area.network
+        items = [i for i in items if box.contains(np.array([i.position[0], i.position[2]]))[0]]
+    return items
+
+
+def _roadside_fences(geo, net, aerial, lidar, ground, options, sc) -> None:
+    """Hook: the fences, before the trees."""
+    prints = sc.footprints.footprints if sc.footprints is not None else ()
+    barriers = span_lines(geo.model, sc.spans)
+    for b in sc.osm_barrier_ways:
+        e, n = geo.projection.to_enu(b.lonlat[:, 0], b.lonlat[:, 1])
+        barriers.append(np.stack([e, -n], axis=1))
+
+    def photo(xz: np.ndarray) -> np.ndarray:
+        try:
+            aerial.prefetch(xz, 0.1)
+            return aerial.sample_at(xz, 0.1)
+        except _DATA_ERRORS:
+            return np.full((len(xz), 4), np.nan)
+
+    items = sc.furniture.items if sc.furniture is not None else ()
+    sc.roadside.plan_fences(
+        geo, net, ground=ground, buildings=sc.buildings,
+        footprints=[_footprint_polygon(f, geo.projection) for f in prints],
+        driveways=_driveway_area(net), views=sign_views(items), places=sc.places,
+        details=sc.details, lidar=lidar, barriers=barriers, verge_m=options.verge_m,
+        photo=photo if aerial is not None else None,
+    )  # fmt: skip
+
+
+def _roadside_dress(geo, terrain, aerial, options, track_id: str, sc) -> None:
+    """Hook: long grass, wood edges and the horizon, after the trees."""
+    try:
+        sc.roadside.dress(
+            sc.trees, terrain=terrain, photo=aerial.sample if aerial is not None else None,
+            landcover=_landcover_fn(geo, options) if options.trees else None, seed=track_id,
+        )  # fmt: skip
+    except _DATA_ERRORS as e:
+        warnings.warn(f"no tree line on the horizon ({_short(e)})", stacklevel=2)
 
 
 def _trees(
@@ -3207,6 +3308,7 @@ def _scenery_stats(sc: _Scenery, geo: TrackGeometry, extra: Mapping[str, object]
         "places": sc.places.stats() if sc.places is not None else {},
         **({"models": sc.details.stats()} if sc.details is not None else {}),
         **({"parked_cars": sc.parked.summary()} if sc.parked is not None else {}),
+        **({"roadside": sc.roadside.stats()} if sc.roadside is not None else {}),
     }
 
 
@@ -3659,6 +3761,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 geo.area.driveways(net, sc.pieces, roads)
         sc.look = _surface_look(geo, net, aerial, terrain, sc)
         objects: StreetObjects | None = None
+        progress("Looking at the roadside", 0.6)  # geometry.roadside
+        street_items += _roadside_stage(geo, net, lidar, mly, item_ground, options, sc)
         if lidar is not None and (options.furniture or options.trees):
             progress("Finding hydro lines, street lights and street trees", 0.6)
             objects = lidar.street_objects(_road_points(m, net))
@@ -3684,6 +3788,9 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if sc.details is not None:  # detailed models (geometry.detail)
             progress("Adding fences and street objects", 0.68)
             _detail_street(geo, sc, roads)
+        if sc.roadside is not None:  # geometry.roadside
+            progress("Putting up fences", 0.69)
+            _roadside_fences(geo, net, aerial, lidar, item_ground, options, sc)
         if options.trees:
             progress("Planting trees", 0.7)
             if lidar is None:
@@ -3691,8 +3798,12 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             else:
                 _trees(geo, lidar.tree_canopy(canopy), options, track_id, sc, lidar.crowns(),
                        lidar, objects, item_ground)  # fmt: skip
-        if sc.parked is not None:  # no car under a tree trunk
-            sc.parked.finish(sc.trees.xz if sc.trees is not None else None)
+        if sc.parked is not None:  # no car under a tree trunk or through a fence
+            fenced = sc.roadside.plan.fence_area() if sc.roadside is not None else ()
+            sc.parked.finish(sc.trees.xz if sc.trees is not None else None, fenced)
+        if sc.roadside is not None:  # geometry.roadside
+            progress("Growing the verges", 0.78)
+            _roadside_dress(geo, terrain, aerial, options, track_id, sc)
         for line in getattr(canopy, "attributions", None) or []:
             if line not in sc.attributions:  # lidar used for building heights only
                 sc.attributions.append(line)

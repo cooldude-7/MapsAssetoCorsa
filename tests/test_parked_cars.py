@@ -178,6 +178,15 @@ def test_no_car_under_a_tree(full):
     assert len(out.spots) == n - 1 and out.stats["under a tree"] == 1
 
 
+def test_no_car_through_a_fence(full):
+    out = plan(driveways=DRIVES[:3])
+    n, s = len(out.spots), out.spots[0]
+    fence = shapely.LineString([(s.x - 6, s.z), (s.x + 6, s.z)]).buffer(0.1)
+    out.finish(None, [fence])
+    assert len(out.spots) < n and out.stats["in a fence"] == n - len(out.spots)
+    assert not any(fence.intersects(c.footprint()) for c in out.spots)
+
+
 # -- meshes ---------------------------------------------------------------------------------------
 
 

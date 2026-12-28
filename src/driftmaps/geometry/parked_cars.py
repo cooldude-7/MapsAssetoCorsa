@@ -418,8 +418,15 @@ class ParkedCars:
     single: bool = False  # one near mesh per car, so a script can hide each alone
     meshes: list[tuple[str, MeshData, dict]] = field(default_factory=list, repr=False)
 
-    def finish(self, trunks: np.ndarray | None = None) -> None:
-        """Drop the cars a tree was planted on and make the meshes."""
+    def finish(self, trunks: np.ndarray | None = None,
+               fences: Sequence[shapely.Geometry] = ()) -> None:  # fmt: skip
+        """Drop the cars a tree was planted on or a fence runs through and make the meshes."""
+        if len(fences) and self.spots:
+            tree = shapely.STRtree(list(fences))
+            keep = [not len(tree.query(s.footprint(), predicate="intersects"))
+                    for s in self.spots]  # fmt: skip
+            self.stats["in a fence"] = keep.count(False)
+            self.spots = [s for s, k in zip(self.spots, keep, strict=True) if k]
         if trunks is not None and len(trunks) and self.spots:
             tree = shapely.STRtree(shapely.points(np.asarray(trunks, np.float64)))
             keep = [not len(tree.query(s.footprint(), predicate="dwithin", distance=TREE_M))

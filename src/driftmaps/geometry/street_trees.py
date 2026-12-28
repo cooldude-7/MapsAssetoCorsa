@@ -28,6 +28,8 @@ from driftmaps.ac.tree_textures import BUSH, CONIFER, DECIDUOUS, TREE_TILES
 from driftmaps.geometry.clearance import DrivableSurface
 from driftmaps.geometry.primitives import MeshData
 from driftmaps.geometry.street_items import (
+    BOX_GREEN,
+    BOX_GREY,
     HYDRANT,
     LIGHT_STREET,
     POLE_UTILITY,
@@ -62,6 +64,9 @@ SAPLING_M = 4.5
 # Drawn / measured radius by height: a small crown's outermost points are lone twigs.
 CROWN_SCALE = ((5.0, 0.82), (12.0, 1.0))
 MEDIAN_POINTS = 35
+# What grows on a traffic island is young: taller things there are lamps and signal arms.
+MEDIAN_TREE_M = 9.0
+LOW_LEAVES = (14, 30)  # points 0.5-3 m up within 3 m of a wood's edge: some bushes, a thicket
 SIGNAL_NEAR_M = 4.0
 RULE_SHARE = 0.6
 LOT_M = 12.0
@@ -203,13 +208,12 @@ def _by_rule(
     return p[keep]
 
 
-def _dress_edges(
-    trees: TreeSet, surface: DrivableSurface, clear_m: float, exclude, seed: int
-) -> tuple[TreeSet, int, int]:
-    """Edge silhouettes and bushes along the woods' open sides (module docs, 3)."""
+def wood_edge(trees: TreeSet, road_pts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The trees on the woods' open sides towards a road: (indices, unit vectors out)."""
+    none = np.zeros(0, np.int64), np.zeros((0, 2))
     near = np.flatnonzero((trees.band == BAND_NEAR) & (trees.height > 4.0))
-    if len(near) < 6 or not len(surface.road_pts):
-        return trees, 0, 0
+    if len(near) < 6 or not len(road_pts):
+        return none
     xz = trees.xz[near]
     pairs = cKDTree(xz).query_pairs(11.0, output_type="ndarray")
     n = np.bincount(pairs.ravel(), minlength=len(near)).astype(float)
@@ -219,24 +223,34 @@ def _dress_edges(
     np.add.at(pull, pairs[:, 1], -v)
     pull /= np.maximum(n, 1.0)[:, None]
     size = np.hypot(*pull.T)
-    d, j = cKDTree(surface.road_pts).query(xz)
-    road = surface.road_pts[j] - xz
+    d, j = cKDTree(road_pts).query(xz)
+    road = road_pts[j] - xz
     faces = -(pull * road).sum(1) > 0.2 * size * d  # the open side looks towards the road
     edge = (n >= 6) & (size > 2.6) & (d < EDGE_REACH_M) & faces
     idx = near[edge]
+    return idx, -pull[edge] / np.maximum(size[edge], 1e-9)[:, None]
+
+
+def _dress_edges(
+    trees: TreeSet, surface: DrivableSurface, clear_m: float, exclude, seed: int, low=None
+) -> tuple[TreeSet, int, int]:
+    """Edge silhouettes and bushes along the woods' open sides (module docs, 3). `low`: how
+    many lidar points show leaves near the ground there; few: bare trunks to the road."""
+    idx, out = wood_edge(trees, surface.road_pts)
     if not len(idx):
         return trees, 0, 0
     qx, qz = _pos_keys(trees.xz[idx])
     leafy = (trees.kind[idx] == DECIDUOUS) & (_u01(qx, qz, seed, _S + 7) < 0.8)
+    n_low = np.full(len(idx), 10**6) if low is None else np.asarray(low(trees.xz[idx] + out))
+    leafy &= n_low >= LOW_LEAVES[1]
     tile = trees.tile.copy()
     tile[idx[leafy]] = _TILE["edge"]
     trees = TreeSet(**{c: getattr(trees, c) for c in TreeSet._COLUMNS if c != "tile"}, tile=tile,
                     attributions=list(trees.attributions))  # fmt: skip
-    out = -pull[edge] / size[edge][:, None]
     side = np.stack([-out[:, 1], out[:, 0]], 1)
     spots, tall = [], []
     for k, (ahead, along) in enumerate(((2.4, -1.4), (3.0, 1.6))):
-        pick = _u01(qx, qz, seed, _S + 8 + k) < (0.75, 0.45)[k]
+        pick = (_u01(qx, qz, seed, _S + 8 + k) < (0.75, 0.45)[k]) & (n_low >= LOW_LEAVES[0])
         jit = _u01(qx, qz, seed, _S + 10 + k)
         spots.append((trees.xz[idx] + out * (ahead + jit)[:, None] + side * along)[pick])
         tall.append((1.4 + 1.8 * jit)[pick])
@@ -280,6 +294,7 @@ def refine_trees(
     exclude: shapely.Geometry | None = None,
     clear_m: float = 4.5,
     seed: int | str = 0,
+    low_leaves: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> tuple[TreeSet, dict[str, int]]:  # fmt: skip
     """The trees with street trees and dressed wood edges (module docs), and counts.
     `buildings` are plain footprints; `exclude` and `clear_m` what `place_trees` kept to."""
@@ -295,7 +310,8 @@ def refine_trees(
     buildings, walks, driveways = ready(buildings), ready(walks), ready(driveways)
     views = ready(sign_views(items))
     posts = np.array([(it.position[0], it.position[2]) for it in items
-                      if it.kind in (POLE_UTILITY, LIGHT_STREET, SIGNAL_TRAFFIC, HYDRANT)
+                      if it.kind in (POLE_UTILITY, LIGHT_STREET, SIGNAL_TRAFFIC, HYDRANT,
+                                 BOX_GREEN, BOX_GREY)
                       or it.kind.startswith("sign:")]).reshape(-1, 2)  # fmt: skip
     post_tree = cKDTree(posts) if len(posts) else None
 
@@ -318,7 +334,9 @@ def refine_trees(
         strip = [g for g in (*medians, *surface.islands) if not g.is_empty]
         if strip:
             zone = shapely.union_all(strip).buffer(1.0)
-            least[shapely.contains_xy(zone, p0[:, 0], p0[:, 1])] = MEDIAN_POINTS
+            on_strip = shapely.contains_xy(zone, p0[:, 0], p0[:, 1])
+            least[on_strip] = MEDIAN_POINTS
+            least[on_strip & (crowns.height > MEDIAN_TREE_M)] = np.iinfo(least.dtype).max
         sig = np.array([(it.position[0], it.position[2]) for it in items
                         if it.kind == SIGNAL_TRAFFIC]).reshape(-1, 2)  # fmt: skip
         if len(sig):
@@ -362,7 +380,7 @@ def refine_trees(
                                dist, seed_i, dist + OVERHANG_LOW_M))  # fmt: skip
         stats["by_rule"] = len(p)
     trees, stats["edge_trees"], stats["edge_bushes"] = _dress_edges(
-        trees, surface, clear_m, exclude, seed_i)  # fmt: skip
+        trees, surface, clear_m, exclude, seed_i, low_leaves)  # fmt: skip
     n = len(trees)
     for f in fresh:
         trees = _join(trees, f)

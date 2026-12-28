@@ -107,6 +107,8 @@ from driftmaps.geometry.signals import (
 )
 from driftmaps.geometry.street_items import (
     ALIGNMENT_SIGNS,
+    BOX_GREEN,
+    BOX_GREY,
     HYDRANT,
     LIGHT_STREET,
     MAILBOX,
@@ -2178,6 +2180,18 @@ class _Renderer:
         c.furn.box(base + np.array([0.0, 0.45, 0.0]), (0.09, 1.3, 0.09), f3, swatch_uv("post_wood"))
         c.furn.box(base + np.array([0.0, 1.17, 0.0]), (0.5, 0.2, 0.22), f3, swatch_uv("mailbox"))
 
+    def box_item(self, it: StreetItem) -> None:  # geometry.roadside_items
+        base = np.array(it.position)
+        c = self.cell(base[0], base[2])
+        f3 = np.array([it.facing[0], 0.0, it.facing[1]])
+        size = (0.75, 1.55, 1.1) if it.kind == BOX_GREY else (0.95, 0.85, 1.05)
+        slab = (size[0] + 0.3, 0.3, size[2] + 0.3)
+        c.furn.box(base + _UP * -0.05, slab, f3, swatch_uv("concrete"))
+        c.furn.box(base + _UP * (0.1 + size[1] / 2), size, f3,
+                   swatch_uv("box_grey" if it.kind == BOX_GREY else "box_green"))  # fmt: skip
+        if self.o.collide:
+            self.collider(base, 0.5)
+
     def wires(self, spans: list[np.ndarray]) -> None:
         wire = swatch_uv("wire")
         for a, b in spans:
@@ -2327,6 +2341,8 @@ def furniture_meshes(
             r.hydrant(it)
         elif it.kind == MAILBOX:
             r.mailbox(it)
+        elif it.kind in (BOX_GREEN, BOX_GREY):
+            r.box_item(it)
     out: list[FurnitureMesh] = []
     near = {"lod_out": o.lod_out_m}
     far = {"lod_out": o.lod_out_far_m}

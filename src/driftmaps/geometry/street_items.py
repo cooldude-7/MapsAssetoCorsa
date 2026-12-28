@@ -47,6 +47,8 @@ LIGHT_STREET = "light:street"
 SIGNAL_TRAFFIC = "signal:traffic"
 MAILBOX = "mailbox"
 HYDRANT = "hydrant"
+BOX_GREEN = "box:green"  # pad-mounted transformer (geometry.roadside_items)
+BOX_GREY = "box:grey"  # traffic signal cabinet
 
 
 def alignment_kind(base: str, left: bool) -> str:

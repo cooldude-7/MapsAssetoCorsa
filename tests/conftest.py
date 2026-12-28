@@ -53,6 +53,17 @@ def _no_aerial_network(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_roadside_network(monkeypatch: pytest.MonkeyPatch):
+    """No test asks Overpass for fences and fields (tests bring their own answers)."""
+    from driftmaps.geo import roadside_osm
+
+    def blocked(*args, **kwargs):
+        raise roadside_osm.OverpassError("network disabled in tests")
+
+    monkeypatch.setattr(roadside_osm, "post_query", blocked)
+
+
+@pytest.fixture(autouse=True)
 def _no_lidar_network(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
     """No test downloads lidar point clouds: the opener fails at once (tests bring their own),
     except the live tests (`-m network`)."""

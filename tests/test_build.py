@@ -137,6 +137,16 @@ def test_folder_complete(built):
     assert built.stats["elevation_source"] == "hrdem-fixture"
 
 
+def test_a_country_road_has_long_grass_that_is_never_on_the_pavement(built, kn5):
+    grass = meshes(kn5, "verge_")
+    side = built.stats["scenery"]["roadside"]
+    assert grass and side["grass"]["cards"] > 100
+    m = built.geometry.model
+    foot = np.concatenate([g.positions.reshape(-1, 4, 3)[:, :2].reshape(-1, 3) for g in grass])
+    d, i = cKDTree(m.centre[:, [0, 2]]).query(foot[:, [0, 2]])
+    assert (d > np.asarray(m.half_width, float).reshape(len(m.s), -1).min(axis=1)[i]).all()
+
+
 def test_kn5_valid_and_named(kn5):
     assert validate(kn5) == []
     names = [n.name for n in kn5.root.children]
@@ -146,7 +156,8 @@ def test_kn5_valid_and_named(kn5):
     for m in kn5.root.children:
         if isinstance(m, Mesh):
             assert m.vertex_count <= MAX_MESH_VERTICES
-            assert kn5.materials[m.material_id].shader == "ksPerPixel"
+            grass = m.name.startswith("verge_")  # long grass (geometry.roadside)
+            assert kn5.materials[m.material_id].shader == ("ksTree" if grass else "ksPerPixel")
     for w in meshes(kn5, r"1WALL_"):
         assert not w.is_renderable and not w.cast_shadows
     for m in meshes(kn5, r"(paint|far)_"):
