@@ -417,10 +417,10 @@ input[type="range"]:disabled { opacity: 0.4; }
 
 /* ---------- route card ---------- */
 
-/* Turn by turn | Quick A to B */
+/* Turn by turn | Quick A to B | Area (free roam) */
 .mode-switch {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: auto auto auto;
   gap: 3px;
   margin: 2px 0 8px;
   padding: 3px;
@@ -442,6 +442,15 @@ input[type="range"]:disabled { opacity: 0.4; }
 .mode-btn:hover { color: var(--text); }
 .mode-btn[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
 .mode-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* free roam: the box and its size */
+.mode-switch .mode-btn { padding: 6px 4px; white-space: nowrap; }
+.area-panel[hidden] { display: none; }
+.area-sizes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.area-sizes .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.area-info { margin-top: 12px; }
+.area-warning { margin: 10px 0 0; font-size: 13px; color: var(--warn, #b7791f); }
+.area-warning.error { color: var(--bad, #f05252); font-weight: 600; }
 
 .tbt-legs {
   list-style: none;

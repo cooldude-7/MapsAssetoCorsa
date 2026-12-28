@@ -482,6 +482,25 @@ def open_in_file_manager(folder: Path) -> None:
     )
 
 
+def _parse_area(value: object):
+    """[south, west, north, east] of a free roam build as a checked `AreaSpec`, or None."""
+    from driftmaps.geo.area import AreaError, AreaSpec
+
+    if value is None:
+        return None
+    ok = isinstance(value, list) and len(value) == 4
+    if not ok or not all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in value
+    ):
+        raise ApiError(400, "area must be [south, west, north, east].")
+    try:
+        spec = AreaSpec(*(float(v) for v in value))
+        spec.check()
+    except AreaError as e:
+        raise ApiError(400, str(e)) from None
+    return spec
+
+
 def _parse_path(value: object) -> list[int]:
     if not isinstance(value, list) or len(value) < 2:
         raise ApiError(400, "Send the route as path: a list of at least two road node ids.")
@@ -1022,8 +1041,9 @@ class App:
     def build(self, body: dict) -> dict:
         if self.updater.busy():
             raise ApiError(409, "The app is installing an update - build again once it's back.")
-        route_id, route = self._route_for(body)
-        loop = body.get("loop")
+        area = _parse_area(body.get("area"))  # free roam: corners instead of a route
+        route_id, route = ("", None) if area is not None else self._route_for(body)
+        loop = body.get("loop") if area is None else None
         if loop is not None and bool(loop) != bool(route.closed):
             raise ApiError(
                 400,
@@ -1088,6 +1108,7 @@ class App:
                 aerial_colours=colours,
                 lidar=bool(opts.get("lidar", True)),
                 places=bool(opts.get("places", True)),
+                area=area,
             )
         )
         return {"job_id": job.id}

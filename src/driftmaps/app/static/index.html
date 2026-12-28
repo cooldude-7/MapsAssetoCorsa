@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
   <link rel="stylesheet" href="style.css">
   <script defer src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script defer src="area.js"></script><!-- free roam -->
   <script type="module" src="app.js"></script>
 </head>
 <body>
@@ -114,6 +115,28 @@
                   title="Start on a road and pick each turn at the junctions">Turn by turn</button>
           <button id="mode-quick" class="mode-btn" type="button" aria-pressed="false"
                   title="Click points and let the app find the roads between them">Quick A to B</button>
+          <button id="mode-area" class="mode-btn" type="button" aria-pressed="false"
+                  title="Pick a box and get every street in it, to drive where you like">Area (free roam)</button>
+        </div>
+
+        <div id="area-panel" class="area-panel" hidden><!-- free roam -->
+          <p id="area-hint" class="hint">Click the map to put down a box.</p>
+          <div class="area-sizes" role="group" aria-label="Size of the area">
+            <button class="btn small" type="button" data-area-side="1000" aria-pressed="false">1 km</button>
+            <button class="btn small" type="button" data-area-side="1500" aria-pressed="false">1.5 km</button>
+            <button class="btn small" type="button" data-area-side="2000" aria-pressed="true">2 km</button>
+            <button class="btn small" type="button" data-area-side="2500" aria-pressed="false">2.5 km</button>
+            <button id="area-draw" class="btn small" type="button" aria-pressed="false"
+                    title="Drag out a box of any size">Draw a box</button>
+          </div>
+          <div id="area-info" class="stat-row area-info" hidden>
+            <div class="stat">
+              <span class="stat-label">Area</span>
+              <span id="area-size" class="stat-value">–</span>
+            </div>
+            <button id="area-fit" class="btn ghost small" type="button">Zoom to area</button>
+          </div>
+          <p id="area-warning" class="area-warning" role="status" aria-live="polite" hidden></p>
         </div>
 
         <div id="tbt-panel" class="tbt-panel">

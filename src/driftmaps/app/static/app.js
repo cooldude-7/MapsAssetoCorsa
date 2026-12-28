@@ -49,6 +49,7 @@ const STORE_KEYS = {
   mode: "acmg.mode",
   tbt: "acmg.tbt",
   offlineTip: "acmg.offlineTip",
+  area: "acmg.area", // free roam
 };
 const EMPTY_FC = { type: "FeatureCollection", features: [] };
 const EARTH_RADIUS_M = 6371008.8;
@@ -1095,7 +1096,8 @@ const state = {
   map: null,
   mapReady: false,
   styleKey: "light",
-  mode: "tbt", // "tbt" (turn by turn) or "quick" (A to B points)
+  mode: "tbt", // "tbt" (turn by turn), "quick" (A to B points) or "area" (free roam, area.js)
+  area: null, // the free roam box tool (area.js)
   tbt: null, // turn-by-turn state (see tbtNew)
   offline: null, // the last GET /api/offline answer
   pins: [], // [{lngLat: [lon, lat], marker, el}] in driving order: A, B, C, ... (click order)
@@ -1182,7 +1184,7 @@ function initMap() {
   map.on("mousemove", onMapMouseMove);
   map.on("mouseout", () => {
     if (state.mode === "tbt") tbtHoverOff();
-    else if (!state.lineDrag) setMapHover(-1, false);
+    else if (state.mode === "quick" && !state.lineDrag) setMapHover(-1, false);
   });
   if (state.mode === "tbt") map.keyboard.disable(); // the arrow keys take turns
   let roadsTimer = 0;
@@ -1417,6 +1419,7 @@ function addRouteLayers() {
     filter: isPoint,
     paint: { "circle-radius": 6, "circle-color": "#ef4444", "circle-stroke-color": "#ffffff", "circle-stroke-width": 2.5 },
   });
+  state.area.addLayers(); // free roam
   // Invisible, wider copies of the lines: what the mouse hovers, clicks and drags.
   const hit = (id, source) =>
     add({
@@ -1777,6 +1780,10 @@ function onMapClick(e) {
     tbtClick(e);
     return;
   }
+  if (state.mode === "area") {
+    state.area.onClick(e); // free roam
+    return;
+  }
   const shift = !!(e.originalEvent && e.originalEvent.shiftKey);
   const between = state.waypointMode || shift;
   const alt = between ? -1 : altAt(e.point);
@@ -1811,6 +1818,7 @@ function onMapMouseMove(e) {
     tbtMouseMove(e);
     return;
   }
+  if (state.mode === "area") return; // free roam: area.js listens itself
   const drag = state.lineDrag;
   if (drag) {
     if (!drag.moved && Math.hypot(e.point.x - drag.start.x, e.point.y - drag.start.y) <= LINE_DRAG_PX) return;
@@ -3150,10 +3158,19 @@ function applyModeUi() {
   const m = state.mode;
   $("mode-tbt").setAttribute("aria-pressed", String(m === "tbt"));
   $("mode-quick").setAttribute("aria-pressed", String(m === "quick"));
+  $("mode-area").setAttribute("aria-pressed", String(m === "area"));
   $("tbt-panel").hidden = m !== "tbt";
   $("quick-panel").hidden = m !== "quick";
-  $("btn-reverse").hidden = m === "tbt";
-  $("map").setAttribute("aria-label", m === "tbt" ? "Map. Click the road you start on, then pick each turn." : "Map. Click to add points.");
+  $("area-panel").hidden = m !== "area";
+  $("btn-reverse").hidden = m !== "quick";
+  $("map").setAttribute(
+    "aria-label",
+    m === "tbt"
+      ? "Map. Click the road you start on, then pick each turn."
+      : m === "area"
+        ? "Map. Click to put down your area."
+        : "Map. Click to add points.",
+  );
   const map = state.map;
   if (map && map.keyboard) {
     if (m === "tbt") map.keyboard.disable(); // the arrow keys take turns
@@ -3162,32 +3179,38 @@ function applyModeUi() {
 }
 
 function setMode(mode) {
-  const m = mode === "quick" ? "quick" : "tbt";
+  const m = mode === "quick" || mode === "area" ? mode : "tbt";
   if (m === state.mode) return;
+  const from = state.mode;
   state.mode = m;
   store.set(STORE_KEYS.mode, m);
   closeSearch();
-  if (m === "tbt") {
+  if (from === "tbt") tbtClearMap();
+  if (from === "quick") {
     setWaypointMode(false);
     cancelLineDrag();
     setPins([]); // the points stay saved for when you come back
     setMapHover(-1, false);
-  } else {
-    tbtClearMap();
-    restorePins();
   }
+  if (m === "quick") restorePins();
   applyModeUi();
   enterMode();
 }
 
 function enterMode() {
-  if (state.mode === "tbt") {
+  if (state.mode === "area") {
+    renderPins(); // none: clears the last route
+    scheduleRoute();
+    resetProfile("A free roam area has no elevation profile.");
+    if (!state.nameTouched) $("track-name").value = "";
+  } else if (state.mode === "tbt") {
     tbtChanged({ keepView: true });
   } else {
     renderPins();
     scheduleRoute();
   }
   tbtRenderChip();
+  state.area.render(); // free roam: shows or hides the box
   updateBuildPanel();
 }
 
@@ -3196,6 +3219,13 @@ function renderHeadTools() {
   const tbt = state.mode === "tbt";
   const undoBtn = $("btn-undo");
   const clearBtn = $("btn-clear");
+  if (state.mode === "area") {
+    undoBtn.disabled = !state.area.canUndo();
+    undoBtn.title = "Undo (Ctrl+Z)";
+    clearBtn.disabled = !state.area.corners();
+    clearBtn.title = "Remove the area";
+    return;
+  }
   undoBtn.disabled = tbt ? !state.tbt.history.length && !state.tbt.start : state.history.length === 0;
   undoBtn.title = tbt ? "Undo the last turn (Backspace)" : "Undo (Ctrl+Z)";
   clearBtn.disabled = tbt ? !state.tbt.start : state.pins.length === 0;
@@ -3969,13 +3999,15 @@ function buildOptions() {
 
 function updateBuildPanel() {
   const btn = $("btn-build");
-  const ready = !!state.route && !state.routeStale;
+  const area = state.mode === "area"; // free roam
+  const ready = area ? state.area.ready() : !!state.route && !state.routeStale;
   const busy = state.jobId != null;
   btn.disabled = !ready || busy;
   btn.textContent = busy ? "Creating map…" : "Create map";
   let hint;
   const tbt = state.mode === "tbt";
   if (busy) hint = "You can keep exploring. The map is made while the app is open.";
+  else if (area) hint = state.area.hint();
   else if (tbt && !(state.tbt && state.tbt.legs.length)) hint = "Pick your road on the map first.";
   else if (!tbt && state.pins.length < 2) hint = "Click at least two points on the map first.";
   else if (state.routeStale) hint = "Waiting for the route…";
@@ -3989,9 +4021,11 @@ function updateBuildPanel() {
 }
 
 async function startBuild() {
+  const area = state.mode === "area" ? state.area.corners() : null; // free roam
   const r = state.route;
-  if (!r || state.routeStale || state.jobId != null) return;
-  const name = $("track-name").value.trim() || defaultTrackName(r.names, !!r.loop) || "My Road";
+  if (state.jobId != null || (area ? !state.area.ready() : !r || state.routeStale)) return;
+  const name =
+    $("track-name").value.trim() || (area ? "Free Roam" : defaultTrackName(r.names, !!r.loop) || "My Road");
   const trackId = sanitizeTrackId($("track-id").value) || null;
   state.jobLogCount = -1;
   renderJob({ state: "queued", step: "Sending to the builder…", progress: 0, log: [] });
@@ -4000,11 +4034,10 @@ async function startBuild() {
     const res = await api(API.build, {
       method: "POST",
       body: {
-        route_id: r.route_id,
+        ...(area ? { area } : { route_id: r.route_id, loop: !!r.loop }),
         name,
         track_id: trackId,
         install: $("opt-install").checked,
-        loop: !!r.loop,
         options: buildOptions(),
       },
     });
@@ -4138,7 +4171,7 @@ function renderJobResult(job) {
       h(
         "dl",
         { class: "job-stats" },
-        stat(r.loop ? "Lap" : "Length", formatLength(Number(r.length_m))),
+        stat(r.street_km ? "Streets" : r.loop ? "Lap" : "Length", r.street_km ? `${r.street_km} km` : formatLength(Number(r.length_m))),
         stat("Size", Number.isFinite(Number(r.kn5_mb)) ? `${Number(r.kn5_mb).toFixed(1)} MB` : "–"),
         stat("Trees", formatInt(Number(r.trees))),
         stat("Buildings", formatInt(Number(r.buildings))),
@@ -4314,6 +4347,7 @@ async function deleteTrack(t) {
  * ---------------------------------------------------------------------------------------- */
 
 function onKeyDown(e) {
+  if (e.key === "Escape" && state.mode === "area" && state.area.cancel()) return; // free roam
   if (e.key === "Escape" && state.waypointMode) {
     setWaypointMode(false);
     return;
@@ -4333,11 +4367,12 @@ function onKeyDown(e) {
   } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === "z") {
     e.preventDefault();
     if (tbt) tbtUndo();
+    else if (state.mode === "area") state.area.undo();
     else undo();
   } else if (!e.ctrlKey && !e.metaKey && e.key === "/") {
     e.preventDefault();
     $("search").focus();
-  } else if (!tbt && !e.ctrlKey && !e.metaKey && key === "w" && state.pins.length >= 2) {
+  } else if (state.mode === "quick" && !e.ctrlKey && !e.metaKey && key === "w" && state.pins.length >= 2) {
     setWaypointMode(!state.waypointMode);
   } else if (!tbt && !e.ctrlKey && !e.metaKey && (e.key === "[" || e.key === "]") && state.routeOptions.length > 1) {
     e.preventDefault();
@@ -4348,11 +4383,12 @@ function onKeyDown(e) {
 function bindUi() {
   $("style-toggle").addEventListener("click", toggleMapStyle);
   $("btn-loop").addEventListener("click", toggleLoop);
-  $("btn-undo").addEventListener("click", () => (state.mode === "tbt" ? tbtUndo() : undo()));
+  $("btn-undo").addEventListener("click", () => (state.mode === "tbt" ? tbtUndo() : state.mode === "area" ? state.area.undo() : undo()));
   $("btn-reverse").addEventListener("click", reverseRoute);
-  $("btn-clear").addEventListener("click", () => (state.mode === "tbt" ? tbtClear() : clearPins()));
+  $("btn-clear").addEventListener("click", () => (state.mode === "tbt" ? tbtClear() : state.mode === "area" ? state.area.clear() : clearPins()));
   $("mode-tbt").addEventListener("click", () => setMode("tbt"));
   $("mode-quick").addEventListener("click", () => setMode("quick"));
+  $("mode-area").addEventListener("click", () => setMode("area"));
   $("tbt-finish").addEventListener("click", tbtFinish);
   $("tbt-loop").addEventListener("click", tbtCloseLoop);
   $("opt-guardrails").addEventListener("change", () => {
@@ -4441,10 +4477,21 @@ function boot() {
   });
   state.tbt = tbtNew();
   tbtLoadSaved();
-  state.mode = store.get(STORE_KEYS.mode) === "quick" ? "quick" : "tbt";
+  const mode = store.get(STORE_KEYS.mode);
+  state.mode = mode === "quick" || mode === "area" ? mode : "tbt";
+  state.area = window.acmgArea.create({
+    $, store, key: STORE_KEYS.area, colour: ROUTE_COLOR, casing: CASING_COLOR,
+    getMap: () => state.map,
+    active: () => state.mode === "area",
+    changed: () => {
+      renderHeadTools();
+      updateBuildPanel();
+    },
+  });
   setMapStyle(initialStyleKey());
   bindUi();
   initMap();
+  state.area.bind();
   applyModeUi();
   if (state.mode === "quick") restorePins();
   loadOptions();

@@ -275,6 +275,8 @@ class NetworkOptions:
     # Stop bars on the route's own approaches: off when the furniture layer paints the
     # route's markings (`furniture.marking_meshes`), so they are never painted twice.
     route_stop_bars: bool = True
+    # free roam: a `geometry.area_network.AreaNetwork` that builds every street of a box.
+    area: object | None = field(default=None, repr=False)
 
 
 # --------------------------------------------------------------------------------------------
@@ -1176,8 +1178,12 @@ def build_network(
         )
         if dead_end and inside.any() and dist.max() <= options.radius_m + DEAD_END_REACH_M:
             inside[:] = True  # a cul-de-sac reaching into the radius: built whole, with its bulb
+        if options.area is not None:  # free roam: everything in the box
+            inside = options.area.inside(st, dead_end)
         for k, w in enumerate(way_ids.tolist()):  # no side-road bridges/tunnels (yet)
             t = graph.ways[w].tags
+            if options.area is not None and options.area.at_grade(graph.ways[w], graph):
+                continue  # free roam
             if t.get("bridge", "no") not in ("no", "") or t.get("tunnel", "no") not in ("no", ""):
                 inside[k] = False
         for i0, i1 in _runs(inside):
@@ -1255,6 +1261,10 @@ def build_network(
     if pts:
         allz = np.asarray(dtm(np.concatenate(pts)), np.float64)
         bounds = np.cumsum([0] + [len(p) for p in pts])
+    area_y = None
+    if options.area is not None and pts:  # free roam: all profiles solved together
+        cut = [allz[a:b].reshape(-1, 3) for a, b in zip(bounds[:-1], bounds[1:], strict=True)]
+        area_y = options.area.profiles(raw, models0, cut, route_cl, planes, graph)
     owners: list[CentreLine] = []
     built: dict[int, int] = {}
     for i in order:
@@ -1270,11 +1280,11 @@ def build_network(
         for z in planes:
             inz = z.distance(xz) <= 0.0
             target[inz] = z.height(xz[inz])
-        for o in owners:
+        for o in owners if area_y is None else ():
             d_o, h_o = o.project(xz, 30.0)
             hit = (d_o <= 0.0) & ~np.isfinite(target)
             target[hit] = h_o[hit]
-        y = _pinned_profile(m0.s, samples, target, options)
+        y = area_y[i] if area_y is not None else _pinned_profile(m0.s, samples, target, options)
         tags = graph.ways[int(r["ways"][len(r["ways"]) // 2])].tags
         paved = surface_class(tags) == "asphalt"
         hw_cls = _base_class(tags.get("highway", ""))
@@ -1340,6 +1350,8 @@ def build_network(
         if b > a
     ]
     height = HeightField(pieces, owners, planes)
+    if options.area is not None:  # free roam
+        height = options.area.height_field(pieces, planes)
     net.height = height
 
     # ---- Polygons ---------------------------------------------------------------------
@@ -1722,6 +1734,10 @@ def build_network(
             if key != "paint_white":
                 add(key, g, lift=PAINT_LIFT_M + 0.004, tile=1.0)
     for sr, poly in zip(sides, carriage, strict=True):
+        if options.area is not None:  # free roam
+            options.area.side_lines(sr, carriage, others_for_lines, side_cut, height, batch,
+                                    driving_side == "right", graph)  # fmt: skip
+            continue
         _side_lines(sr, poly, carriage, others_for_lines, side_cut, height, batch,
                     driving_side == "right")  # fmt: skip
 
