@@ -778,9 +778,11 @@ def _plain(m: _Mesh, sk: _Skin, pts: Sequence[P3], out: P3) -> None:
     m.face(list(pts), corner[: len(pts)], out)
 
 
-def _under(m: _Mesh, sk: _Skin, a: P3, b: P3, wall_b: P3, wall_a: P3) -> None:
-    """The underside of an overhang, from the trim board's lower edge back to the wall: a face
-    is drawn from one side only, so without it the board seems to hang in the air."""
+def _under(m: _Mesh, s: Shape, sk: _Skin, a: P3, b: P3, wall_b: P3, wall_a: P3) -> None:
+    """The underside of an overhang close to the road, from the trim board's lower edge back to
+    the wall: faces show from one side only, so without it the board seems to hang in the air."""
+    if s.level > 0:
+        return
     _plain(m, sk, [a, b, wall_b, wall_a], (0.0, -1.0, 0.0))
 
 
@@ -816,7 +818,7 @@ def _body_roof(m: _Mesh, sk: _Skin, s: Shape) -> None:
             _plain(m, sk, [at(x0, low - h, c), at(x1, low - h, c), at(x1, low, c), at(x0, low, c)],
                    (w[0], 0.0, w[1]))  # fmt: skip
             n = mid + sg * half
-            _under(m, sk, at(x0, low - h, c), at(x1, low - h, c), at(x1, low - h, n),
+            _under(m, s, sk, at(x0, low - h, c), at(x1, low - h, c), at(x1, low - h, n),
                    at(x0, low - h, n))  # fmt: skip
     for x, g, sg, hip in ((x0, g0, -1.0, s.hips[0]), (x1, g1, 1.0, s.hips[1])):
         w = way(sg, 0.0)
@@ -827,13 +829,13 @@ def _body_roof(m: _Mesh, sk: _Skin, s: Shape) -> None:
             if trim or (front and not s.along and sg > 0):
                 _plain(m, sk, [at(x, low - h, c0), at(x, low - h, c1), at(x, low, c1),
                                at(x, low, c0)], (w[0], 0.0, w[1]))  # fmt: skip
-                _under(m, sk, at(x, low - h, c0), at(x, low - h, c1), at(n, low - h, c1),
+                _under(m, s, sk, at(x, low - h, c0), at(x, low - h, c1), at(n, low - h, c1),
                        at(n, low - h, c0))  # fmt: skip
         elif trim or (front and not s.along and sg > 0):
             for c in (c0, c1):
                 _plain(m, sk, [at(x, low - h, c), at(x, top - h, mid), at(x, top, mid),
                                at(x, low, c)], (w[0], 0.0, w[1]))  # fmt: skip
-                _under(m, sk, at(x, low - h, c), at(x, top - h, mid), at(n, top - h, mid),
+                _under(m, s, sk, at(x, low - h, c), at(x, top - h, mid), at(n, top - h, mid),
                        at(n, low - h, c))  # fmt: skip
 
 
@@ -882,7 +884,7 @@ def _block(m: _Mesh, sk: _Skin, s: Shape, bl: Block, others: Sequence[Block], lo
                 h = FASCIA_M
                 _plain(m, sk, [(x + ex, y - h, z), (mid, top - h, z), (mid, top, z),
                                (x + ex, y, z)], (0.0, 0.0, sgn))  # fmt: skip
-                _under(m, sk, (x + ex, y - h, z), (mid, top - h, z), (mid, top - h, bl.d),
+                _under(m, s, sk, (x + ex, y - h, z), (mid, top - h, z), (mid, top - h, bl.d),
                        (x + ex, y - h, bl.d))  # fmt: skip
         _gable(m, sk, (left, bl.d), (right, bl.d), bl.eave, bl.rise, key)
         return
@@ -902,7 +904,7 @@ def _block(m: _Mesh, sk: _Skin, s: Shape, bl: Block, others: Sequence[Block], lo
         h = FASCIA_M
         _plain(m, sk, [(bl.a0 - e0, y0 - h, z), (bl.a1 + e1, y1 - h, z), (bl.a1 + e1, y1, z),
                        (bl.a0 - e0, y0, z)], (0.0, 0.0, sgn))  # fmt: skip
-        _under(m, sk, (bl.a0 - e0, y0 - h, z), (bl.a1 + e1, y1 - h, z),
+        _under(m, s, sk, (bl.a0 - e0, y0 - h, z), (bl.a1 + e1, y1 - h, z),
                (bl.a1 + e1, y1 - h, bl.d), (bl.a0 - e0, y0 - h, bl.d))  # fmt: skip
 
 

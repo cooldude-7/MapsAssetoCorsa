@@ -68,7 +68,7 @@ builders' buildings.md (2026-10-16: sources, conflation, heights, typical Ontari
    street front) is always placed; then the rest in order of how far they are from the road,
    relative to their size (a big barn 200 m away comes before a shed at 100 m), until
    `budget_bytes` of mesh (44 B a vertex + 6 B a triangle in the KN5), `town_budget_bytes`
-   (12 MB) when most candidates stand in a town, where the outlines of buildings beyond the
+   (14 MB) when most candidates stand in a town, where the outlines of buildings beyond the
    street front are also simplified to 0.5 m (fewer wall quads).
 
 **Meshes** (`building_meshes`, `building_scene`): the roof is a piecewise-planar height field
@@ -517,7 +517,7 @@ class BuildingOptions:
     budget_bytes: int = 5_000_000  # mesh bytes in the KN5 (44 B / vertex + 6 B / triangle)
     # Towns (most candidates in a town): a bigger budget, and buildings farther than
     # `frontage_m` from the drivable edge get outlines simplified to `far_simplify_m`.
-    town_budget_bytes: int = 12_000_000
+    town_budget_bytes: int = 14_000_000
     far_simplify_m: float = 0.5
     # Every building whose footprint comes within this of the route's drivable edge is placed,
     # whatever the budget: the street front (the user's Burlington check, 2026-10-16).
