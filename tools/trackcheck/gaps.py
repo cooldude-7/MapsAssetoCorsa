@@ -14,7 +14,8 @@ import collections
 
 import numpy as np
 import shapely
-import surf
+
+from driftmaps.mapcheck import surf
 
 GROUND = r"^seam_|^1ROAD_|^1KERB|^1GRAVEL|^1GRASS|^1DIRT|^far_|^1ICE|^1SAND"
 REACH_M = 22.0  # from the route's centre line

@@ -5,10 +5,9 @@
     # check it again
     python tools/trackcheck/trackcheck.py check out/check demo --only intersections,signs
 
-Checks: terrain over roads, bridge decks, paint, line jumps, junction surfaces, medians, signs,
-holes and see-through steps in the ground, things standing in the road, and every intersection
-near the route (control on each arm, stop lines, crosswalks, signal heads). `--json FILE` keeps
-every hit with its position."""
+The checks are the ones every build runs by itself (`driftmaps.mapcheck`), and two more: `medians`
+against the aerial photo, and `gaps`, the holes and see-through steps in the ground (minutes on
+a town). `--json FILE` keeps every hit with its position."""
 
 from __future__ import annotations
 
@@ -22,13 +21,29 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "src")]
 
 import capture  # noqa: E402
-import checks  # noqa: E402
 import gaps  # noqa: E402
-import intersections  # noqa: E402
-import standing  # noqa: E402
+import medians  # noqa: E402
 
-DETECTORS = {**checks.DETECTORS, "gaps": gaps.gaps, "standing": standing.standing,
-             "intersections": intersections.intersections}  # fmt: skip
+from driftmaps import mapcheck  # noqa: E402
+
+ALONE = {"medians": medians.medians, "gaps": gaps.gaps}
+DETECTORS = (*mapcheck.CHECKS, *ALONE)
+
+
+def load(out: Path, track_id: str) -> mapcheck.Ctx:
+    """The build `out/<track_id>/` with what `capture.run` kept of it."""
+    kept = capture.load(out / f"{track_id}_cap.pkl")
+    tris = mapcheck.Tris(out / track_id / f"{track_id}.kn5")
+    return mapcheck.Ctx(kept["geo"], kept["sc"], tris)
+
+
+def detect(ctx: mapcheck.Ctx, name: str) -> dict:
+    """One check's hits as `{"count", kind: {"count", "top"}}` with what it counted besides."""
+    if name in ALONE:
+        return ALONE[name](ctx)
+    hits = mapcheck.CHECKS[name](ctx)
+    kinds = {k: dict(count=len(v), top=v) for k, v in hits.items()}
+    return dict(name=name, count=sum(map(len, hits.values())), **ctx.info.get(name, {}), **kinds)
 
 
 def summary(res: dict, top: int) -> list[str]:
@@ -36,9 +51,9 @@ def summary(res: dict, top: int) -> list[str]:
     for name, r in res.items():
         parts = {k: v for k, v in r.items() if isinstance(v, dict) and "count" in v}
         sub = ", ".join(f"{k} {v['count']}" for k, v in parts.items() if v["count"])
-        lines.append(f"{name:14s} {r['count']:4d}  {sub}")
+        lines.append(f"{name:19s} {r['count']:4d}  {sub}")
         if r.get("groups"):
-            lines.append(" " * 21 + ", ".join(f"{k}: {v}" for k, v in r["groups"].items()))
+            lines.append(" " * 26 + ", ".join(f"{k}: {v}" for k, v in r["groups"].items()))
         for kind, hits in ({"": r} | parts).items():
             for h in (hits.get("top") or [])[:top]:
                 keep = {k: v for k, v in h.items() if k not in ("xz", "ref", "src")}
@@ -64,11 +79,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.what == "build":
         a.out.mkdir(parents=True, exist_ok=True)
         capture.run(a.out, a.id, extra)
-    ctx = checks.Ctx(a.out, a.id)
+    ctx = load(a.out, a.id)
     res = {}
     for name in a.only.split(",") if a.only else DETECTORS:
         t = time.perf_counter()
-        res[name] = DETECTORS[name](ctx)
+        res[name] = detect(ctx, name)
         res[name]["secs"] = round(time.perf_counter() - t, 1)
     print("\n".join(summary(res, a.top)))
     if a.json:

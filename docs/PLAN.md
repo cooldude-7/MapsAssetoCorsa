@@ -134,10 +134,11 @@ MapsAssetoCorsa/
 │   │   ├── track_files.py     # surfaces.ini, map.png/ini, cameras.ini, ui_track.json, previews
 │   │   ├── dummies.py         # AC_START/PIT/HOTLAP/AB gates placement
 │   │   └── traffic.py         # AssettoServer .aip/config, CSP traffic.json
+│   ├── mapcheck/              # what every build looks for on its own finished track
 │   ├── web/                   # FastAPI app + static MapLibre page
 │   └── assets/textures/       # CC0 textures (ambientCG / Poly Haven) + CREDITS
 ├── csp/new-modes/touge-battle/  # Lua New Mode (manifest.ini, mode.lua)
-├── tools/                     # kn5view/ (look at a track), trackcheck/ (find faults in one)
+├── tools/                     # kn5view/ (look at a track), trackcheck/ (find faults in a kept build)
 ├── tests/
 └── docs/  (PLAN.md, research/, LICENSES.md, in-game test checklists)
 ```

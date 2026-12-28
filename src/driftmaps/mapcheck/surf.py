@@ -1,23 +1,10 @@
-"""KN5 surfaces and a bucketed point -> triangle height locator."""
+"""Mesh surfaces by name, and a bucketed point -> triangle height locator."""
+
+from __future__ import annotations
 
 import re
 
 import numpy as np
-
-from driftmaps.ac.kn5 import read_kn5
-from driftmaps.ac.model import Mesh
-
-
-def kn5_tris(path):
-    """{mesh name: (T, 3, 3) float64 world triangles} (identity transforms assumed, checked)."""
-    k = read_kn5(path)
-    out = {}
-    for n in k.iter_nodes():
-        if isinstance(n, Mesh):
-            p = np.asarray(n.positions, np.float64)
-            idx = np.asarray(n.indices, np.int64).reshape(-1, 3)
-            out[n.name] = p[idx]
-    return out
 
 
 def pick(tris, pattern, up_only=True, min_up=0.5):
@@ -43,7 +30,6 @@ class Locator:
     """Heights of triangles (T,3,3) at XZ points, all hits (pairs)."""
 
     def __init__(self, tris, cell=2.0):
-        self.t = tris
         self.cell = cell
         xz = tris[:, :, [0, 2]]
         lo = np.floor(xz.min(1) / cell).astype(np.int64)

@@ -478,6 +478,8 @@ class BuildRunner:
             "buildings": int(_num((scenery.get("buildings") or {}).get("buildings"))),
             "loop": bool(getattr(req.route, "closed", False)),
             **({"street_km": stats["area"].get("street_km")} if stats.get("area") else {}),
+            # What the build's own check found: {"headline", "list": [{"text", "count", "places"}]}.
+            **({"map_check": stats["map_check"]} if stats.get("map_check") else {}),
             # What the player must know about the track (e.g. no side roads were built).
             "warnings": [str(w) for w in (getattr(result, "alerts", None) or [])],
         }

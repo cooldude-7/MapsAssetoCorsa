@@ -244,6 +244,12 @@ const out = {
     routeOptionLabel({ length_m: 900, names: ["A", "B", "C", "D"] }, 2),
     routeOptionLabel({ length_m: 900, names: [] }, 3),
   ],
+  check: mapCheckLines({ headline: "Map check: 8 things to look at", list: [
+    { kind: "light_in_driveway", text: "A light.", count: 7,
+      places: ["40 m after the start", "2.1 km after the start"] },
+    { kind: "sign_in_building", text: "A sign.", count: 1, places: ["at 43.38, -79.81"] },
+    { kind: "bad" }] }),
+  checkNone: [mapCheckLines(null), mapCheckLines({}), mapCheckLines({ list: "x" })],
   // A line east then north; points A (start), B (corner), C (end).
   onLine: nearestOnLine(ELL, cumulativeM(ELL), [0.005, 0.001]),
   insAB: insertIndexAlong(ELL, ELL, [0.004, 0.0003], false),
@@ -293,6 +299,12 @@ def test_pure_helpers_under_node(tmp_path: Path):
     assert out["coords"] == [[-79.87, 43.25], [-79.87, 43.25], None, None]
     assert out["density"] == ["None", "Light", "Normal", "Dense"]
     assert out["step"] == [50, 1000]
+    assert out["check"] == [
+        {"text": "A light.",
+         "where": "7 places: 40 m after the start; 2.1 km after the start; and 5 more"},
+        {"text": "A sign.", "where": "at 43.38, -79.81"},
+    ]  # fmt: skip
+    assert out["checkNone"] == [[], [], []]
     st = out["stats"]
     assert st["climb"] == pytest.approx(11)
     assert st["drop"] == pytest.approx(1)

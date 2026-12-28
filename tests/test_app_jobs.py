@@ -316,5 +316,9 @@ def test_build_progress_callback_and_install(tmp_path):
     assert result["length_m"] == pytest.approx(route.length_m, rel=0.01)  # smoothed A->B
     assert 0.0 < result["kn5_mb"] < 50.0
     assert result["trees"] == 0 and result["buildings"] == 0
+    # The build's own check of the map: one line for the player, the rest beside the track.
+    assert result["map_check"]["headline"].startswith("Map check: ")
+    assert result["map_check"]["failed"] == [] and (installed / "mapcheck.json").is_file()
+    assert any(line.startswith("check    ") for line in snap["log"])
     ui = json.loads((installed / "ui" / "ui_track.json").read_text(encoding="utf-8"))
     assert ui["name"] == "Forks Test"

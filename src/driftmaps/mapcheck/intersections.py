@@ -9,9 +9,11 @@ from __future__ import annotations
 import collections
 
 import numpy as np
-import surf
+
+from driftmaps.mapcheck.context import Ctx
 
 STEP = 0.1  # probing distance along an arm
+ACROSS = 24  # points across a leg
 REACH = 42.0
 WHITE = r"^paint_white|^marks_"
 
@@ -44,23 +46,41 @@ def _groups(ctx):
 SKEWS = sorted(np.tan(np.radians(np.arange(-16.0, 16.1, 2.0))), key=abs)
 
 
+def _along(leg, ds):
+    """`Leg.at` and `Leg.half` for many distances: points, directions away from the
+    junction, unit left of the model (N, 2) and half widths (N,)."""
+    m = leg.model
+    s = leg.s0 + leg.sgn * np.asarray(ds, np.float64)
+    at = m.s[0] + (s - m.s[0]) % m.length if m.closed else s
+    i = np.clip(np.searchsorted(m.s, at, side="right") - 1, 0, len(m.s) - 2)
+    t = np.clip((at - m.s[i]) / (m.s[i + 1] - m.s[i]), 0.0, 1.0)[:, None]
+    p = m.centre[i] + t * (m.centre[i + 1] - m.centre[i])
+    f = ((1 - t) * m.forward[i] + t * m.forward[i + 1])[:, [0, 2]]
+    f /= np.maximum(np.linalg.norm(f, axis=1), 1e-9)[:, None]
+    left = np.stack([f[:, 1], -f[:, 0]], 1)
+    return p[:, [0, 2]], f * leg.sgn, left, np.interp(s, m.s, m.half_width)
+
+
 def _probe(leg, paint):
     """White paint on the leg, on a lattice: (distances, lateral positions, hits, arriving
     lanes)."""
     ds = np.arange(0.0, min(REACH, leg.length), STEP)
-    fr = np.linspace(0.08, 0.92, 24)
-    pts, arr, lats = [], [], []
-    for d in ds:
-        p, _, n = leg.at(float(d))
-        h = leg.half(float(d))
-        lat = -h + 2 * h * fr
-        pts.append(p + n * lat[:, None])
-        lats.append(lat)
-        sp = leg.approach_span(float(d), True)
-        arr.append((lat > sp[0] + 0.25) & (lat < sp[1] - 0.25) if sp else np.zeros(24, bool))
-    p = np.concatenate(pts) if pts else np.zeros((0, 2))
-    hit = np.isfinite(paint.reduce(p, "max")).reshape(-1, 24)
-    return ds, np.array(lats).reshape(-1, 24), hit, np.array(arr).reshape(-1, 24)
+    p, _, n, half = _along(leg, ds)
+    lats = -half[:, None] + 2 * half[:, None] * np.linspace(0.08, 0.92, ACROSS)
+    pts = p[:, None] + n[:, None] * lats[:, :, None]
+    arr = np.zeros(lats.shape, bool)
+    # The lanes change from station to station of the model only.
+    m = leg.model
+    s = leg.s0 + leg.sgn * ds
+    s = m.s[0] + (s - m.s[0]) % m.length if m.closed else s
+    _, first, group = np.unique(np.searchsorted(m.s, s), return_index=True, return_inverse=True)
+    for g, k in enumerate(first):
+        sp = leg.approach_span(float(ds[k]), True)
+        if sp:
+            q = lats[group == g]
+            arr[group == g] = (q > sp[0] + 0.25) & (q < sp[1] - 0.25)
+    hit = np.isfinite(paint.reduce(pts.reshape(-1, 2), "max")).reshape(lats.shape)
+    return ds, lats, hit, arr
 
 
 def _shares(lattice, skew):
@@ -70,7 +90,7 @@ def _shares(lattice, skew):
     k = np.arange(len(ds))[:, None] + np.round(lats * skew / STEP).astype(int)
     ok = (k >= 0) & (k < len(ds))
     k = np.clip(k, 0, len(ds) - 1)
-    cols = np.arange(24)[None, :]
+    cols = np.arange(ACROSS)[None, :]
     h = hit[k, cols] & ok
     return ds, (h & arr).sum(1) / np.maximum(arr.sum(1), 1), h.mean(1)
 
@@ -122,41 +142,38 @@ def measure(leg, paint, clear):
     return out
 
 
-def _signs(leg, items, reach=30.0):
-    """The control signs of a leg's arriving drivers: beside it, facing them."""
+def _signs(leg, items, xz, reach=30.0):
+    """The control signs (at `xz`) of a leg's arriving drivers: beside it, facing them."""
+    ds = np.arange(0.0, min(reach, leg.length), 0.5)
+    if not len(ds) or not len(items):
+        return []
+    pts, dirs, _, half = _along(leg, ds)
     out = []
-    for it in items:
-        p = np.array([it.position[0], it.position[2]])
-        v = p - leg.at(0.0)[0]
-        if float(np.hypot(*v)) > reach + 12.0:
-            continue
-        ds = np.arange(0.0, min(reach, leg.length), 0.5)
-        pts = np.array([leg.at(float(d))[0] for d in ds]) if len(ds) else np.zeros((0, 2))
-        if not len(pts):
-            continue
-        k = int(np.argmin(np.linalg.norm(pts - p, axis=1)))
-        _, t, _ = leg.at(float(ds[k]))
-        f = np.asarray(it.facing, float)
-        rel = p - pts[k]
-        right = float(rel @ np.array([t[1], -t[0]]))  # right of drivers going -t
-        if abs(right) > leg.half(float(ds[k])) + 9.0 or ds[k] < 1.0:
+    for i in np.flatnonzero(np.hypot(*(xz - pts[0]).T) <= reach + 12.0):
+        k = int(np.argmin(np.linalg.norm(pts - xz[i], axis=1)))
+        t = dirs[k]
+        f = np.asarray(items[i].facing, float)
+        right = float((xz[i] - pts[k]) @ np.array([t[1], -t[0]]))  # right of drivers going -t
+        if abs(right) > half[k] + 9.0 or ds[k] < 1.0:
             continue
         cos = float(f @ t)
         if cos < 0.5:
             continue
-        out.append(dict(kind=it.kind, d=float(ds[k]), right=right, cos=cos,
-                        edge=abs(right) - leg.half(float(ds[k]))))  # fmt: skip
+        out.append(dict(kind=items[i].kind, d=float(ds[k]), right=right, cos=cos,
+                        edge=abs(right) - float(half[k])))  # fmt: skip
     return out
 
 
-def intersections(ctx):
+def intersections(ctx: Ctx) -> dict[str, list[dict]]:
+    if ctx.sc.furniture is None:  # built without signs and signals: nothing to compare
+        return {}
     from driftmaps.geometry.intersections import _clear, road_divides
     from driftmaps.geometry.street_items import highway_rank
 
-    pt, _, _ = surf.pick(ctx.tris, WHITE, up_only=False)
-    paint = surf.Locator(pt, cell=2.0)
-    items = ctx.sc.furniture.items
+    paint = ctx.locator(WHITE, up_only=False)
+    items = ctx.items
     control = [it for it in items if it.kind in ("sign:stop", "sign:yield", "sign:all_way")]
+    control_xz = np.array([(i.position[0], i.position[2]) for i in control]).reshape(-1, 2)
     signal_items = [it for it in items if it.kind == "signal:traffic"]
     poles = ctx.sc.furniture.signals.poles
     flags = collections.defaultdict(list)
@@ -190,7 +207,8 @@ def intersections(ctx):
             for lg in arm.legs:
                 clear = _clear(lg, crossed[k], gap)
                 r = measure(lg, paint, clear)
-                r.update(clear=clear, leg=lg, signs=_signs(lg, control) if lg.approach else [])
+                beside = _signs(lg, control, control_xz) if lg.approach else []
+                r.update(clear=clear, leg=lg, signs=beside)
                 legs.append(r)
             rows.append((arm, legs))
         kinds = []
@@ -297,12 +315,6 @@ def intersections(ctx):
         listing.append(
             {**where, "rank": cls, "arms": [(a.highway, sorted(a.key)[:1], k) for a, k in kinds]}
         )
-    res = {k: dict(count=len(v), top=v[:12]) for k, v in sorted(flags.items())}
-    return dict(
-        name="intersections",
-        count=sum(v["count"] for v in res.values()),
-        checked=len(listing),
-        groups=dict(table.most_common()),
-        all=listing,
-        **res,
-    )
+    ctx.info["intersections"] = dict(checked=len(listing), groups=dict(table.most_common()),
+                                     all=listing)  # fmt: skip
+    return dict(sorted(flags.items()))

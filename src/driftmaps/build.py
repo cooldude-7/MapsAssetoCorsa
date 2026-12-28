@@ -100,6 +100,7 @@ from PIL import Image, ImageDraw
 from scipy.spatial import cKDTree
 
 from driftmaps import detail as detail_levels
+from driftmaps import mapcheck
 from driftmaps.ac import surface_textures
 from driftmaps.ac.ai_line import AiLine, build_ai_line
 from driftmaps.ac.building_textures import building_atlas_texture
@@ -775,6 +776,8 @@ class BuildResult:
                 lines.append(f"warning  terrain {sc['deck_intrusion_m']:.2f} m into a bridge deck")
         if s.get("graphics"):
             lines.append(graphics_summary(s["graphics"]))
+        if s.get("map_check"):
+            lines += mapcheck.summary_lines(s["map_check"])
         lines.append(f"time     {s['build_s']:.1f} s")
         lines += [f"warning  {w}" for w in self.warnings]
         return "\n".join(lines)
@@ -4059,6 +4062,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 newline="\n",
             )
 
+    progress("Checking the map", 0.97)
+    map_check = mapcheck.for_build(track_dir, kn5, geo, sc)  # finds and counts, changes nothing
     z = m.centre[:, 1]
     grade = np.abs(np.diff(z) / np.diff(m.s))
     kn5_meshes = [n for n in kn5.iter_nodes() if isinstance(n, Mesh)]
@@ -4092,6 +4097,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         "wall_length_m": lines.length,
         "network": dict(sc.network.stats) if sc.network is not None else {},
         "street_items": len(sc.street_items),
+        "map_check": map_check,
         "ai_points": ai.n_points,
         "build_s": time.perf_counter() - t0,
     }
