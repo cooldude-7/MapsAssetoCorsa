@@ -65,6 +65,7 @@ from driftmaps.geo.attributes import (
 )
 from driftmaps.geometry import intersections as ix
 from driftmaps.geometry.barriers import ScenePiece
+from driftmaps.geometry.clip import only_areas
 from driftmaps.geometry.divided import carriageway_key
 from driftmaps.geometry.intersections import CROSSWALK_LEN_M, Intersection, Leg, SignSeen
 from driftmaps.geometry.lanes import CENTRE_DOUBLE, CENTRE_NONE
@@ -1735,7 +1736,7 @@ def build_network(
     # The asphalt goes on a little under the islands' curbs: their outlines are drawn again by
     # the curb's own mesh, and a hairline between the two would show the sky.
     blockers = _union([route_kept, route_sh_kept, islands_all.buffer(-ISLAND_TUCK_M)])
-    paved_all = _union([paved_raw, *gone_sh]).difference(blockers)
+    paved_all = only_areas(_union([paved_raw, *gone_sh]).difference(blockers))
     unpaved = _union([c for c, sr in zip(carriage, sides, strict=True) if not sr.paved])
     paved_hard = _union(
         [
@@ -1746,9 +1747,9 @@ def build_network(
             box_fill,
         ]
     )
-    gravel_road = unpaved.difference(paved_hard).intersection(paved_all)
+    gravel_road = unpaved.difference(only_areas(paved_hard)).intersection(paved_all)
     asphalt = paved_all.difference(gravel_road)
-    shoulder_all = _union(shoulders).difference(_union([paved_all, blockers]))
+    shoulder_all = only_areas(_union(shoulders).difference(_union([paved_all, blockers])))
     # Acute notches where the network meets the route (or itself) are filled with gravel: the
     # terrain's triangulation cannot follow a boundary into a sliver that thin. Beside a curbed
     # road the gutter and curb fill them (gravel there was a brown patch in the curb of every

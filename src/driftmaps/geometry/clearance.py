@@ -40,6 +40,7 @@ import numpy as np
 import shapely
 from scipy.spatial import cKDTree
 
+from driftmaps.geometry.clip import only_areas
 from driftmaps.geometry.road import RoadModel, footprint_polygon
 from driftmaps.geometry.street_items import (
     HYDRANT,
@@ -118,15 +119,7 @@ def _union(geoms: Sequence[shapely.Geometry]) -> shapely.Geometry:
     geoms = [g for g in geoms if g is not None and not g.is_empty]
     if not geoms:
         return shapely.Polygon()
-    return _areas(shapely.union_all(np.array(geoms, dtype=object)))
-
-
-def _areas(geom: shapely.Geometry) -> shapely.Geometry:
-    """Only the polygons of `geom`: an overlay can leave stray lines and points beside them,
-    and such a collection has no boundary to measure to."""
-    if geom.geom_type != "GeometryCollection":
-        return geom
-    return shapely.union_all([p for p in shapely.get_parts(geom) if p.area > 0.0])
+    return only_areas(shapely.union_all(np.array(geoms, dtype=object)))
 
 
 def _edge_tree(geom: shapely.Geometry) -> cKDTree | None:
@@ -159,8 +152,8 @@ class DrivableSurface:
     ) -> None:
         # Only their polygons, whatever the overlays before left beside them: one stray line and
         # every distance is infinite, so that every pole on the road looks clear of it.
-        self.drivable = _areas(drivable if drivable.is_valid else shapely.make_valid(drivable))
-        self.pavement = _areas(pavement)
+        self.drivable = only_areas(drivable if drivable.is_valid else shapely.make_valid(drivable))
+        self.pavement = only_areas(pavement)
         self.islands = [g for g in islands if not g.is_empty]
         self.island_all = _union(self.islands)
         for g in (self.drivable, self.pavement, self.island_all):

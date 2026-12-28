@@ -20,6 +20,15 @@ def clip_box(geom: shapely.Geometry, x0: float, y0: float, x1: float, y1: float)
     return out if out.is_valid else shapely.make_valid(out)
 
 
+def only_areas(geom: shapely.Geometry) -> shapely.Geometry:
+    """Only the polygons of `geom`. An overlay can leave a stray line or point beside them where
+    two edges all but coincide: it has no surface, no boundary to measure to, and GEOS (3.14)
+    fails on such a mixed collection against an empty geometry."""
+    if geom.geom_type != "GeometryCollection":
+        return geom
+    return shapely.union_all([p for p in shapely.get_parts(geom) if p.area > 0.0])
+
+
 def local_parts(geom: shapely.Geometry, polys: np.ndarray, cell_m: float = 100.0) -> np.ndarray:
     """For each of the small `polys` the part of `geom` round it, prepared: what overlaps with a
     whole town's roads would take a minute takes a second against the streets near by. A polygon
