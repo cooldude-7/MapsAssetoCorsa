@@ -110,10 +110,14 @@ def test_country_fences_wire_board_guide_rail_and_brush():
 
 
 def test_a_short_tall_line_in_town_needs_a_house_beside_it():
-    short = board_points(0, 10, 7.0)
+    short = board_points(0, 12, 7.0)
     house = shapely.box(0.0, 12.0, 10.0, 22.0)
     assert {f.kind for f in plan_fences(site(solid=house), short)[0]} == {"wood"}
     assert plan_fences(site(), short)[0] == []
+    near = shapely.box(0.0, 12.0, 10.0, 22.0)
+    stub = board_points(1, 8, 7.0)  # alone, 5 m from the house: a sign, a machine
+    assert plan_fences(site(solid=near), stub)[0] == []
+    assert plan_fences(site(solid=shapely.box(0.0, 9.0, 10.0, 22.0)), stub)[0]
 
 
 def test_whiteness_needs_a_line_brighter_than_both_sides():

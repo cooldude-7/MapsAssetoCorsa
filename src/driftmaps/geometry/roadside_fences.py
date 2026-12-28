@@ -41,7 +41,7 @@ LOW_M = 1.55  # up to here nobody has privacy: rails, pickets, wire or mesh
 PICKET_PER_M = 0.9  # fewer returns than this from a tall fence: pickets, not boards
 CLEAR_M = 0.35  # a fence keeps this far from pavement, sidewalks and driveways
 SHORT_M = 3.5  # pieces shorter than this are left out
-STRAY_M = 10.0  # a low fence this short stands alone nowhere
+STRAY_M = 10.0  # a fence this short does not stand alone
 WHITE_BY = (10.0, 22.0)  # `whiteness` of a painted fence: country, town
 RAIL_M = 3.0  # guide rails stand this near the pavement
 SIGHT_M = 12.0  # rule-made fences keep off corners by this much
@@ -346,15 +346,20 @@ def _cut(fences: list[Fence], away: shapely.Geometry) -> list[Fence]:
     return out
 
 
-def _drop_strays(fences: list[Fence], reach: float = 2.5) -> list[Fence]:
-    """Without the short low pieces that touch no other fence: planters, bikes, a parked car."""
+def _drop_strays(
+    fences: list[Fence], house_m: Callable[[shapely.Geometry], float], reach: float = 2.5
+) -> list[Fence]:
+    """Without the short pieces that touch no other fence: planters, bikes, a parked car. Tall
+    boards may stand alone where they run from a house."""
     lines = [shapely.LineString(f.xz) for f in fences]
     if not lines:
         return []
     tree = shapely.STRtree(lines)
     keep = []
     for i, f in enumerate(fences):
-        stray = f.source == "lidar" and f.height < LOW_M and f.length < STRAY_M
+        stray = f.source == "lidar" and f.length < STRAY_M
+        if stray and f.height >= LOW_M and f.kind != "hedge":
+            stray = house_m(lines[i]) > 3.0
         if not stray or len(tree.query(lines[i], predicate="dwithin", distance=reach)) > 1:
             keep.append(f)
     return keep
@@ -409,7 +414,7 @@ def plan_fences(
             if kind is None:
                 continue
             fences.append(Fence(_straight(f.xz), kind, float(np.clip(f.top, 0.9, 3.0)), "lidar"))
-    fences = _drop_strays(_cut(fences, away))
+    fences = _drop_strays(_cut(fences, away), site.house_m)
 
     def add(more: list[Fence], gap: float) -> None:
         nonlocal fences
