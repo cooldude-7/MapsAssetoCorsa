@@ -155,6 +155,9 @@ class RoofShape:
         # Rectangles in front of a wall (first edge on the wall, then outwards) where a gable
         # breaks the eave line: the main roof and the wings do not overhang there.
         self.notches: list[list[P2]] = []
+        # Per part: overhangs left sticking out of a higher part's wall (`_find_buried`).
+        self.buried: list[list[list[P2]]] = [[] for _ in self.parts]
+        self.cut_ends: list[list[tuple[P2, P2]]] = [[] for _ in self.parts]
 
     # -- heights ----------------------------------------------------------------------------
 
@@ -259,7 +262,7 @@ class RoofShape:
                     cuts.append(piece)
         if self.parts[i].kind in ("main", "wing"):
             cuts += self.notches
-        return _difference(cell, cuts)
+        return _difference(cell, cuts + self.buried[i])
 
     def _notched(self, i: int, x: float, z: float) -> bool:
         if self.parts[i].kind not in ("main", "wing"):
@@ -280,6 +283,7 @@ class RoofShape:
         t = self.thick
         near = near or kit
         under = under or near
+        self._find_buried()
         planes: dict[tuple[int, int, int], list] = {}
         for i, p in enumerate(self.parts):
             for cell, pl in p.cells:
@@ -343,13 +347,92 @@ class RoofShape:
                     cuts.append(piece)
         if self.parts[i].kind in ("main", "wing"):
             cuts += self.notches
-        return _subtract(cell, cuts)
+        return _subtract(cell, cuts + self.buried[i])
+
+    def _covered(self, i: int, own: float, mx: float, mz: float, ox: float, oz: float) -> bool:
+        """Is part i's edge at (mx, mz), `own` high and facing (ox, oz), behind another part?"""
+        if self._notched(i, mx - ox * 0.02, mz - oz * 0.02):
+            return True
+        px, pz = mx + ox * 2e-3, mz + oz * 2e-3
+        for j, q in enumerate(self.parts):
+            if j != i and q.inside(px, pz, True):
+                h = q.height(mx, mz)
+                if own - 1e-4 < h and (h < own + self.thick or q.inside(px, pz, tol=0.05)):
+                    return True
+            if j < i and q.inside(mx - ox * 2e-3, mz - oz * 2e-3, True) and not q.inside(
+                    px, pz, True) and abs(q.height(mx, mz) - own) < 1e-4:  # fmt: skip
+                return True  # the same edge of an earlier part
+        return False
+
+    def _find_buried(self) -> None:
+        """Overhangs of a part whose wall there lies in or behind the wall of a higher part: its
+        roof is inside that part, and only a strip of the overhang would stick out of the
+        wall. Dropped along a gable's slopes as far as that holds (the cut ends are closed by
+        `_edges`), along an eave only where it holds for all of it."""
+        self.buried = [[] for _ in self.parts]
+        self.cut_ends = [[] for _ in self.parts]
+        for i, p in enumerate(self.parts):
+            n = len(p.outer)
+            for e in range(n):
+                a, b, r = p.outer[e], p.outer[(e + 1) % n], p.over[e]
+                dx, dz = b[0] - a[0], b[1] - a[1]
+                ln = math.hypot(dx, dz)
+                if ln < 1e-3 or r < 0.02:
+                    continue
+                ox, oz = -dz / ln, dx / ln
+                ts = self._breaks(a, b, True)
+                slopes: dict[int, list[tuple[float, float, str]]] = {}
+                for t0, t1 in zip(ts[:-1], ts[1:], strict=True):
+                    tm = 0.5 * (t0 + t1)
+                    mx, mz = a[0] + dx * tm, a[1] + dz * tm
+                    own = p.height(mx, mz)
+                    wx, wz = mx - ox * (r + 2e-3), mz - oz * (r + 2e-3)  # just inside the wall
+                    at = p.height(wx, wz)
+                    k = min((pl[0] * mx + pl[1] * mz + pl[2], j)
+                            for j, pl in enumerate(p.planes) if pl is not None)[1]  # fmt: skip
+                    inside = any(j != i and q.inside(wx, wz) and q.height(wx, wz) > at + self.thick
+                                 for j, q in enumerate(self.parts)) and not any(
+                        j != i and q.inside(mx, mz, True) and q.height(mx, mz) < own + 1e-4
+                        for j, q in enumerate(self.parts))  # a lower roof there counts on it
+                    state = "b" if inside else "c" if self._covered(
+                        i, own, mx, mz, ox, oz) else "o"  # fmt: skip
+                    slopes.setdefault(k, []).append((t0, t1, state))
+                spans: list[tuple[float, float]] = []
+                for run in slopes.values():
+                    shown = sum(t1 - t0 for t0, t1, s in run if s == "o") * ln
+                    if shown <= 0.05 and any(s == "b" for _, _, s in run):
+                        spans.append((run[0][0], run[-1][1]))
+                    elif p.pitch[e] <= 0:
+                        spans += [(t0, t1) for t0, t1, s in run if s == "b"]
+                spans.sort()
+                joined: list[tuple[float, float]] = []
+                for t0, t1 in spans:
+                    if joined and t0 - joined[-1][1] < 1e-9:
+                        joined[-1] = (joined[-1][0], t1)
+                    else:
+                        joined.append((t0, t1))
+                shows = [(t0, t1) for run in slopes.values() for t0, t1, s in run if s == "o"]
+                for t0, t1 in joined:
+                    for t, first in ((t0, True), (t1, False)):
+                        if any(abs(t - u[first]) < 1e-9 for u in shows):
+                            out = (a[0] + dx * t, a[1] + dz * t)
+                            wall = (out[0] - ox * r, out[1] - oz * r)
+                            self.cut_ends[i].append((wall, out) if first else (out, wall))
+                    q0 = (a[0] + dx * t0 + ox * 0.01, a[1] + dz * t0 + oz * 0.01)
+                    q1 = (a[0] + dx * t1 + ox * 0.01, a[1] + dz * t1 + oz * 0.01)
+                    w = r + 0.01
+                    self.buried[i].append([q0, q1, (q1[0] - ox * w, q1[1] - oz * w),
+                                           (q0[0] - ox * w, q0[1] - oz * w)])  # fmt: skip
 
     def _edges(self, kit: Kit, i: int, p: Part, colour: str, gutter: str | None,
                near: Kit, street: P2 | None) -> None:  # fmt: skip
         """The fascia around part i, where no other part covers it, and the gutters."""
         n = len(p.outer)
         t = self.thick
+        for a, b in self.cut_ends[i]:
+            y0, y1 = p.height(*a), p.height(*b)
+            kit.flat([(a[0], y0 - t, a[1]), (b[0], y1 - t, b[1]), (b[0], y1, b[1]),
+                      (a[0], y0, a[1])], colour)  # fmt: skip
         for e in range(n):
             a, b = p.outer[e], p.outer[(e + 1) % n]
             dx, dz = b[0] - a[0], b[1] - a[1]
@@ -363,19 +446,8 @@ class RoofShape:
                 tm = 0.5 * (t0 + t1)
                 mx, mz = a[0] + dx * tm, a[1] + dz * tm
                 own = p.height(mx, mz)
-                hidden = self._notched(i, mx - ox * 0.02, mz - oz * 0.02)
-                for j, q in enumerate(self.parts):
-                    px, pz = mx + ox * 2e-3, mz + oz * 2e-3
-                    if j != i and q.inside(px, pz, True):
-                        h = q.height(mx, mz)
-                        if own - 1e-4 < h and (h < own + t or q.inside(px, pz, tol=0.05)):
-                            hidden = True
-                            break
-                    if j < i and q.inside(mx - ox * 2e-3, mz - oz * 2e-3, True) and not q.inside(
-                            px, pz, True) and abs(q.height(mx, mz) - own) < 1e-4:  # fmt: skip
-                        hidden = True  # the same edge of an earlier part
-                        break
-                if hidden:
+                if self._covered(i, own, mx, mz, ox, oz) or any(
+                        _in_quad(q, mx - ox * 2e-3, mz - oz * 2e-3) for q in self.buried[i]):
                     continue
                 # One quad per straight stretch of the edge (cut where its own plane turns).
                 y0, y1 = p.height(a[0] + dx * t0, a[1] + dz * t0), p.height(
@@ -405,6 +477,12 @@ def _gutter(kit: Kit, a: P2, b: P2, y: float, out: P2, colour: str) -> None:
     kit.flat([(qa[0], y0, qa[1]), (qb[0], y0, qb[1]), (qb[0], y1, qb[1]), (qa[0], y1, qa[1])],
              colour)  # fmt: skip
     kit.flat([(a[0], y0, a[1]), (b[0], y0, b[1]), (qb[0], y0, qb[1]), (qa[0], y0, qa[1])], colour)
+
+
+def _in_quad(q: Sequence[P2], x: float, z: float) -> bool:
+    s = [(b[0] - a[0]) * (z - a[1]) - (b[1] - a[1]) * (x - a[0])
+         for a, b in zip(q, [*q[1:], q[0]], strict=True)]  # fmt: skip
+    return min(s) >= -1e-9 or max(s) <= 1e-9
 
 
 def _difference(cell: list[P2], cuts: list[list[P2]]):

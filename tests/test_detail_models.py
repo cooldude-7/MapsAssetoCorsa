@@ -30,6 +30,7 @@ from driftmaps.geometry.detail import houses as H
 from driftmaps.geometry.detail import others as O
 from driftmaps.geometry.detail import street as T
 from driftmaps.geometry.detail.kit import Kit
+from driftmaps.geometry.detail.roofs import RoofShape, rect_part
 from driftmaps.geometry.detail.scene import DetailScene
 from driftmaps.geometry.primitives import MeshData
 
@@ -310,6 +311,20 @@ def test_nothing_stands_on_the_road_the_sidewalk_or_in_a_house(street):
         if m.name.startswith(("models_street", C.MESH_PREFIX)):
             inside = shapely.contains_xy(walls.buffer(-0.12), xz[:, 0], xz[:, 1])
             assert not inside.any(), m.name
+
+
+def test_no_trim_sticks_out_of_a_higher_gable_wall():
+    big = rect_part(-6, -5, 6, 5, 3.0, 0.7, "sn")
+    small = rect_part(-1.5, 0, 1.5, 5, 3.0, 0.7, "sn", kind="gable")  # its front in big's wall
+    kit = Kit()
+    RoofShape([big, small]).emit(kit, "shingle_grey", "white")
+    pos = np.array([p for part in kit.pos.values() for p in part])
+    out = pos[(pos[:, 2] > 5.05) & (np.abs(pos[:, 0]) < 3.0)]  # in front of the wall
+    assert len(out) and np.all(out[:, 1] > big.height(3.0, 5.0) - 0.2)  # only big's own rake
+    # Standing on its own it keeps its overhang.
+    kit = Kit()
+    RoofShape([small]).emit(kit, "shingle_grey", "white")
+    assert max(p[2] for part in kit.pos.values() for p in part) == pytest.approx(5.3)
 
 
 def test_cars_stand_on_the_pavement_not_in_it():
