@@ -270,6 +270,35 @@ def test_gps_finds_its_way_round_the_area(built):
     assert game.nav.state == "arrived" and not game.errors()
 
 
+def test_gps_keeps_a_bridge_apart_from_the_road_under_it():
+    from gps_lua import Game
+
+    # High Road runs west to east 7 m above Low Road; a ramp joins them 200 m east.
+    def edge(a, b, name, pts):
+        return {"a": a, "b": b, "name": name, "class": "residential", "oneway": False,
+                "speed_kmh": 50, "pts": pts}  # fmt: skip
+
+    high = [[x, 7.0, 0.0] for x in range(-200, 201, 10)]
+    low = [[0.0, 0.0, z] for z in range(200, -201, -10)]
+    ramp = [[0.0, 0.0, -200.0], [200.0, 3.0, -200.0], [200.0, 7.0, 0.0]]
+    nodes = [high[0], high[-1], low[0], low[-1]]
+    nav = {"version": 1, "nodes": nodes, "places": [], "edges": [
+        edge(0, 1, "High Road", high), edge(2, 3, "Low Road", low), edge(3, 1, "Ramp Road", ramp),
+    ]}  # fmt: skip
+    game = Game(nav).ready()
+    graph = game.app.graph
+    # The last car is under the bridge, turned the way the bridge runs.
+    for y, hx, hz, road in ((7.0, 1.0, 0.0, "High Road"), (0.0, 0.0, -1.0, "Low Road"),
+                            (0.0, 1.0, 0.0, "Low Road")):  # fmt: skip
+        here = graph.snapCar(graph, 0.0, y, 0.0, hx, hz, 30)[1]
+        assert graph.edges[here.edge].name == road
+    game.car(0.0, 100.0, 0.0, -1.0, 0.0, 0.0)
+    game.frames(2)
+    game.go("High Road")
+    assert game.nav.state == "driving"
+    assert game.nav.route.length > 400.0  # by the ramp, not up through the bridge
+
+
 # --------------------------------------------------------------------------------------------
 # The surface check itself
 # --------------------------------------------------------------------------------------------
