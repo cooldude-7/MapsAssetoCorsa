@@ -7,6 +7,7 @@ import json
 import os
 
 import pytest
+from gps_lua import APP
 
 from driftmaps import detail
 from driftmaps.ac.scene import marker_built_at, marker_value, stamp_marker
@@ -14,7 +15,6 @@ from driftmaps.app.monitor import Monitor, read_report
 from driftmaps.detail import Drive, building_options, suggest
 from driftmaps.geometry.buildings import BuildingOptions
 from driftmaps.pc_specs import GpuLoad, Specs, gpu_load, read_specs
-from tests.gps_lua import APP
 
 MONITOR = APP.parent / "acmg-monitor"
 PC = Specs("NVIDIA GeForce RTX 5060", 8151, 32_600, "A processor", 16)
