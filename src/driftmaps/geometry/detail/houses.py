@@ -690,7 +690,6 @@ def _plan_unit(plan: HousePlan, lat: tuple[float, float], k: int, sur: Surroundi
         r = (plan.front[1], -plan.front[0])
         axis = plan.world(r) - plan.world((0.0, 0.0))
         spot = b.drives.spot(plan.origin, axis, *lat)
-        known = plan.units == 1 or not b.drives.strips  # the units of a row are alike
     if spot is not None or (not known and _u01(seed, b.id, "garage") < share):
         best = -1e9
         for s in spans:

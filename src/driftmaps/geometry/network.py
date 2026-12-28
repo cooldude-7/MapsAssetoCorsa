@@ -3661,7 +3661,10 @@ def build_driveways(
     all_fp = [fp[0] for fp in footprints]
     fp_tree = shapely.STRtree(all_fp) if all_fp else None
     centroids = np.array([p.centroid.coords[0] for p, _ in houses]).reshape(-1, 2)
-    house_tree = cKDTree(centroids) if len(centroids) else None
+    # Every garage door is a home of its own: a row of eight is no lone farm house.
+    homes = [centroids] + [np.asarray(f[0], np.float64).reshape(1, 2)
+                           for fr in fronts_of.values() for f in fr[1:]]  # fmt: skip
+    house_tree = cKDTree(np.concatenate(homes)) if len(centroids) else None
     cls = {sr.index: sr.highway for sr in net.side_roads}
     cls[-1] = "secondary"
     drives: list[Driveway] = []

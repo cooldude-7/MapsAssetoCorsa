@@ -110,3 +110,14 @@ def test_a_double_driveway_is_built_double():
     ((mid, n, width),) = _garage_fronts(b)
     assert n @ SOUTH > 0.99 and mid[1] == pytest.approx(-8.0, abs=0.3)
     assert 4.0 < width < 6.5 and mid[0] == pytest.approx(2.8, abs=0.6)
+
+
+def test_each_home_of_a_row_has_its_own_driveway_or_none():
+    row = _ring(shapely.box(-16.0, -20.0, 16.0, -8.0))
+    cars = [shapely.box(9.0, -7.5, 11.6, z) for z in (-5.0,)] + [shapely.box(9.0, -4.0, 11.6, 0.5)]
+    got = _find(_photo(shapely.box(-14.0, -9.0, -11.0, 1.0), *cars), ring=row)[0]
+    axis = np.array([1.0, 0.0])
+    spots = [got.spot(np.zeros(2), axis, a, a + 8.0) for a in (-16.0, -8.0, 0.0, 8.0)]
+    assert spots[1] is None and spots[2] is None
+    assert spots[0][0] == pytest.approx(-12.5, abs=0.5)
+    assert spots[3][0] == pytest.approx(10.3, abs=0.6)

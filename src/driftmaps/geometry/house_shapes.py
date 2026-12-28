@@ -443,8 +443,7 @@ def plan_shape(b: Building, ground: Callable[[np.ndarray], np.ndarray] | None = 
         right, spot = side ^ (u % 2 == 1), None
         if b.drives is not None:  # the photo shows where the driveway is, or that there is none
             spot = b.drives.spot(o, A, u0, u1)
-            if units == 1 or not b.drives.strips:  # the units of a row are alike
-                garage = spot is not None
+            garage = spot is not None
             if spot is not None and spot[1] < u1 - u0 - 1.5:
                 right = spot[0] > 0.5 * (u0 + u1)
             else:

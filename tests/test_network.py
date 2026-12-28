@@ -614,6 +614,19 @@ def test_every_town_garage_door_facing_a_built_road_gets_a_driveway():
         assert d.polygon.area >= 3.0 * 8.0  # door width + margin, from the curb to the door
 
 
+def test_a_row_of_homes_on_its_own_gets_all_its_driveways():
+    # One building, six homes: no lone farm house with a single drive.
+    model = _model(np.array([[-200.0, 0.0], [200.0, 0.0]]))
+    ways = [NetWay(1, (1, 2), np.array([[-200, 0], [200, 0.0]]), {"highway": "tertiary"})]
+    net = build_network(model, ways, [], route_nodes={1, 2}, route_segments={(1, 2)}, options=OPTS,
+                        route_highway=["tertiary"] * len(model), dtm=flat)  # fmt: skip
+    up = np.array([0.0, -1.0])
+    row = shapely.box(-18.0, 14.0, 18.0, 26.0)
+    doors = tuple((np.array([-15.0 + 6.0 * k, 13.95]), up, 2.7) for k in range(6))
+    res = build_driveways(net, [(row, "yes", doors)], flat, OPTS)
+    assert len([d for d in res.driveways if not d.rural]) == 6
+
+
 # --------------------------------------------------------------------------------------------
 # Divided roads' junctions, medians, a side road under a route bridge
 # --------------------------------------------------------------------------------------------

@@ -32,6 +32,8 @@ NEAR_M = 2.5  # and at least
 PAVED = 0.10  # `greenness` below this: asphalt, concrete, pavers, cars
 STRIP = 0.72  # share of a column that is paved, for a driveway
 CLEAR = 0.78  # so much of the best `MIN_W_M`: a driveway, though cars or shadows cut it up
+ROW_M = 16.0  # a longer front is a row of homes, each with its own driveway or none
+ROW_CLEAR = 0.65  # so much, for one more driveway of a row
 MAYBE = 0.55  # so much: the likely place, if no other side has a driveway; less: none at all
 OVER_M = 0.6  # a driveway may reach this far past its house
 MIN_W_M = 2.2  # narrower is a front walk
@@ -144,6 +146,14 @@ def _strips(look: _Look, green: np.ndarray
     wide = max(1, round(MIN_W_M / COLUMN_M))
     mean = np.convolve(share, np.ones(wide) / wide, mode="valid")
     i = int(np.argmax(mean))
+    if len(look.s) * COLUMN_M > ROW_M and (out or mean[i] >= CLEAR):
+        for j in np.argsort(-mean, kind="stable"):  # those that cars and shadows cut up
+            s0, s1 = look.s[j] - COLUMN_M / 2, look.s[j + wide - 1] + COLUMN_M / 2
+            if mean[j] < ROW_CLEAR:
+                break
+            if all(s1 < a or s0 > b for a, b in out):
+                out.append((float(s0), float(s1)))
+        out.sort()
     spot = (float(look.s[i] - COLUMN_M / 2), float(look.s[i + wide - 1] + COLUMN_M / 2))
     return out, float(mean[i]), spot
 
