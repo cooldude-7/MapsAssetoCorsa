@@ -2574,12 +2574,13 @@ def _detail_street(geo: TrackGeometry, sc: _Scenery, roads: RoadMeshes) -> None:
         if not net.paved.is_empty:
             paved = shapely.union(paved, net.paved)
         walk += [p.mesh for p in net.urban_pieces if p.name.startswith("1ROAD_sw_net")]
-    flat = [shapely.polygons(w.positions[:, [0, 2]][w.triangles]) for w in walk]
+    flat = [shapely.polygons(w.positions[:, [0, 2]][w.triangles]) for w in walk if w is not None]
     walks = shapely.union_all(np.concatenate(flat), grid_size=0.01) if flat else shapely.Polygon()
     places = [p.mesh for p in sc.places.meshes if p.name.startswith(
         ("places_asphalt", "places_gravel", "1ROAD_places", "places_water", "places_court",
          "places_track"))] if sc.places is not None else []  # fmt: skip
-    ground = [shapely.polygons(w.positions[:, [0, 2]][w.triangles]) for w in places]
+    ground = [shapely.polygons(w.positions[:, [0, 2]][w.triangles])
+              for w in places if w is not None]  # fmt: skip
     areas = shapely.union_all(np.concatenate(ground), grid_size=0.01) if ground else None
     sc.details.plan_street(
         sc.buildings, paved=paved, sidewalks=walks,

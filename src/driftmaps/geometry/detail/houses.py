@@ -74,6 +74,9 @@ STOREY_M = 2.85
 DEEP_FRONT_M = 9.0  # front-facing walls farther back than this behind the front are not "front"
 ROW_FRONT_M = 13.0  # a "townhouse" narrower than this towards the street is one house
 UNIT_M = 6.5
+LONG_FRONT_M = 21.0  # a town "house" this wide is a row of attached houses of about ...
+ROW_UNIT_M = 7.4
+TOWER_W_M, TOWER_OUT_M = 3.0, 0.9  # a projecting entrance added to a flat front
 
 
 @dataclass(frozen=True)
@@ -92,6 +95,7 @@ class HouseStyle:
     door: str = "black"
     sill: str = "precast"
     era: str = "brick90"
+    tower: str = ""  # the ground floor of a projecting entrance (`_add_towers`), "" for none
 
 
 @dataclass
@@ -105,6 +109,8 @@ class Surroundings:
     clear: Callable[[shapely.Polygon], bool] | None = None
     # How paved the ground looks in the aerial photo between two points (0 lawn .. 1 asphalt).
     paved_look: Callable[[np.ndarray, np.ndarray], float] | None = None
+    # Metres from a point along a direction to a street, inf where none or a building is first.
+    street: Callable[[np.ndarray, np.ndarray], float] | None = None
 
 
 @dataclass
@@ -183,6 +189,8 @@ class HousePlan:
     notches: list[tuple[Edge, float, float]] = field(default_factory=list)
     lamps: list[tuple[Edge, float, float]] = field(default_factory=list)
     units: int = 1
+    towers: list[tuple[float, float]] = field(default_factory=list)  # along the street
+    rails: list[tuple[Edge, float, float, float]] = field(default_factory=list)  # balconies
 
     def world(self, p: P2) -> np.ndarray:
         ax = self.axis
@@ -207,12 +215,26 @@ def _brick(c: str, trim: str, frame: str, fascia: str, garage: str, door: str, e
 # Oakville and Burlington: 1990s-2000s brick all around, 2000s brick with a stone ground floor,
 # 2010s light stone and stucco with dark trim, and older brick fronts with siding elsewhere.
 PALETTES: dict[str, tuple[HouseStyle, ...]] = {
+    # The 2000s-2010s subdivisions of north Oakville: tan brick all around, lighter stone on
+    # the projecting entrance with its arch, a balcony rail above, weathered brown shingles.
+    "estate": (
+        S("brick_tan", "brick_tan", "brick_tan", "brick_tan", "brick_tan", "cream", "white",
+          "taupe", "almond", "wood", "precast", "estate", "stone_light"),
+        S("brick_buff", "brick_buff", "brick_buff", "brick_buff", "brick_buff", "cream",
+          "white", "cream", "almond", "black", "precast", "estate", "stone_light"),
+        S("stone_light", "brick_tan", "brick_tan", "brick_tan", "brick_tan", "cream", "white",
+          "brown", "brown", "wood", "precast", "estate", "stone_light"),
+        S("brick_tan", "brick_tan", "brick_tan", "brick_tan", "stucco", "white", "white",
+          "white", "white", "black", "precast", "estate", "stone_light"),
+        S("brick_buff", "brick_buff", "brick_buff", "brick_buff", "stucco", "cream", "white",
+          "taupe", "brown", "burgundy", "precast", "estate", "stone"),
+    ),
     "brick90": (
         _brick("brick_pale_red", "white", "white", "white", "white", "forest", "brick90"),
         _brick("brick_red", "cream", "white", "cream", "almond", "black", "brick90"),
         _brick("brick_brown", "cream", "white", "brown", "almond", "burgundy", "brick90"),
         _brick("brick_buff", "white", "white", "white", "white", "navy", "brick90"),
-        _brick("brick_orange", "cream", "white", "brown", "brown", "forest", "brick90"),
+        _brick("brick_tan", "cream", "white", "brown", "brown", "forest", "brick90"),
         _brick("brick_grey", "white", "white", "white", "white", "black", "brick90"),
     ),
     "brick00": (
@@ -244,7 +266,7 @@ PALETTES: dict[str, tuple[HouseStyle, ...]] = {
           "white", "brown", "almond", "burgundy", "precast", "older"),
         S("brick_buff", "brick_buff", "siding_tan", "siding_tan", "siding_tan", "white",
           "white", "white", "white", "wood", "precast", "older"),
-        S("brick_orange", "siding_grey", "siding_grey", "siding_grey", "siding_grey", "white",
+        S("brick_pale_red", "siding_grey", "siding_grey", "siding_grey", "siding_grey", "white",
           "white", "white", "white", "black", "precast", "older"),
         S("stone", "siding_blue", "siding_blue", "siding_blue", "siding_blue", "white",
           "white", "white", "white", "navy", "precast", "older"),
@@ -262,16 +284,20 @@ PALETTES: dict[str, tuple[HouseStyle, ...]] = {
         _brick("brick_buff", "cream", "white", "brown", "almond", "burgundy", "country"),
     ),
 }  # fmt: skip
-_TOWN_ERAS = (("brick90", 38), ("brick00", 38), ("modern", 9), ("older", 15))
+_TOWN_ERAS = (("estate", 54), ("brick90", 17), ("brick00", 13), ("modern", 5), ("older", 11))
 STREET_CELL_M = 140.0
-# The plain atlas has no light stone: the nearest it has, for the far level of detail.
-_PLAIN_BAND = {"stone_light": "stone"}
 
 
-def street_styles(buildings: Sequence[Building], seed: object) -> dict[str, HouseStyle]:
+PaletteFn = Callable[[Building], "str | HouseStyle | None"]
+
+
+def street_styles(buildings: Sequence[Building], seed: object,
+                  palette_of: PaletteFn | None = None) -> dict[str, HouseStyle]:  # fmt: skip
     """A style per house: a palette per neighbourhood (`STREET_CELL_M` cells), and from it a
-    pick that differs from the nearest houses already done. A house's plain `wall_style` is
-    set to match, so its far level of detail has the same colour."""
+    pick that differs from the nearest houses already done.
+
+    `palette_of(building)` is the hook for a choice made elsewhere, such as one palette per
+    street: the name of one of `PALETTES`, a finished `HouseStyle`, or None to choose here."""
     out: dict[str, HouseStyle] = {}
     done: list[tuple[np.ndarray, int, str]] = []
     houses = [b for b in buildings if b.category in ("house", "townhouse")]
@@ -282,8 +308,13 @@ def street_styles(buildings: Sequence[Building], seed: object) -> dict[str, Hous
         era = "country"
         if b.town:
             era = _pick(_TOWN_ERAS, _u01(seed, "era", *cell))
-            if low and era in ("brick00", "modern"):
+            if low and era in ("estate", "brick00", "modern"):
                 era = "older" if _u01(seed, "low", *cell) < 0.7 else "brick90"
+        chosen = palette_of(b) if palette_of is not None else None
+        if isinstance(chosen, HouseStyle):
+            out[b.id] = chosen
+            continue
+        era = chosen or era
         palette = PALETTES[era]
         near = sorted(
             (float(np.hypot(*(c - p))), k) for p, k, e in done if e == era
@@ -296,11 +327,6 @@ def street_styles(buildings: Sequence[Building], seed: object) -> dict[str, Hous
         done.append((c, k, era))
         out[b.id] = palette[k]
     return out
-
-
-def plain_band(style: HouseStyle) -> str:
-    """The wall style of the plain building atlas nearest to a house's side walls."""
-    return _PLAIN_BAND.get(style.side, style.side)
 
 
 # --------------------------------------------------------------------------------------------
@@ -330,6 +356,27 @@ def _local_front(b: Building, ax: np.ndarray, ring: list[P2]) -> P2:
     if abs(x) > abs(z):
         return (math.copysign(1.0, x), 0.0)
     return (0.0, math.copysign(1.0, z))
+
+
+def _row_front(b: Building, o: Outline, front: P2, world, sur: Surroundings) -> P2:
+    """The front of a long building in town: attached houses face a street with their long
+    side, also when the nearest road passes the end of the row."""
+    xs, zs = [p[0] for p in o.ring], [p[1] for p in o.ring]
+    w, d = max(xs) - min(xs), max(zs) - min(zs)
+    if not b.town or sur.street is None or max(w, d) < LONG_FRONT_M or max(w, d) < 1.35 * min(w, d):
+        return front
+    cx, cz = 0.5 * (max(xs) + min(xs)), 0.5 * (max(zs) + min(zs))
+    best, pick = math.inf, front
+    for s in (1.0, -1.0):
+        n = (0.0, s) if w > d else (s, 0.0)
+        far = []
+        for t in (-0.3, 0.0, 0.3):
+            p = (cx + t * w, cz + 0.5 * s * d) if w > d else (cx + 0.5 * s * w, cz + t * d)
+            far.append(sur.street(world(p), world((p[0] + n[0], p[1] + n[1])) - world(p)))
+        m = sorted(far)[1] - (0.5 if n == front else 0.0)
+        if m < best:
+            best, pick = m, n
+    return pick
 
 
 def _side_letter(d: P2) -> str:
@@ -365,9 +412,71 @@ def _cut_part(part: Part, cuts, pitch: float) -> Part:
     return Part(pts, ks, part.z0, part.eave, part.rake, part.kind, wall=part.wall)
 
 
+def _add_towers(b: Building, o: Outline, rects: list[Rect], front: P2, units: int, world,
+                sur: Surroundings, seed: object) -> list[tuple[float, float]]:  # fmt: skip
+    """The projecting entrance of each unit, as (from, to) along the street: a part of the
+    footprint that already stands out beside the garage, or a shallow one added to a flat
+    front (`TOWER_OUT_M`, less than a porch would take), where there is room."""
+    right = (front[1], -front[0])
+
+    def lat(p: P2) -> float:
+        return p[0] * right[0] + p[1] * right[1]
+
+    def dep(p: P2) -> float:
+        return p[0] * front[0] + p[1] * front[1]
+
+    def local(a: float, d: float) -> P2:
+        return (a * right[0] + d * front[0], a * right[1] + d * front[1])
+
+    lats = [lat(p) for p in o.ring]
+    lo, hi = min(lats), max(lats)
+    unit = (hi - lo) / units
+    if unit < TOWER_W_M + 3.3:
+        return []
+    out: list[tuple[float, float]] = []
+    for k in range(units):
+        u0, u1 = lo + k * unit, lo + (k + 1) * unit
+        n = len(o.ring)
+        fronts = []  # (from, to, depth, index of the edge)
+        for i in range(n):
+            a, c = o.ring[i], o.ring[(i + 1) % n]
+            if abs(dep(a) - dep(c)) < 1e-6 and lat(c) > lat(a) + 0.3:  # clockwise: to the right
+                x0, x1 = max(u0, lat(a)), min(u1, lat(c))
+                if x1 - x0 > 0.6:
+                    fronts.append((x0, x1, dep(a), i))
+        if not fronts:
+            continue
+        far = max(q[2] for q in fronts)
+        near = [q for q in fronts if q[2] > far - 5.0]
+        there = [q for q in near if 2.3 <= q[1] - q[0] <= 4.4 and any(
+            q[2] >= r[2] + 0.5 and r[1] - r[0] >= 3.2 for r in near)]  # fmt: skip
+        if there:
+            q = max(there, key=lambda v: (v[2], -v[0]))
+            out.append((q[0], q[1]))
+            continue
+        q = max(near, key=lambda v: (round(v[1] - v[0], 3), v[2]))
+        if q[1] - q[0] < TOWER_W_M + 3.3 or q[2] < far - 0.6:
+            continue
+        w = min(3.4, max(TOWER_W_M, 0.38 * (q[1] - q[0])))
+        flip = (k % 2 == 1) if units > 1 else _u01(seed, b.id, "gside") < 0.5
+        x0 = q[1] - 0.35 - w if flip else q[0] + 0.35
+        a, c, d1, d2 = x0, x0 + w, q[2], q[2] + TOWER_OUT_M
+        poly = shapely.Polygon([world(local(*v)) for v in
+                                ((a, d1 + 0.02), (c, d1 + 0.02), (c, d2 + 1.0), (a, d2 + 1.0))])
+        if sur.clear is not None and not sur.clear(poly):
+            continue
+        i = q[3]
+        o.ring[i + 1 : i + 1] = [local(a, d1), local(a, d2), local(c, d2), local(c, d1)]
+        p, r = local(a, d1 - 3.0), local(c, d2)
+        rects.append(Rect(min(p[0], r[0]), min(p[1], r[1]), max(p[0], r[0]), max(p[1], r[1])))
+        out.append((a, c))
+    return out
+
+
 def _roof_parts(b: Building, o: Outline, rects: list[Rect], eave: float, rise: float,
                 ax: np.ndarray, front: P2, style: HouseStyle, seed: object,
-                units: int) -> tuple[list[Part], float]:  # fmt: skip
+                units: int, towers: Sequence[tuple[float, float]] = ()
+                ) -> tuple[list[Part], float]:  # fmt: skip
     """The main roof and its wings. Returns the parts and the main pitch."""
     m = rects[0]
     ridge_x = abs(float(b.roof.long_axis @ ax)) >= 0.707
@@ -408,6 +517,15 @@ def _roof_parts(b: Building, o: Outline, rects: list[Rect], eave: float, rise: f
                 mid = 0.5 * (m.x0 + m.x1)
                 x0, x1 = (max(x0, mid), x1) if d == "e" else (x0, min(x1, mid))
             kw, g = k, ""
+            a = (r.x0, r.x1) if d in "ns" else (r.z0, r.z1)
+            a = a if (right[0] + right[1]) > 0 else (-a[1], -a[0])
+            if d == f and any(a[0] > t0 - 0.3 and a[1] < t1 + 0.3 for t0, t1 in towers):
+                # A steep little hip (or gable) of its own over the entrance.
+                kw = min(1.05, max(0.2, (top - 0.02) / (0.5 * across)))
+                g = d if _u01(seed, b.id, "towergable") < 0.25 else ""
+                parts.append(rect_part(x0, z0, x1, z1, eave, kw, g, kind="wing",
+                                       wall=style.gable))  # fmt: skip
+                continue
             if (d == f and street_gables and across <= widest) or (
                     gable and d != f and out[d] > 1.5):  # fmt: skip
                 g = d
@@ -488,6 +606,7 @@ def plan_house(b: Building, style: HouseStyle, sur: Surroundings, seed: object =
     if rects is None:
         return None
     front = _local_front(b, ax, ring)
+    front = _row_front(b, o, front, lambda p: origin + p[0] * ax + p[1] * sx, sur)
     eave, rise = _heights(b)
     right = (front[1], -front[0])
     lats = [p[0] * right[0] + p[1] * right[1] for p in o.ring]
@@ -495,14 +614,19 @@ def plan_house(b: Building, style: HouseStyle, sur: Surroundings, seed: object =
     units = 1
     if b.category == "townhouse" and width >= ROW_FRONT_M:
         units = max(2, round(width / UNIT_M))
+    elif b.town and width >= LONG_FRONT_M:  # no single house: a row mapped as one building
+        units = max(3, round(width / ROW_UNIT_M))
     elif b.kind == "semidetached_house" and width >= 11.0:
         units = 2
 
     def world(p: P2) -> np.ndarray:
         return origin + p[0] * ax + p[1] * sx
 
+    towers: list[tuple[float, float]] = []
+    if style.tower and b.town and eave >= 4.6:
+        towers = _add_towers(b, o, rects, front, units, world, sur, seed)
     edges = _edges(o, front, world, sur, ax)
-    parts, pitch = _roof_parts(b, o, rects, eave, rise, ax, front, style, seed, units)
+    parts, pitch = _roof_parts(b, o, rects, eave, rise, ax, front, style, seed, units, towers)
     parts = _trim_overhangs(parts, edges)
     # The floor sits above the ground along the front, so the door never opens into a bank.
     fr = [e for e in edges if e.facing == "front"] or edges
@@ -517,7 +641,7 @@ def plan_house(b: Building, style: HouseStyle, sur: Surroundings, seed: object =
     if (eave - floor) / storeys < 2.3:
         storeys = max(1, storeys - 1)
     plan = HousePlan(b, style, ax, origin, o, rects, eave, rise, floor, storeys, front, edges,
-                     RoofShape(parts), b.base_y - b.ground_y, units=units)  # fmt: skip
+                     RoofShape(parts), b.base_y - b.ground_y, units=units, towers=towers)
     u0 = min(lats)
     for k in range(units):
         _plan_unit(plan, (u0 + k * width / units, u0 + (k + 1) * width / units), k, sur, seed)
@@ -564,6 +688,8 @@ def _plan_unit(plan: HousePlan, lat: tuple[float, float], k: int, sur: Surroundi
         return
     far = max(s.e.depth for s in spans)
     width = lat[1] - lat[0]
+    tower = next((s for s in spans for t0, t1 in plan.towers
+                  if abs(s.e.lat - t0) < 0.35 and abs(s.e.lat + s.e.length - t1) < 0.35), None)
     mirrored = k % 2 == 1
 
     # -- the garage
@@ -576,7 +702,9 @@ def _plan_unit(plan: HousePlan, lat: tuple[float, float], k: int, sur: Surroundi
     if _u01(seed, b.id, "garage") < share:
         best = -1e9
         for s in spans:
-            for size, need in (("double", 5.7), ("single", 3.3)):
+            if s is tower:
+                continue
+            for size, need in (("double", 5.7), ("single", 3.1)):
                 if s.w < need or (size == "double" and width < 8.6):
                     continue
                 gw = GARAGE_SIZES[size][0]
@@ -636,6 +764,12 @@ def _plan_unit(plan: HousePlan, lat: tuple[float, float], k: int, sur: Surroundi
     fy = plan.floor
     windows_on = list(free)
     door_h = DOOR_SIZE[1]
+    upper = list(spans)
+    if tower is not None and plan.storeys > 1:
+        _plan_tower(plan, tower, sur, key)
+        windows_on = [s for s in windows_on if s is not tower]
+        upper.remove(tower)
+        entry = None
     if entry is not None:
         s, x = entry
         side = s.w >= 2.2 and _u01(*key, "sidelight") < 0.6
@@ -666,11 +800,35 @@ def _plan_unit(plan: HousePlan, lat: tuple[float, float], k: int, sur: Surroundi
     for s in windows_on:
         _front_windows(plan, s, 0, rich, key)
     for n in range(1, plan.storeys):
-        for s in spans:
+        for s in upper:
             _front_windows(plan, s, n, rich, key)
     # A bay window on some ground floors (never under a porch roof).
     if plan.units == 1 and b.town and _u01(*key, "bay") < 0.4:
         _plan_bay(plan, sur)
+
+
+def _plan_tower(plan: HousePlan, s: _Span, sur: Surroundings, key) -> None:
+    """The projecting entrance: an open arch with the door inside it, and a tall window behind
+    an iron rail above."""
+    e, st, fy = s.e, plan.style, plan.floor
+    x = 0.5 * (s.x0 + s.x1)
+    w = min(2.1, s.w - 0.9)
+    first = floor_y(plan, 1)
+    e.openings.append(Opening(x - w / 2, x + w / 2, fy - 0.02, min(fy + 2.55, first - 0.2),
+                              "arch", f"door:{st.door}"))  # fmt: skip
+    plan.porches.append(Porch(e, x - w / 2 - 0.15, x + w / 2 + 0.15, 0.4, fy - 0.03, x, "none"))
+    for n in range(1, plan.storeys):
+        y = floor_y(plan, n)
+        room = (plan.eave - plan.floor) / plan.storeys
+        head = y + min(2.25, room - 0.25)
+        kind = "transom" if s.w > 2.9 and _u01(*key, "towerwin") < 0.6 else "pair"
+        ww = min(1.9 if kind == "transom" else 1.5, s.w - 0.9)
+        rail = n == 1 and _u01(*key, "rail") < 0.72
+        hh = min(2.05 if rail else 1.75, head - y - 0.12)
+        e.openings.append(Opening(x - ww / 2, x + ww / 2, head - hh, head, "window",
+                                  f"win:{st.frame}:{kind}:0"))  # fmt: skip
+        if rail:
+            plan.rails.append((e, s.x0 + 0.2, s.x1 - 0.2, y))
 
 
 def _front_windows(plan: HousePlan, s: _Span, n: int, rich: float, key) -> None:
@@ -979,6 +1137,8 @@ Section = tuple[float, float, str]  # y from, y to, band (or "=" + swatch)
 INSET_WINDOW_M = 0.09
 INSET_DOOR_M = 0.14
 INSET_GARAGE_M = 0.26
+ARCH_DEEP_M = 1.5  # an open entrance behind its arch
+ARCH_RISE_M = 0.55
 
 
 def _fill(kit: Kit, f: Frame, tops: Sequence[tuple[float, float, float, float]], length: float,
@@ -1056,14 +1216,89 @@ def _surround(kit: Kit, f: Frame, o: Opening, inset: float, colour: str,
              colour)  # fmt: skip
 
 
+def arch_points(o: Opening, n: int = 6) -> list[P2]:
+    """The curve of an arch opening from its left spring to its right one."""
+    c, r = 0.5 * (o.x0 + o.x1), 0.5 * (o.x1 - o.x0)
+    rise = min(ARCH_RISE_M, 0.8 * r)
+    return [(c - r * math.cos(math.pi * i / n), o.y1 - rise + rise * math.sin(math.pi * i / n))
+            for i in range(n + 1)]  # fmt: skip
+
+
+def _arch(kit: Kit, f: Frame, o: Opening, st: HouseStyle) -> None:
+    """An open arch in a masonry wall: the wall around the curve, a precast surround, and the
+    space behind it with the front door in its back wall."""
+    d = ARCH_DEEP_M
+    a = f.at
+    pts = arch_points(o)
+    h = len(pts) // 2
+    band = st.tower or st.front
+    for corner, run in (((o.x0, o.y1), pts[: h + 1]), ((o.x1, o.y1), pts[h:])):
+        for p, q in zip(run[:-1], run[1:], strict=True):
+            if abs((p[0] - corner[0]) * (q[1] - corner[1]) - (q[0] - corner[0]) * (
+                    p[1] - corner[1])) > 1e-6:  # fmt: skip
+                kit.wall(f, [corner, p, q], 0.0, band, 0.0, o.y1 - 2.9)
+    c = (0.5 * (o.x0 + o.x1), pts[0][1])
+    ring = [(o.x0, o.y0), *pts, (o.x1, o.y0)]
+    t = 0.14  # the surround, just proud of the wall
+    wide = [(o.x0 - t, o.y0)] + [
+        (c[0] + (p[0] - c[0]) * (1 + t / (0.5 * (o.x1 - o.x0))), c[1] + (p[1] - c[1]) * 1.3)
+        for p in pts] + [(o.x1 + t, o.y0)]  # fmt: skip
+    for i in range(len(ring) - 1):
+        kit.flat([a(*ring[i], 0.03), a(*ring[i + 1], 0.03), a(*wide[i + 1], 0.03),
+                  a(*wide[i], 0.03)], st.sill)  # fmt: skip
+    # The space behind.
+    left = Frame.along((a(o.x0, 0, 0.0)[0], a(o.x0, 0, 0.0)[2]),
+                       (a(o.x0, 0, -d)[0], a(o.x0, 0, -d)[2]))  # fmt: skip
+    back = Frame.along((a(o.x0, 0, -d)[0], a(o.x0, 0, -d)[2]),
+                       (a(o.x1, 0, -d)[0], a(o.x1, 0, -d)[2]))  # fmt: skip
+    rgt = Frame.along((a(o.x1, 0, -d)[0], a(o.x1, 0, -d)[2]),
+                      (a(o.x1, 0, 0.0)[0], a(o.x1, 0, 0.0)[2]))  # fmt: skip
+    w = o.x1 - o.x0
+    for g, ln in ((left, d), (rgt, d), (back, w)):
+        kit.wall(g, [(0, o.y0), (ln, o.y0), (ln, o.y1), (0, o.y1)], 0.0, st.front, 0.0, o.y0)
+    kit.flat([a(o.x0, o.y0, 0), a(o.x1, o.y0, 0), a(o.x1, o.y0, -d), a(o.x0, o.y0, -d)], "concrete")
+    kit.flat([a(o.x0, o.y1, -d), a(o.x1, o.y1, -d), a(o.x1, o.y1, 0), a(o.x0, o.y1, 0)], "soffit")
+    dw = min(DOOR_SIZE[0], w - 0.2)
+    top = min(o.y0 + DOOR_SIZE[1], o.y1 - 0.1)
+    kit.tile(back, (w - dw) / 2, o.y0 + 0.02, (w + dw) / 2, top, 0.03, o.tile)
+    if w - dw > 0.9:
+        for s in (-1, 1):
+            xs = sorted((w / 2 + s * dw / 2, w / 2 + s * (dw / 2 + 0.34)))
+            kit.tile(back, xs[0], o.y0 + 0.02, xs[1], top, 0.03, "sidelight")
+
+
+def _rail(kit: Kit, f: Frame, x0: float, x1: float, y: float) -> None:
+    """A shallow balcony: a stone ledge and an iron railing."""
+    d = 0.42
+    kit.box(f, x0 - 0.06, x1 + 0.06, y - 0.16, y + 0.02, 0.0, d + 0.06, "precast", "tfbrl")
+    for ya, yb in ((y + 0.10, y + 0.13), (y + 0.92, y + 0.96)):
+        kit.box(f, x0, x1, ya, yb, d - 0.03, d, "iron", "tfk")
+        for g, x in ((f.turned(1), x1), (f.turned(-1), x0)):
+            q = [f.at(x, ya, 0.0), f.at(x, ya, d), f.at(x, yb, d), f.at(x, yb, 0.0)]
+            kit.flat(q[::-1] if g.out[0] * f.right[0] + g.out[1] * f.right[1] > 0 else q, "iron")
+    n = max(4, round((x1 - x0) / 0.2))
+    for i in range(n + 1):
+        x = x0 + (x1 - x0) * i / n
+        r = 0.018 if 0 < i < n else 0.03
+        kit.rect(f, x - r, y + 0.02, x + r, y + 0.92, d - 0.015, "iron")
+
+
 def _flat_opening(kit: Kit, f: Frame, o: Opening) -> None:
+    if o.kind == "arch":
+        ring = [(o.x0, o.y0), (o.x1, o.y0), *arch_points(o, 4)[::-1]]
+        kit.flat([f.at(x, y, 0.025) for x, y in ring], "dark_metal")
+        c, w = 0.5 * (o.x0 + o.x1), 0.46
+        kit.tile(f, c - w, o.y0 + 0.02, c + w, o.y0 + 2.1, 0.045, o.tile)
+        return
     kit.tile(f, o.x0, o.y0, o.x1, o.y1, 0.025, o.tile, o.flip)
 
 
 def _deep_opening(kit: Kit, f: Frame, o: Opening, st: HouseStyle,
                   beside: Sequence[Opening]) -> None:  # fmt: skip
     """A window or door set into the wall, with its sill, lintel or trim."""
-    if o.kind == "window":
+    if o.kind == "arch":
+        _arch(kit, f, o, st)
+    elif o.kind == "window":
         kit.tile(f, o.x0, o.y0, o.x1, o.y1, -INSET_WINDOW_M, o.tile, o.flip)
         _surround(kit, f, o, INSET_WINDOW_M, st.frame)
         kit.box(f, o.x0 - 0.07, o.x1 + 0.07, o.y0 - 0.09, o.y0, -INSET_WINDOW_M, 0.05, st.sill,
@@ -1086,10 +1321,26 @@ def _deep_opening(kit: Kit, f: Frame, o: Opening, st: HouseStyle,
                   a(o.x0, o.y0, -INSET_GARAGE_M)], "concrete")  # fmt: skip
 
 
+def _on_tower(plan: HousePlan, e: Edge) -> bool:
+    """Is this wall the front or a short side of a projecting entrance?"""
+    f = plan.front
+    right = (f[1], -f[0])
+    ends = sorted(p[0] * right[0] + p[1] * right[1] for p in (e.a, e.b))
+    for t0, t1 in plan.towers:
+        if e.facing == "front" and abs(ends[0] - t0) < 0.35 and abs(ends[1] - t1) < 0.35:
+            return True
+        if e.facing == "side" and e.length < 4.5 and min(
+                abs(ends[0] - t0), abs(ends[0] - t1)) < 0.35:  # fmt: skip
+            return True
+    return False
+
+
 def _sections(plan: HousePlan, e: Edge, hi: float) -> list[Section]:
     st = plan.style
     front = e.facing == "front"
     lower, upper = (st.front, st.front_upper) if front else (st.side, st.side_upper)
+    if st.tower and _on_tower(plan, e):
+        lower = st.tower
     found = min(plan.floor - 0.12, 0.35)
     out: list[Section] = [(plan.base, found, "=parging"), (found, plan.eave, lower)]
     if upper != lower and plan.storeys > 1:
@@ -1113,9 +1364,14 @@ class HouseKits:
     base: Kit = field(default_factory=Kit)  # roof, side walls, porch, chimney: always there
     near: Kit = field(default_factory=Kit)  # front walls with their openings set in, trim
     far: Kit = field(default_factory=Kit)  # the same front walls, windows flat on them
+    under: Kit = field(default_factory=Kit)  # the soffits: with `near`, or always
 
     def level(self, lod: int) -> Kit:
-        return Kit().add(self.base).add(self.far if lod else self.near)
+        parts = (self.near, self.under) if lod == 0 else (self.far,)
+        kit = Kit().add(self.base)
+        for p in parts:
+            kit.add(p)
+        return kit
 
 
 def build_house(plan: HousePlan) -> HouseKits:
@@ -1143,15 +1399,16 @@ def build_house(plan: HousePlan) -> HouseKits:
             _fill(base, e.frame, tops, e.length, (), sections, drop, u0)
             for o in e.openings:
                 _flat_opening(base, e.frame, o)
-                if e.facing == "side" and e.gap >= 3.5:
-                    near.box(e.frame, o.x0 - 0.05, o.x1 + 0.05, o.y0 - 0.07, o.y0, 0.0, 0.05,
-                             st.sill, "tf")  # fmt: skip
-        if e.facing == "front" and st.front != st.front_upper and plan.storeys > 1:
+        belt = st.front != st.front_upper or (st.tower and _on_tower(plan, e))
+        if any(q[0] is e for q in plan.rails):
+            belt = False
+        if e.facing == "front" and belt and plan.storeys > 1:
             y = floor_y(plan, 1) - 0.1  # a stone belt where the material changes
             near.box(e.frame, 0.0, e.length, y - 0.07, y + 0.07, 0.0, 0.045, st.sill, "tfb")
     _step_walls(base, plan, drop, u_seed)
     _cut_notches(plan)
-    roof.emit(base, roof_band(plan.b), st.fascia, "soffit", u_seed, st.fascia, near)
+    roof.emit(base, roof_band(plan), st.fascia, "soffit", u_seed, st.fascia, near, plan.front,
+              out.under)  # fmt: skip
     for p in plan.porches:
         _porch(out, plan, p)
     for y in plan.bays:
@@ -1168,6 +1425,8 @@ def build_house(plan: HousePlan) -> HouseKits:
             f = Frame(x, z, (1.0, 0.0), (0.0, 1.0))
             near.box(f, -0.17, 0.17, h - 0.15, h + 0.17, -0.17, 0.17, "dark_metal", "tfkrl")
     _downspouts(near, plan)
+    for e, x0, x1, y in plan.rails:
+        _rail(near, e.frame, x0, x1, y)
     return out
 
 
@@ -1178,8 +1437,14 @@ _AS_SHINGLE = {"metal_grey": "shingle_grey", "metal_charcoal": "shingle_charcoal
                "metal_blue": "shingle_charcoal", "flat_membrane": "shingle_grey"}  # fmt: skip
 
 
-def roof_band(b: Building) -> str:
-    return _AS_SHINGLE.get(b.roof_style, b.roof_style) if b.town else b.roof_style
+def roof_band(plan: HousePlan) -> str:
+    b = plan.b
+    band = _AS_SHINGLE.get(b.roof_style, b.roof_style) if b.town else b.roof_style
+    # From the air the weathered-wood shingles of these subdivisions are between the grey and
+    # the brown the photo is matched to; from the street they are a light greyish brown.
+    if plan.style.era == "estate" and band in ("shingle_grey", "shingle_brown"):
+        return "shingle_wood"
+    return band
 
 
 def _cut_notches(plan: HousePlan) -> None:
@@ -1312,7 +1577,8 @@ def _porch(out: HouseKits, plan: HousePlan, p: Porch) -> None:
         k = min(0.42, max(0.12, room / d))
         part = Part(pts, [k, *(k * v for v in ends)], beam_top, eave=0.25, rake=0.0, kind="porch")
     roof = RoofShape([part], 0.14)
-    roof.emit(kit, roof_band(plan.b), st.fascia, "soffit", 0.0, st.fascia, near)
+    roof.emit(kit, roof_band(plan), st.fascia, "soffit", 0.0, st.fascia, near, None,
+              out.under)  # fmt: skip
     if p.roof == "gable":
         g = Frame.along(pts[0], pts[1])
         w = x1 - x0
@@ -1360,7 +1626,7 @@ def _bay(out: HouseKits, plan: HousePlan, y: Bay) -> None:
     k = 0.75
     part = Part([ring[0], ring[1], ring[2], ring[3]], [k, k, k, 0.0], top, eave=0.14, rake=0.0,
                 kind="bay")  # fmt: skip
-    RoofShape([part], 0.1).emit(kit, roof_band(plan.b), st.fascia, "soffit", near=near)
+    RoofShape([part], 0.1).emit(kit, roof_band(plan), st.fascia, "soffit", near=near)
 
 
 def _chimney(out: HouseKits, plan: HousePlan, c) -> None:

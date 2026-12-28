@@ -51,7 +51,7 @@ from driftmaps.geometry.street_items import (
 
 __all__ = ["DetailScene", "cell_meshes", "models_summary"]
 
-HOUSE_M = 60.0  # houses this close to the road get a detailed model
+HOUSE_M = 90.0  # houses this close to the road get a detailed model
 FULL_M = 45.0  # and this close their openings, sills, soffits and gutters
 CELL_M = 130.0
 NEAR_M = 190.0  # from the middle of the cell
@@ -62,7 +62,7 @@ CAR_M = 320.0
 CAR_CELL_M = 150.0
 FENCE_M = 45.0  # houses this close to the road get fences, shrubs and bins
 LOT_M = 90.0  # cars only in stalls this close to a road
-MAX_CARS = 400
+MAX_CARS = 260
 SIDEWALK_GAP_M = 0.25
 TAKEN = (POLE_UTILITY, LIGHT_STREET, HYDRANT, MAILBOX)  # furniture kinds drawn here instead
 MATERIALS = {HOUSE: "dm_house", PARTS: "dm_parts"}
@@ -109,7 +109,17 @@ class _Neighbours:
             near = self.tree.query(poly.buffer(0.4), predicate="intersects")
             return all(j == k for j in near)
 
-        return H.Surroundings(ground, gap, clear, paved_look)
+        def street(p: np.ndarray, n: np.ndarray, reach: float = 45.0) -> float:
+            ray = shapely.LineString([p + 0.5 * n, p + reach * n])
+            start = shapely.Point(p)
+            hit = self.keep.intersection(ray)
+            d = math.inf if hit.is_empty else start.distance(hit)
+            for j in self.tree.query(ray, predicate="intersects"):
+                if j != k and start.distance(self.polys[j].intersection(ray)) < d:
+                    return math.inf
+            return d
+
+        return H.Surroundings(ground, gap, clear, paved_look, street)
 
 
 def photo_paved(aerial) -> Callable[[np.ndarray, np.ndarray], float] | None:
@@ -189,14 +199,16 @@ class DetailScene:
 
     def plan_houses(self, buildings: Sequence[Building], *, keep_clear: shapely.Geometry,
                     aerial=None, route_xz: np.ndarray | None = None,
+                    palette_of: H.PaletteFn | None = None,
                     drivable: shapely.Geometry | None = None) -> None:  # fmt: skip
         """Design the houses near the road. `keep_clear`: roads and sidewalks, where no porch
         may stand; one within `drivable` (inside the hidden walls) gets a hidden box. A house
-        that shows its front to no point of the route gets no deep openings. Changes the
+        that shows its front to no point of the route gets no deep openings. `palette_of`:
+        see `houses.street_styles` (one palette per street, chosen elsewhere). Changes the
         `doors` of the buildings it designs."""
         t = time.perf_counter()
         around = _Neighbours(buildings, keep_clear)
-        styles = H.street_styles(buildings, self.seed)
+        styles = H.street_styles(buildings, self.seed, palette_of)
         look = photo_paved(aerial)
         for k, b in enumerate(buildings):
             if b.category not in ("house", "townhouse"):
@@ -270,9 +282,9 @@ class DetailScene:
             full = self.distance[key] <= FULL_M and self._front_seen(plan, route)
             groups: list[tuple[str, Kit]] = [("house", kits.base)]
             if full:
-                groups += [("near", kits.near), ("far", kits.far)]
+                groups += [("near", kits.near.add(kits.under)), ("far", kits.far)]
             else:
-                groups[0] = ("house", Kit().add(kits.base).add(kits.far))
+                groups[0] = ("house", Kit().add(kits.base).add(kits.far).add(kits.under))
             self.counts["houses full"] += full
             for group, kit in groups:
                 for mat in (HOUSE, PARTS):

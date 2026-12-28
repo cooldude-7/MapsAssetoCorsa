@@ -204,6 +204,10 @@ def house_problems(plan: H.HousePlan, kits: H.HouseKits | None = None) -> list[s
                        for t0, y0, t1, y1 in plan.roof.profile(e.a, e.b))  # fmt: skip
             if lod == 0 and e.recessed:
                 want -= sum((o.x1 - o.x0) * (o.y1 - o.y0) for o in e.openings)
+                for o in e.openings:
+                    if o.kind == "arch":  # the wall comes back around the curve
+                        under = [*H.arch_points(o), (o.x1, o.y0), (o.x0, o.y0)]
+                        want += (o.x1 - o.x0) * (o.y1 - o.y0) - shapely.Polygon(under).area
             if abs(have - want) > 0.03 + 0.003 * want:
                 out.append(f"level {lod}: a wall of {want:.1f} m2 has {have:.1f} m2")
             back = ((n[:, 0, 0] * nx + n[:, 0, 2] * nz) < -0.999) & (along > 0) & (along < e.length)

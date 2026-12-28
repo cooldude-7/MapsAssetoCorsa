@@ -272,12 +272,15 @@ class RoofShape:
         return False
 
     def emit(self, kit: Kit, band: str, fascia: str, soffit: str | None = "soffit",
-             u0: float = 0.0, gutter: str | None = None, near: Kit | None = None
-             ) -> None:  # fmt: skip
+             u0: float = 0.0, gutter: str | None = None, near: Kit | None = None,
+             street: P2 | None = None, under: Kit | None = None) -> None:  # fmt: skip
         """Add the shingles, fascia and soffit (and gutters along the eaves) to a kit; the
-        soffit and gutters to `near` instead, when given."""
+        soffit and gutters to `near` instead, when given. `under` takes the soffit.
+        Gutters only on the eaves that face
+        `street`, when that direction is given."""
         t = self.thick
         near = near or kit
+        under = under or near
         planes: dict[tuple[int, int, int], list] = {}
         for i, p in enumerate(self.parts):
             for cell, pl in p.cells:
@@ -296,8 +299,8 @@ class RoofShape:
                 if soffit and max(p.over) > 0:
                     for tri in self._under(i, cell, pl):
                         pts = [(x, pl[0] * x + pl[1] * z + pl[2] - t, z) for x, z in tri]
-                        near.flat(pts[::-1], soffit)
-            self._edges(kit, i, p, fascia, gutter, near)
+                        under.flat(pts[::-1], soffit)
+            self._edges(kit, i, p, fascia, gutter, near, street)
         for q in self.notches:
             self._caps(kit, q, fascia)
 
@@ -344,7 +347,7 @@ class RoofShape:
         return _subtract(cell, cuts)
 
     def _edges(self, kit: Kit, i: int, p: Part, colour: str, gutter: str | None,
-               near: Kit) -> None:  # fmt: skip
+               near: Kit, street: P2 | None) -> None:  # fmt: skip
         """The fascia around part i, where no other part covers it, and the gutters."""
         n = len(p.outer)
         t = self.thick
@@ -366,7 +369,7 @@ class RoofShape:
                     px, pz = mx + ox * 2e-3, mz + oz * 2e-3
                     if j != i and q.inside(px, pz, True):
                         h = q.height(mx, mz)
-                        if own - 1e-4 < h and (h < own + t or q.inside(px, pz)):
+                        if own - 1e-4 < h and (h < own + t or q.inside(px, pz, tol=0.05)):
                             hidden = True
                             break
                     if j < i and q.inside(mx - ox * 2e-3, mz - oz * 2e-3, True) and not q.inside(
@@ -389,12 +392,13 @@ class RoofShape:
                 pb = (a[0] + dx * t1, a[1] + dz * t1)
                 kit.flat([(pa[0], y0 - t, pa[1]), (pb[0], y1 - t, pb[1]), (pb[0], y1, pb[1]),
                           (pa[0], y0, pa[1])], colour)  # fmt: skip
-                if gutter and p.pitch[e] > 0 and (t1 - t0) * ln > 0.6:
+                seen = street is None or ox * street[0] + oz * street[1] > 0.5
+                if gutter and seen and p.pitch[e] > 0 and (t1 - t0) * ln > 0.6:
                     _gutter(near, pa, pb, y0, (ox, oz), gutter)
 
 
 def _gutter(kit: Kit, a: P2, b: P2, y: float, out: P2, colour: str) -> None:
-    """An eavestrough on the fascia: its front and bottom, all that shows from the street."""
+    """An eavestrough on the fascia: its front and bottom, all that shows from below."""
     w, h, d = 0.11, 0.11, 0.015
     qa = (a[0] + out[0] * w, a[1] + out[1] * w)
     qb = (b[0] + out[0] * w, b[1] + out[1] * w)

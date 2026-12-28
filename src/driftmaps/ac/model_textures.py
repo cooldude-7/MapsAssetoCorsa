@@ -52,13 +52,13 @@ PARTS = 2048
 
 # (name, height px, inset px at the top and the bottom), stacked from the top.
 _BAND_LIST: tuple[tuple[str, int, int], ...] = (
-    *((n, 256, 8) for n in ("brick_red", "brick_brown", "brick_buff", "brick_orange",
+    *((n, 256, 8) for n in ("brick_red", "brick_brown", "brick_buff", "brick_tan",
                             "brick_charcoal", "brick_grey", "brick_pale_red", "stone",
                             "stone_light")),
     *((n, 128, 4) for n in ("siding_white", "siding_cream", "siding_grey", "siding_blue",
-                            "siding_tan", "siding_brown", "board_white")),
+                            "siding_tan", "board_white")),
     *((n, 128, 4) for n in ("shingle_charcoal", "shingle_grey", "shingle_brown",
-                            "shingle_black")),
+                            "shingle_black", "shingle_wood")),
     ("stucco", 32, 4),
     *((n, 32, 4) for n in ("metal_grey", "metal_charcoal", "metal_green", "metal_red",
                            "metal_blue", "barn_red", "barn_grey", "shed_wood", "steel_white")),
@@ -237,10 +237,10 @@ _BRICKS = {
                   _GREY_JOINT),
     "brick_brown": ([(5, _c(118, 82, 64)), (3, _c(134, 96, 74)), (2, _c(94, 66, 54))],
                     _GREY_JOINT),
-    "brick_buff": ([(5, _c(190, 166, 130)), (3, _c(202, 180, 146)), (2, _c(172, 146, 112))],
+    "brick_buff": ([(6, _c(208, 188, 154)), (3, _c(216, 198, 166)), (1, _c(192, 170, 136))],
                    _LIGHT_JOINT),
-    "brick_orange": ([(5, _c(172, 100, 68)), (3, _c(186, 116, 80)), (2, _c(148, 82, 58))],
-                     _GREY_JOINT),
+    "brick_tan": ([(6, _c(198, 172, 136)), (3, _c(204, 180, 146)), (1, _c(184, 156, 120))],
+                  _c(188, 174, 150)),
     "brick_charcoal": ([(5, _c(84, 80, 80)), (3, _c(100, 95, 92)), (2, _c(66, 64, 66))],
                        _c(136, 132, 128)),
     "brick_grey": ([(5, _c(176, 170, 162)), (3, _c(190, 184, 174)), (2, _c(154, 146, 140))],
@@ -251,13 +251,14 @@ _BRICKS = {
 _SIDINGS = {
     "siding_white": _c(226, 226, 220), "siding_cream": _c(214, 204, 178),
     "siding_grey": _c(158, 160, 158), "siding_blue": _c(118, 134, 148),
-    "siding_tan": _c(180, 164, 138), "siding_brown": _c(108, 88, 72),
+    "siding_tan": _c(180, 164, 138),
 }  # fmt: skip
 # Roof colours: the same means as the plain atlas' bands, so a house's roof keeps the colour
 # picked from the aerial photo when its level of detail changes.
 _SHINGLES = {
     "shingle_charcoal": (_c(74, 74, 78), 0.09), "shingle_grey": (_c(124, 122, 118), 0.09),
     "shingle_brown": (_c(106, 88, 72), 0.12), "shingle_black": (_c(50, 50, 53), 0.09),
+    "shingle_wood": (_c(132, 117, 99), 0.11),  # "weathered wood", the 2000s' favourite
 }  # fmt: skip
 
 
@@ -269,8 +270,8 @@ def _paint_band(name: str, shape, rng) -> np.ndarray:
         tones = [_c(150, 142, 130), _c(128, 122, 114), _c(168, 154, 134), _c(112, 108, 104)]
         return _stone(shape, rng, tones, _c(92, 88, 82), inset)
     if name == "stone_light":
-        tones = [_c(196, 188, 172), _c(182, 172, 156), _c(206, 200, 188), _c(170, 160, 146)]
-        return _stone(shape, rng, tones, _c(146, 140, 130), inset)
+        tones = [_c(202, 184, 152), _c(188, 168, 136), _c(212, 198, 170), _c(176, 157, 128)]
+        return _stone(shape, rng, tones, _c(150, 138, 118), inset)
     if name in _SIDINGS:
         return _siding(shape, rng, _SIDINGS[name], inset)
     if name == "board_white":

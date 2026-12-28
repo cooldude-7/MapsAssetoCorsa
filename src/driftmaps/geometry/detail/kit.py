@@ -96,6 +96,18 @@ def clip_y(poly: list[P2], y: float, above: bool) -> list[P2]:
     return out
 
 
+SOFT_BOX_M = 0.45
+# Corners (indices into the x, y and z ranges) and normal of each face of a box.
+_BOX_FACES = {
+    "f": (((0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)), (0, 0, 1)),
+    "k": (((1, 0, 0), (0, 0, 0), (0, 1, 0), (1, 1, 0)), (0, 0, -1)),
+    "r": (((1, 0, 1), (1, 0, 0), (1, 1, 0), (1, 1, 1)), (1, 0, 0)),
+    "l": (((0, 0, 0), (0, 0, 1), (0, 1, 1), (0, 1, 0)), (-1, 0, 0)),
+    "t": (((0, 1, 1), (1, 1, 1), (1, 1, 0), (0, 1, 0)), (0, 1, 0)),
+    "b": (((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)), (0, -1, 0)),
+}
+
+
 class Kit:
     """Collects faces; `mesh` turns one material's faces into a `MeshData`."""
 
@@ -159,6 +171,9 @@ class Kit:
         from the wall), k (back, against the wall)."""
         if x1 - x0 < 1e-4 or y1 - y0 < 1e-4 or z1 - z0 < 1e-4:
             return
+        if len(faces) > 1 and sorted((x1 - x0, y1 - y0, z1 - z0))[1] < SOFT_BOX_M:
+            self._soft_box(f, (x0, x1), (y0, y1), (z0, z1), colour, faces)
+            return
         a = f.at
         for c in faces:
             if c == "f":
@@ -174,6 +189,29 @@ class Kit:
             else:
                 p = [a(x0, y0, z0), a(x1, y0, z0), a(x1, y0, z1), a(x0, y0, z1)]
             self.flat(p, colour)
+
+    def _soft_box(self, f: Frame, xs: P2, ys: P2, zs: P2, colour: str, faces: str) -> None:
+        """A thin bar whose faces share their corners (a third fewer vertices): the averaged
+        normals round its edges, which nobody sees on trim of a few centimetres."""
+        uses: dict[tuple[int, int, int], list[str]] = {}
+        for c in faces:
+            for q in _BOX_FACES[c][0]:
+                uses.setdefault(q, []).append(c)
+        base = len(self.pos[PARTS])
+        at = {}
+        uv = swatch_uv(colour)
+        (rx, rz), (ox, oz) = f.right, f.out
+        for i, (q, cs) in enumerate(uses.items()):
+            at[q] = base + i
+            v = [sum(_BOX_FACES[c][1][k] for c in cs) for k in range(3)]
+            ln = math.sqrt(sum(t * t for t in v)) or 1.0
+            x, y, z = (t / ln for t in v)
+            self.pos[PARTS].append(f.at(xs[q[0]], ys[q[1]], zs[q[2]]))
+            self.nrm[PARTS].append((x * rx + z * ox, y, x * rz + z * oz))
+            self.uv[PARTS].append(uv)
+        for c in faces:
+            a, b, d, e = (at[q] for q in _BOX_FACES[c][0])
+            self.idx[PARTS].extend((a, b, d, a, d, e))
 
     def wall(self, f: Frame, poly: Sequence[P2], z: float, band: str, u0: float = 0.0,
              y0: float = 0.0) -> None:  # fmt: skip
@@ -237,8 +275,10 @@ class Kit:
             if hi > base + MODULE_M + 1e-6:
                 part = clip_y(part, base + MODULE_M, False)
             if len(part) >= 3:
+                # Every other strip runs the other way, so neighbours share their corners.
+                w0, w1 = (vt, vb) if m % 2 else (vb, vt)
                 self.poly(HOUSE, [lift(c, s) for c, s in part],
-                          [((u0 + c) / BAND_U_M, vb + (s - base) / MODULE_M * (vt - vb))
+                          [((u0 + c) / BAND_U_M, w0 + (s - base) / MODULE_M * (w1 - w0))
                            for c, s in part])  # fmt: skip
 
     def prism(self, f: Frame, x, z, y0, y1, r0, r1, sides: int, colour: str, top=True,

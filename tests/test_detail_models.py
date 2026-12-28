@@ -105,6 +105,45 @@ def test_a_row_of_townhouses_repeats_its_units():
     assert K.house_problems(p) == []
 
 
+LONG_ROW = [(0, 0), (37, 0), (37, 18), (0, 18)]
+
+
+def test_a_long_house_in_town_becomes_a_row_with_projecting_entrances():
+    style = H.PALETTES["estate"][0]
+    p = plan(LONG_ROW, style, roof="gabled", rise=3.4, eave=5.9)
+    assert p.units == 5 and len(p.towers) == 5 and len(p.garages()) == 5
+    arches = [(e, o) for e in p.edges for o in e.openings if o.kind == "arch"]
+    assert len(arches) == 5
+    front = max(z for _, z in LONG_ROW) - 9.0
+    assert all(e.a[1] == pytest.approx(front + H.TOWER_OUT_M, abs=0.02) for e, _ in arches)
+    assert all(e.a[1] == pytest.approx(front, abs=0.02) for e, _ in p.garages())
+    assert K.house_problems(p) == []
+    # Out in the country the same building stays one house, and without room nothing is added.
+    assert plan(LONG_ROW, style, town=False, eave=5.9).units == 1
+    tight = H.Surroundings(flat_ground(), clear=lambda poly: False)
+    assert plan(LONG_ROW, style, sur=tight, eave=5.9).towers == []
+
+
+def test_a_row_faces_a_street_with_its_long_side():
+    end_on = dict(front=(1.0, 0.0), eave=5.9)  # the nearest road passes the end of the row
+    street = {(0.0, -1.0): 7.0, (0.0, 1.0): math.inf}
+    sur = H.Surroundings(flat_ground(), street=lambda p, n: street.get(
+        tuple(np.round(n, 3) + 0.0), 3.0))  # fmt: skip
+    p = plan(LONG_ROW, sur=sur, **end_on)
+    d = p.world(p.front) - p.world((0.0, 0.0))
+    assert d == pytest.approx([0.0, -1.0], abs=1e-6)
+
+
+def test_a_palette_chosen_elsewhere_is_used():
+    houses = [building(ELL, ident=f"h{i}", at=(16.0 * i, 0.0)) for i in range(9)]
+    own = H.PALETTES["modern"][1]
+    pick = {"h0": "estate", "h1": own}
+    styles = H.street_styles(houses, "s", lambda b: pick.get(b.id))
+    assert styles["h0"] in H.PALETTES["estate"] and styles["h1"] is own
+    plain = H.street_styles(houses, "s")
+    assert set(styles) == set(plain) == {b.id for b in houses}
+
+
 def test_neighbours_differ_but_a_house_never_changes():
     a, b = plan(ELL, ident="a"), plan(ELL, ident="a")
     pa, _, _ = K.triangles(H.build_house(a).level(0))
