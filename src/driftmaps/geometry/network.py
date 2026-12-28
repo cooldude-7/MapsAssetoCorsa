@@ -275,6 +275,8 @@ class NetworkOptions:
     # Stop bars on the route's own approaches: off when the furniture layer paints the
     # route's markings (`furniture.marking_meshes`), so they are never painted twice.
     route_stop_bars: bool = True
+    # free roam: a `geometry.area_network.AreaNetwork` that builds every street of a box.
+    area: object | None = field(default=None, repr=False)
 
 
 # --------------------------------------------------------------------------------------------
@@ -1176,8 +1178,12 @@ def build_network(
         )
         if dead_end and inside.any() and dist.max() <= options.radius_m + DEAD_END_REACH_M:
             inside[:] = True  # a cul-de-sac reaching into the radius: built whole, with its bulb
+        if options.area is not None:  # free roam: everything in the box
+            inside = options.area.inside(st, dead_end)
         for k, w in enumerate(way_ids.tolist()):  # no side-road bridges/tunnels (yet)
             t = graph.ways[w].tags
+            if options.area is not None and options.area.at_grade(graph.ways[w], graph):
+                continue  # free roam
             if t.get("bridge", "no") not in ("no", "") or t.get("tunnel", "no") not in ("no", ""):
                 inside[k] = False
         for i0, i1 in _runs(inside):
@@ -1255,6 +1261,12 @@ def build_network(
     if pts:
         allz = np.asarray(dtm(np.concatenate(pts)), np.float64)
         bounds = np.cumsum([0] + [len(p) for p in pts])
+    area_y = area_urban = None
+    if options.area is not None and pts:  # free roam: all profiles solved together
+        cut = [allz[a:b].reshape(-1, 3) for a, b in zip(bounds[:-1], bounds[1:], strict=True)]
+        area_y = options.area.profiles(raw, models0, cut, route_cl, planes, graph)
+        if urban is not None:
+            area_urban = options.area.curbed(raw, models0, urban, graph)
     owners: list[CentreLine] = []
     built: dict[int, int] = {}
     for i in order:
@@ -1270,11 +1282,11 @@ def build_network(
         for z in planes:
             inz = z.distance(xz) <= 0.0
             target[inz] = z.height(xz[inz])
-        for o in owners:
+        for o in owners if area_y is None else ():
             d_o, h_o = o.project(xz, 30.0)
             hit = (d_o <= 0.0) & ~np.isfinite(target)
             target[hit] = h_o[hit]
-        y = _pinned_profile(m0.s, samples, target, options)
+        y = area_y[i] if area_y is not None else _pinned_profile(m0.s, samples, target, options)
         tags = graph.ways[int(r["ways"][len(r["ways"]) // 2])].tags
         paved = surface_class(tags) == "asphalt"
         hw_cls = _base_class(tags.get("highway", ""))
@@ -1287,6 +1299,8 @@ def build_network(
         urban_flags = None
         if urban is not None:
             urban_flags = urban.urban(xz, [tags] * len(xz), m0.half_width, m0.s)
+            if area_urban is not None:  # free roam
+                urban_flags = area_urban[i]
             if paved and float(np.mean(urban_flags)) > 0.5:
                 shoulder = 0.0  # curbed: the urban section takes the shoulder's place
         ow = is_oneway(tags)
@@ -1340,6 +1354,8 @@ def build_network(
         if b > a
     ]
     height = HeightField(pieces, owners, planes)
+    if options.area is not None:  # free roam
+        height = options.area.height_field(pieces, planes)
     net.height = height
 
     # ---- Polygons ---------------------------------------------------------------------
@@ -1573,12 +1589,17 @@ def build_network(
         for p in _polygons(notch.difference(whole), 0.02)
         if p.area <= NOTCH_MAX_M2 and p.distance(network_area) < 0.01
     ]
+    if options.area is not None:  # free roam: on curbed streets the curb fills them
+        curbed = _union([c for c, sr in zip(carriage, sides, strict=True)
+                         if sr.urban is not None and float(np.mean(sr.urban)) > 0.5])  # fmt: skip
+        fill = [p for p in fill if p.distance(curbed) > 1.0]
     shoulder_all = _union([shoulder_all, *fill])
 
     # ---- The urban section around curbed roads (geometry.streetscape) ---------------------
     bands, urban_base = _urban_section(
         sides, carriage, junctions, model, route_useg, near, hidden_seg, asphalt_q,
         sh_left_q, sh_right_q, masks, _union([paved_all, islands_all, shoulder_all]), walks,
+        () if options.area is None else [p.pavement for p in rb_parts],  # free roam
     )  # fmt: skip
     gap = _urban_gap(
         sh_left_q, sh_right_q, removed, near_idx[route_useg[near_idx]],
@@ -1674,7 +1695,9 @@ def build_network(
         _control(
             j,
             legs,
-            controls,
+            controls
+            if options.area is None  # free roam: which mapped signs belong to this junction
+            else options.area.controls(j, legs, controls, junctions),
             sides,
             model,
             carriage,
@@ -1722,6 +1745,10 @@ def build_network(
             if key != "paint_white":
                 add(key, g, lift=PAINT_LIFT_M + 0.004, tile=1.0)
     for sr, poly in zip(sides, carriage, strict=True):
+        if options.area is not None:  # free roam
+            options.area.side_lines(sr, carriage, others_for_lines, side_cut, height, batch,
+                                    driving_side == "right", graph)  # fmt: skip
+            continue
         _side_lines(sr, poly, carriage, others_for_lines, side_cut, height, batch,
                     driving_side == "right")  # fmt: skip
 
@@ -1848,6 +1875,7 @@ def _urban_section(
     masks: RouteMasks,
     taken: shapely.Geometry,
     walks,
+    rings: Sequence[shapely.Geometry] = (),
 ) -> tuple[dict[str, shapely.Geometry], shapely.Geometry]:
     """(band polygons, curbed asphalt) of the urban section around the curbed side roads and
     round the route's urban junction mouths (`streetscape.urban_bands`)."""
@@ -1872,6 +1900,10 @@ def _urban_section(
     parts += list(asphalt_q[ri])
     if not parts:
         return {}, shapely.Polygon()
+    curbed = _union(parts)
+    for ring in rings:  # roundabouts that curbed streets lead into get the curb all round
+        if shapely.intersects(ring, curbed):
+            parts += [shapely.Polygon(p.exterior) for p in _polygons(ring, 1.0)]
     base = _union(parts)
     # Everything else keeps its surface: the network's paved areas, islands and shoulders, the
     # route's asphalt and the route's own shoulders or urban section where they stay.
@@ -1956,6 +1988,9 @@ def urban_section_meshes(
         pieces = [(key, geom)]
         if cut is not None and name == "boulevard":
             pieces = [(key, geom.difference(cut)), ("apron", geom.intersection(cut))]
+        elif cut is not None and name in ("gutter", "curb"):
+            # Vertices where the curb starts to drop, like the apron's: no slit between them.
+            pieces = [(key, geom.difference(cut)), (key, geom.intersection(cut))]
         for k, g in pieces:
             for poly in _polygons(g, 0.01):
                 mesh = mesh_polygon(

@@ -61,6 +61,7 @@ Pipeline (PLAN §5.1-§5.5, docs/research/geo.md §1-§3, ac_format.md §2, §3,
    track folder is cleared, so a file kept inside the track folder survives a rebuild).
    A->B tracks are tagged "touge" and get `data/acmg_touge.json` (gates, grid and chase start
    for the Touge Battle CSP New Mode in `csp/new-modes/acmg-touge`, see `driftmaps.csp_modes`).
+   Every track gets `data/acmg_nav.json`, the road network for the GPS app (`nav_export`).
 
 **Loops** (a closed `Route`, PLAN §5.5 circuits): the centreline is smoothed as a closed
 curve (`geometry.road.closed_centreline`, no seam at the join), the height profile is fitted
@@ -228,6 +229,7 @@ from driftmaps.geometry.aerial_ground import (
     side_width_fn,
     tile_uvs,
 )
+from driftmaps.geometry.area import AreaBuild, edge_barriers  # free roam
 from driftmaps.geometry.barriers import (
     ScenePiece,
     barrier_pieces,
@@ -525,6 +527,9 @@ class BuildOptions:
     places: bool = True
     place_options: PlaceOptions = field(default_factory=PlaceOptions)
     osm_places: Places | None = None
+    # Free roam (geometry.area.AreaBuild, made by `driftmaps.area.build_area`): the route is
+    # only one street of an area, and every street of it is built alike. None: a normal track.
+    area: AreaBuild | None = field(default=None, repr=False)
     # Called at each major step with a short plain-English step name and the overall progress
     # (0..1), e.g. for the local app's progress bar. None: no reports.
     progress: Callable[[str, float], None] | None = field(default=None, repr=False)
@@ -850,10 +855,17 @@ class TrackGeometry:
     lane_layout: RoadLanes | None = None
     paint: list[PaintLine] | None = None
     section: RouteSection | None = None  # the urban section's sidewalks (geometry.streetscape)
+    area: AreaBuild | None = None  # free roam (`BuildOptions.area`)
 
     @property
     def length_m(self) -> float:
         return self.s_b - self.s_a
+
+    @property
+    def near_model(self):
+        """The stations "near the road" is measured from: every street of a free roam area."""
+        tour = self.area.tour if self.area is not None else None
+        return tour if tour is not None else self.model
 
     @property
     def closed(self) -> bool:
@@ -1261,6 +1273,24 @@ def _touge_data(geo: TrackGeometry, dummies: _Dummies, track_id: str) -> dict:
     }
 
 
+def _nav_file(geo: TrackGeometry, osm_net, sc: _Scenery, places: Places | None, data_dir: Path):
+    """data/acmg_nav.json for the GPS app (`driftmaps.nav_export`); a failure is only logged."""
+    from driftmaps import nav_export
+
+    try:
+        ways = {w.id: w.tags for w in osm_net.ways} if osm_net is not None else {}
+        named = nav_export.nav_places(
+            geo.model, geo.s_a, geo.s_b, geo.closed, places, lambda p: _xz(geo.projection, p)
+        )
+        nav = nav_export.build_nav(
+            geo.model, geo.way_id, {**ways, **geo.route.ways}, geo.oneway, sc.network,
+            driving_side=geo.driving_side, places=named,
+        )  # fmt: skip
+        nav_export.write_nav(data_dir / nav_export.NAV_FILE, nav)
+    except Exception:
+        logging.getLogger(__name__).warning("no road network for the GPS app", exc_info=True)
+
+
 def _ai_line(geo: TrackGeometry, options: BuildOptions) -> tuple[AiLine, slice]:
     m = geo.model
     if geo.closed:  # the whole lap, starting on the start/finish line
@@ -1458,13 +1488,18 @@ def _drape_meshes(scene: Scene, terrain: Terrain, drape: DrapePlan, mats: dict, 
     `1DIRT_t` names by slope (physics unchanged), the far band is visual only; a tile without
     imagery keeps the painted grass or dirt. Returns tile number -> material index."""
     used: dict[int, int] = {}
+    shared: dict[int, int] = {}  # free roam: one photo under two tiles, one material
     for n, tile in enumerate(drape.tiles):
         far = tile.band == "C"
         flags = {"cast_shadows": False, "lod_out": FAR_LOD_OUT_M} if far else {}
         key = "terrain_far" if far else "terrain_near"
         mat = None
         if tile.rgb is not None:
-            mat = _aerial_material(scene, f"dm_aer{tile.band}{n:03d}", tile, not far)
+            mat = shared.get(id(tile.rgb))
+            if mat is None:
+                detail = not far or tile.mask is not None
+                mat = _aerial_material(scene, f"dm_aer{tile.band}{n:03d}", tile, detail)
+                shared[id(tile.rgb)] = mat
             used[n] = mat
         for dirt in (False, True):
             sel = tile.triangles[terrain.dirt[tile.triangles] == dirt]
@@ -1701,8 +1736,10 @@ def _ground_fn(terrain: Terrain, road_height: Callable[[np.ndarray], np.ndarray]
     return ground
 
 
-def _route_lonlat(geo: TrackGeometry, step: int = 5) -> np.ndarray:
+def _route_lonlat(geo: TrackGeometry, step: int = 5, wide: bool = False) -> np.ndarray:
     """The built centreline (with run-up and run-off) as (N, 2) lon/lat, every `step` m."""
+    if geo.area is not None:  # free roam: a line sweeping the whole area
+        return geo.area.lonlat(wide)
     c = geo.model.centre[::step]
     lon, lat = geo.projection.to_lonlat(c[:, 0], -c[:, 2])
     return np.stack([np.asarray(lon), np.asarray(lat)], axis=1)
@@ -2103,7 +2140,8 @@ def _surface_look(
         curb_base=net.urban_base if net is not None else None,
         driveways=[(f"{d.mouth[0]:.0f} {d.mouth[1]:.0f}", d.polygon) for d in net.driveways]
         if net is not None else (),
-        near=shapely.LineString(m.centre[:, [0, 2]]).buffer(WEAR_NEAR_M, quad_segs=3),
+        near=shapely.LineString(m.centre[:, [0, 2]]).buffer(WEAR_NEAR_M, quad_segs=3)
+        if geo.area is None else None,  # free roam: every street is driven
     )  # fmt: skip
     if sc.drape is not None:
         look.lawn = LawnDrape(sc.drape, terrain.points, terrain.triangles)
@@ -2322,7 +2360,7 @@ def _fetch_building_sources(
 ) -> tuple[list[list[Footprint]], str | None] | None:
     """Every enabled footprint source near the route (BUILDINGS_FETCH_M), as conflation
     tiers, and the OSM timestamp. A failing source is a warning; None when all failed."""
-    ll = _route_lonlat(geo)
+    ll = _route_lonlat(geo, wide=True)
     pad = BUILDINGS_FETCH_M
     boxes = [(w, s, e, n) for s, w, n, e in route_boxes(ll, pad + 5.0)]
     tiers: list[list[Footprint]] = [[], [], [], []]
@@ -2434,10 +2472,10 @@ def _buildings(
 
     def place(c: CanopyFn | None) -> list[Building]:
         return place_buildings(
-            res.footprints, geo.projection, geo.model, ground,
+            res.footprints, geo.projection, geo.near_model, ground,
             corridor=corridor, canopy=c, seed=track_id, roads=roads, landcover=landcover,
             paved=paved, report=sc.building_report, areas=areas, local_roads=local,
-            roof_fit=roof_fit,
+            roof_fit=roof_fit, options=geo.area.building_options() if geo.area else None,
             streets=[(s.key, s.xz) for s in _streets(geo, sc.network)
                      if s.highway in LOCAL_STREETS or s.highway in TOWN_STREETS],
         )  # fmt: skip
@@ -2477,7 +2515,7 @@ def _use_areas(
     """OSM land use and campus polygons (AC XZ) with their tags near the route, for what a
     commercial building is for; empty when unavailable (the size rule decides)."""
     try:
-        got = fetch_use_areas(_route_lonlat(geo), cache_dir=options.cache_dir,
+        got = fetch_use_areas(_route_lonlat(geo, wide=True), cache_dir=options.cache_dir,
                               around_m=BUILDINGS_AROUND_M, offline=options.offline)  # fmt: skip
     except _DATA_ERRORS as e:
         log.info("land use for building types unavailable: %s", _short(e))
@@ -2567,7 +2605,8 @@ def _places(geo, terrain, ground, osm: Places, aerial, walks, lot_ids, options, 
         m, oneway=geo.oneway, net=sc.network, driving_side=geo.driving_side
     )
     ctx = PlaceContext(
-        projection=geo.projection, terrain=terrain, ground=ground, route_xz=m.centre[:, [0, 2]],
+        projection=geo.projection, terrain=terrain, ground=ground,
+        route_xz=geo.near_model.centre[:, [0, 2]],
         paved=paved, surface=surface, aerial=aerial, buildings=[b.ring for b in sc.buildings],
         walks=walks, reachable=lot_ids,
     )  # fmt: skip
@@ -2680,6 +2719,10 @@ def _furniture(
     surface = DrivableSurface.build(
         m, oneway=geo.oneway, net=sc.network, driving_side=geo.driving_side
     )
+    if geo.area is not None and sc.network is not None:
+        geo.area.furniture(geo, ground, options, sc, street_items, osm, mly, coverage,
+                           _town_at(sc), _signal_nodes(sc))  # fmt: skip
+        return
     plan = plan_furniture(
         m, geo.projection, geo.route, ground, s_range=(geo.s_a, geo.s_b), way_id=geo.way_id,
         items=street_items, osm=osm, mapillary=mly, coverage=coverage, surface=surface,
@@ -2731,7 +2774,8 @@ def _trees(
     exclude = _tree_exclusion(geo, sc)
     try:
         sc.trees = place_trees(
-            geo.model, canopy, landcover=landcover, exclude=exclude, seed=track_id, options=vopt,
+            geo.near_model, canopy, landcover=landcover, exclude=exclude, seed=track_id,
+            options=vopt,
             crowns=crowns,
         )
     except _DATA_ERRORS as e:
@@ -3100,7 +3144,10 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             ends = route_continuations(
                 route, osm_net.ways, run_up_length_m(options), options.run_off_m
             )
+        if options.area is not None:  # free roam: the spine's own ends
+            ends = options.area.plan.ends
         geo = prepare_geometry(route, options, ends)
+        geo.area = options.area
         walks, walk_credits = _sidewalk_lines(geo, options)
         urban_ctx = _urban_context(geo, osm_net, walks)
         _route_lanes(geo, urban_ctx)
@@ -3130,15 +3177,18 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             net = _network(geo, osm_net, ends, options, urban_ctx, walk_index, width_fix)
             geo.model = net.model  # heights moved onto roundabout planes
         m = geo.model
+        area = options.area if net is not None else None  # free roam (geometry.area)
+        near_model = area.make_tour(net) if area is not None else m  # "near the road" is this
         # Hook: lidar point clouds (geometry.lidar_detail); None = off, no coverage or failed.
         progress("Reading the lidar point clouds", 0.33)
         lidar: LidarDetail | None = open_lidar(
-            m, geo.projection, Path(options.cache_dir or default_cache_dir()), options.lidar,
+            near_model, geo.projection, Path(options.cache_dir or default_cache_dir()),
+            options.lidar,
             offline=options.offline, reader=options.lidar_reader,  # type: ignore[arg-type]
         )  # fmt: skip
         terrain_fn = _terrain_height_fn(geo)
         if lidar is not None:
-            terrain_fn = lidar.terrain_fn(terrain_fn, m)
+            terrain_fn = lidar.terrain_fn(terrain_fn, near_model)
         progress("Building the road and terrain", 0.35)
         roads = build_road_meshes(
             m,
@@ -3147,7 +3197,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             lines=geo.paint,
             section=geo.section,
         )
-        terrain = build_terrain(
+        ground_args = (
             m,
             roads.left_outer,
             roads.right_outer,
@@ -3155,6 +3205,9 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             options.terrain,
             _terrain_extra(net),
         )
+        if area is not None:
+            ground_args = area.terrain(net, roads.left_outer, roads.right_outer, terrain_fn)
+        terrain = build_terrain(*ground_args)
         corridor = corridor_polygon(m, m.outer + options.verge_m)
         fine_zone = None
         if net is not None and not net.paved.is_empty:
@@ -3166,8 +3219,10 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         wall_corridor, lot_ids = corridor, frozenset()
         if places_osm is not None and options.place_options.drivable_lots:
             wall_corridor, lot_ids = drivable_corridor(
-                places_osm, geo.projection, corridor, m.centre[:, [0, 2]]
+                places_osm, geo.projection, corridor, near_model.centre[:, [0, 2]]
             )
+        if area is not None:  # free roam: only ground a car can reach is physical
+            area.reach(terrain, wall_corridor)
         lines = wall_lines(wall_corridor, fine_zone=fine_zone)
         if net is not None:
             lines.rings += net.island_walls
@@ -3196,9 +3251,12 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             paved = corridor_polygon(m, m.outer)
             if net is not None and not net.paved.is_empty:
                 paved = shapely.union(paved, net.paved)
-            sc.drape = plan_drape(aerial, terrain.points, terrain.triangles, terrain.near,
-                                  m.centre[:, [0, 2]], m.outer, m.s, paved,
-                                  _lawn_zone(geo, net))  # fmt: skip
+            if area is not None:
+                sc.drape = area.drape(aerial, terrain, paved, _lawn_zone(geo, net))
+            else:
+                sc.drape = plan_drape(aerial, terrain.points, terrain.triangles, terrain.near,
+                                      m.centre[:, [0, 2]], m.outer, m.s, paved,
+                                      _lawn_zone(geo, net))  # fmt: skip
             if sc.drape.failed == len(sc.drape.tiles):
                 warnings.warn("aerial photo unavailable for the terrain; the ground keeps its "
                               "painted look", stacklevel=1)  # fmt: skip
@@ -3208,6 +3266,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if net is not None:
             sc.network = net
             sc.pieces += net.pieces
+            if area is not None:
+                sc.pieces += edge_barriers(net, net.height)[0]
         if options.guardrails:
             _barriers(geo, ground, options, sc)
         canopy: CanopyFn | None = None
@@ -3246,6 +3306,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             roads = _driveways(net, m, ground, options, sc, roads, geo.paint, geo.section)
             street_items += net.street_items(item_ground)
             sc.pieces += net.urban_pieces  # sidewalks and curbs, with the driveways' curb cuts
+            if geo.area is not None:  # free roam
+                geo.area.driveways(net, sc.pieces, roads)
         sc.look = _surface_look(geo, net, aerial, terrain, sc)
         if options.furniture:
             progress("Adding signs, poles and lights", 0.62)
@@ -3271,6 +3333,9 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         progress("Adding the start, timing gates and AI line", 0.82)
         dummies = _dummies(geo, options)
         ai, ai_slice = _ai_line(geo, options)
+        lap = area.lap(net, geo, dummies) if area is not None else None
+        if lap is not None:
+            ai, dummies.nodes, dummies.gates = lap
     for w in caught:
         notes.append(str(w.message))
 
@@ -3290,7 +3355,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     line = m.centre
     mean_width = float(2 * m.half_width.mean())
     write_surfaces_ini(data_dir / "surfaces.ini", SURFACES)
-    render_map([line], mean_width, data_dir, track_dir, meters_per_px=1.0)
+    streets = area.street_lines(net) if area is not None else [line]
+    render_map(streets, mean_width, data_dir, track_dir, meters_per_px=1.0)
     cams = cameras_along(m.centre[ai_slice], 150.0, road_half_width_m=mean_width / 2)
     write_cameras_ini(data_dir / "cameras.ini", cams)
     write_lighting_ini(data_dir / "lighting.ini")
@@ -3325,6 +3391,9 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     )
     # "circuit" lets Content Manager run multi-lap races (A->B tracks deliberately lack it).
     tags = ["circuit", "street", "drift-maps"] if geo.closed else ["A2B", "touge", "drift-maps"]
+    length_m = geo.length_m
+    if area is not None:
+        description, tags, run, length_m = area.ui(options, net, ai, dem_titles + ".", scenery_text)
     ui = UiTrack(
         name=options.name,
         description=description,
@@ -3332,20 +3401,24 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         geotags=(round(pin_a.snap_lat, 6), round(pin_a.snap_lon, 6)),
         country=country,
         city=options.city,
-        length_m=geo.length_m,
+        length_m=length_m,
         width=mean_width,
         pitboxes=options.pits,
         run=run,
     )
     write_ui_track_json(ui_dir / "ui_track.json", ui)
-    if not geo.closed:  # the "touge" tag's New Mode reads its gates and starts from here
+    if not geo.closed and area is None:  # the "touge" tag's New Mode reads its gates from here
         (data_dir / TOUGE_FILE).write_text(
             json.dumps(_touge_data(geo, dummies, track_id), indent=1) + "\n",
             encoding="utf-8",
             newline="\n",
         )
-    write_preview_png(ui_dir / "preview.png", [line], title=options.name)
-    write_outline_png(ui_dir / "outline.png", [line])
+    # Hook: the road network for the in-game GPS (nav_export); never worth failing a build for.
+    _nav_file(geo, osm_net, sc, places_osm, data_dir)
+    if area is not None:  # free roam: the same file with every named place
+        area.write_files(net, geo, data_dir)
+    write_preview_png(ui_dir / "preview.png", streets, title=options.name)
+    write_outline_png(ui_dir / "outline.png", streets)
     write_data_license(track_dir, keys, track_name=options.name, extra_notices=extra)
     (track_dir / "route_osm.geojson").write_text(_geojson(geo, sc), encoding="utf-8", newline="\n")
     route.save(track_dir / "route.json")
@@ -3421,6 +3494,9 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         "ai_points": ai.n_points,
         "build_s": time.perf_counter() - t0,
     }
+    if area is not None:
+        stats["area"] = area.stats(net)
+        notes += area.notes
     if stats["max_profile_deviation_m"] > 15.0:
         notes.append(
             f"road profile deviates {stats['max_profile_deviation_m']:.1f} m from the DEM "

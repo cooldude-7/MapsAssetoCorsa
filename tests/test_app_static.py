@@ -44,6 +44,7 @@ API_PATHS = (
     "/api/tracks",
     "/api/open-folder",
     "/api/install-touge",
+    "/api/install-gps",
 )
 
 NODE = shutil.which("node")

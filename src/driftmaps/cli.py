@@ -154,6 +154,47 @@ def install_touge(
     )
 
 
+@app.command("install-gps")
+def install_gps(
+    ac_root: Path = typer.Option(
+        None, "--ac-root", help="Assetto Corsa folder (default: found automatically)."
+    ),
+    force: bool = typer.Option(
+        False,
+        help="Replace a same-named app folder this tool did not install, or install without CSP.",
+    ),
+    uninstall: bool = typer.Option(False, help="Remove the GPS instead."),
+    zip_path: Path = typer.Option(
+        None, "--zip", help="Only write a zip for installing by hand to this path."
+    ),
+) -> None:
+    """Install the in-game GPS (a CSP app): search for a street and follow a line on the road."""
+    from driftmaps import csp_apps
+    from driftmaps.config import find_ac_root
+
+    if zip_path is not None:
+        typer.echo(f"wrote    {csp_apps.write_gps_zip(zip_path)}")
+        return
+    root = ac_root if ac_root is not None else find_ac_root()
+    if root is None:
+        typer.echo("Assetto Corsa not found; pass --ac-root or set DRIFTMAPS_AC_ROOT.", err=True)
+        raise typer.Exit(1)
+    if uninstall:
+        removed = csp_apps.uninstall_gps(root)
+        typer.echo(f"removed  {removed}" if removed else "The GPS is not installed.")
+        return
+    try:
+        folder = csp_apps.install_gps(root, force=force)
+    except csp_apps.ModeInstallError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"install  {folder}")
+    typer.echo(
+        "Next: drive a track built by this version, move the mouse to the right edge of the "
+        'screen and open "GPS (ACMG)" in the app bar. Guide: docs/GPS.md'
+    )
+
+
 # --------------------------------------------------------------------------------------------
 # M1: route + build
 # --------------------------------------------------------------------------------------------
@@ -248,6 +289,12 @@ def build(
     via: list[str] = _VIA,
     route_json: Path = typer.Option(
         None, "--route", exists=True, dir_okay=False, help="Build from this route.json."
+    ),
+    area: str = typer.Option(  # free roam
+        None,
+        "--area",
+        help="Free roam: build every street of this area instead of a route from A to B. Two "
+        "corners LAT,LON,LAT,LON, or a middle and a size: LAT,LON,2km.",
     ),
     name: str = typer.Option(..., help="Track name shown in the game."),
     track_id: str = typer.Option(
@@ -384,7 +431,22 @@ def build(
         typer.echo(f"error: {e}", err=True)
         raise typer.Exit(1) from None
 
-    if route_json is not None:
+    area_spec = None
+    if area is not None:  # free roam (driftmaps.area)
+        from driftmaps.geo.area import AreaError, parse_area
+
+        if start or end or via or route_json is not None or loop or reverse:
+            raise typer.BadParameter("--area goes without --start, --end, --via, --route, "
+                                     "--loop and --reverse")  # fmt: skip
+        try:
+            area_spec = parse_area(area)
+            warning = area_spec.check()
+        except AreaError as e:
+            raise typer.BadParameter(str(e)) from None
+        if warning:
+            typer.echo(f"warning: {warning}", err=True)
+        r = None
+    elif route_json is not None:
         r = Route.load(route_json)
         if guardrails_file is None and (route_json.parent / USER_SPANS_FILE).is_file():
             guardrails_file = route_json.parent / USER_SPANS_FILE
@@ -423,7 +485,17 @@ def build(
         source = local_dem_source(dem_file)
         options.elevation_sources = {source.name: source}
         options.elevation_chain = [source.name]
-    result = build_track(r, out, options)
+    if area_spec is not None:
+        from driftmaps.area import build_area
+        from driftmaps.geo.area import AreaError
+
+        try:
+            result = build_area(area_spec, out, options)
+        except AreaError as e:
+            typer.echo(f"error: {e}", err=True)
+            raise typer.Exit(1) from None
+    else:
+        result = build_track(r, out, options)
     typer.echo(result.summary())
     for image in result.debug_images:
         typer.echo(f"debug    {image}")

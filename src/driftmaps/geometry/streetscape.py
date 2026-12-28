@@ -440,7 +440,8 @@ def urban_bands(
     # difference: "side location conflict", Oakville 2026-12-15): repaired with buffer(0).
     rings = [r if r.is_valid else r.buffer(0) for r in rings]
     out: dict[str, shapely.Geometry] = {}
-    taken = exclude.buffer(0.01) if exclude is not None and not exclude.is_empty else None
+    # Exactly up to the other surfaces: a margin here is a slit one sees the sky through.
+    taken = exclude if exclude is not None and not exclude.is_empty else None
     for k, (name, _, _) in enumerate(BANDS):
         band = rings[k + 1].difference(rings[k])
         if taken is not None:

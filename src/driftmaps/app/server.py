@@ -66,6 +66,8 @@ Binds 127.0.0.1 only. Endpoints (all JSON; errors are `{"error": "<plain English
   (the region) when a slow Overpass download fetched tiles inside a region not downloaded yet.
 - `POST /api/install-touge`: installs the Touge Battle CSP New Mode (`driftmaps.csp_modes`) into
   `<AC>/extension/lua/new-modes/acmg-touge/` (only that folder, and only over our own copy).
+- `POST /api/install-gps`: installs the in-game GPS, a CSP Lua app (`driftmaps.csp_apps`), into
+  `<AC>/apps/lua/acmg-gps/`, under the same rules.
 
 Requests must come from this machine's own page: the Host header must name 127.0.0.1 or
 localhost (DNS-rebinding guard) and a POST/DELETE with an Origin header must come from it too
@@ -480,6 +482,25 @@ def open_in_file_manager(folder: Path) -> None:
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+
+
+def _parse_area(value: object):
+    """[south, west, north, east] of a free roam build as a checked `AreaSpec`, or None."""
+    from driftmaps.geo.area import AreaError, AreaSpec
+
+    if value is None:
+        return None
+    ok = isinstance(value, list) and len(value) == 4
+    if not ok or not all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in value
+    ):
+        raise ApiError(400, "area must be [south, west, north, east].")
+    try:
+        spec = AreaSpec(*(float(v) for v in value))
+        spec.check()
+    except AreaError as e:
+        raise ApiError(400, str(e)) from None
+    return spec
 
 
 def _parse_path(value: object) -> list[int]:
@@ -1022,8 +1043,9 @@ class App:
     def build(self, body: dict) -> dict:
         if self.updater.busy():
             raise ApiError(409, "The app is installing an update - build again once it's back.")
-        route_id, route = self._route_for(body)
-        loop = body.get("loop")
+        area = _parse_area(body.get("area"))  # free roam: corners instead of a route
+        route_id, route = ("", None) if area is not None else self._route_for(body)
+        loop = body.get("loop") if area is None else None
         if loop is not None and bool(loop) != bool(route.closed):
             raise ApiError(
                 400,
@@ -1088,6 +1110,7 @@ class App:
                 aerial_colours=colours,
                 lidar=bool(opts.get("lidar", True)),
                 places=bool(opts.get("places", True)),
+                area=area,
             )
         )
         return {"job_id": job.id}
@@ -1255,6 +1278,41 @@ class App:
         log.info("installed the touge mode in %s", folders[0])
         return {"ok": True, "mode_id": csp_modes.TOUGE_MODE_ID, "folder": str(folders[0])}
 
+    def install_gps(self) -> dict:
+        """Install the in-game GPS; writes only `<AC>/apps/lua/acmg-gps/` (via a temporary
+        sibling folder), and never over a folder that isn't ours."""
+        from driftmaps import csp_apps, csp_modes
+
+        ac = self.settings.ac_root()
+        if ac is None:
+            raise ApiError(
+                409, "Tell the app where Assetto Corsa is first (the button at the top right)."
+            )
+        if not csp_modes.has_csp(ac):
+            raise ApiError(
+                409,
+                "Custom Shaders Patch isn't installed in this Assetto Corsa. Install CSP 0.2.11 "
+                "or newer first (Content Manager: Settings, then Custom Shaders Patch).",
+            )
+        dest = csp_apps.gps_dir(ac)
+        if _skip_link(dest) or (dest.exists() and not csp_modes.is_ours(dest)):
+            raise ApiError(
+                409, f"{dest} is already there and wasn't put there by this app, so it was left."
+            )
+        try:
+            folder = csp_apps.install_gps(ac)
+        except csp_apps.ModeInstallError as exc:
+            raise ApiError(500, f"Couldn't install the GPS: {exc}") from None
+        except OSError as exc:
+            log.warning("could not install the GPS: %s", exc)
+            raise ApiError(
+                500,
+                f"Couldn't install the GPS ({exc}). Close Assetto Corsa and Content Manager and "
+                "try again.",
+            ) from None
+        log.info("installed the GPS in %s", folder)
+        return {"ok": True, "app_id": csp_apps.GPS_APP_ID, "folder": str(folder)}
+
 
 # ---------------------------------------------------------------------------------------------
 # HTTP
@@ -1418,6 +1476,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, app.open_folder(self._body()))
         elif key == ("POST", "install-touge", 1):
             self._json(200, app.install_touge())
+        elif key == ("POST", "install-gps", 1):
+            self._json(200, app.install_gps())
         elif key == ("GET", "update", 1):
             self._json(200, app.update_state())
         elif key == ("POST", "update", 2) and segs[1] == "check":
@@ -1441,6 +1501,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "tracks",
                 "open-folder",
                 "install-touge",
+                "install-gps",
                 "offline",
                 "update",
             }

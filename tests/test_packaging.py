@@ -281,6 +281,9 @@ def test_spec_references_exist() -> None:
     # The touge mode the app installs (driftmaps.csp_modes looks in <bundle>/csp/new-modes).
     assert '"csp/new-modes"' in text
     assert (ROOT / "csp" / "new-modes" / "acmg-touge" / "manifest.ini").is_file()
+    # The in-game GPS (driftmaps.csp_apps looks in <bundle>/csp/apps).
+    assert '"csp/apps"' in text
+    assert (ROOT / "csp" / "apps" / "acmg-gps" / "manifest.ini").is_file()
     for name in ("index.html", "app.js", "style.css"):
         assert (STATIC / name).is_file(), name
     assert (ROOT / "src" / "driftmaps" / "app" / "__init__.py").is_file()

@@ -273,7 +273,7 @@ class BuildRequest:
     """What `/api/build` asked for (already validated by the server)."""
 
     route_id: str
-    route: Route
+    route: Route | None
     name: str
     track_id: str
     install: bool = True
@@ -287,6 +287,7 @@ class BuildRequest:
     aerial_colours: str = "summer"  # "summer" | "as_is"
     lidar: bool = True  # lidar point clouds: measured roofs, trees, near ground (Ontario)
     places: bool = True  # fields, tracks, parking lots, bus stops, ponds (geometry.places)
+    area: Any = None  # free roam: a geo.area.AreaSpec instead of the route (then None)
 
 
 BUILD_START, BUILD_END = 0.02, 0.94  # build_track's 0..1 maps onto this part of the bar
@@ -356,7 +357,12 @@ class BuildRunner:
             progress=progress,
         )
         build_fn = self.build_fn or build_mod.build_track
-        result = build_fn(req.route, out_dir, options)
+        if req.area is not None:  # free roam
+            from driftmaps.area import build_area
+
+            result = (self.build_fn or build_area)(req.area, out_dir, options)
+        else:
+            result = build_fn(req.route, out_dir, options)
         summary = getattr(result, "summary", None)
         if callable(summary):
             for line in str(summary()).splitlines():
@@ -390,11 +396,12 @@ class BuildRunner:
             "name": req.name,
             "track_dir": str(track_dir),
             "installed_to": installed_to,
-            "length_m": round(_num(stats.get("length_m"), req.route.length_m), 1),
+            "length_m": round(_num(stats.get("length_m"), getattr(req.route, "length_m", 0.0)), 1),
             "kn5_mb": round(_num(kn5_bytes) / 1e6, 2),
             "trees": int(_num((scenery.get("trees") or {}).get("total"))),
             "buildings": int(_num((scenery.get("buildings") or {}).get("buildings"))),
             "loop": bool(getattr(req.route, "closed", False)),
+            **({"street_km": stats["area"].get("street_km")} if stats.get("area") else {}),
             # What the player must know about the track (e.g. no side roads were built).
             "warnings": [str(w) for w in (getattr(result, "alerts", None) or [])],
         }
