@@ -967,26 +967,44 @@ def _choose_kinds(
     return kind
 
 
-# Tile weights within a kind: (tile index, weight).
-_TILE_WEIGHTS = {
-    DECIDUOUS: ((0, 0.35), (1, 0.30), (2, 0.15), (5, 0.20)),
-    CONIFER: ((3, 0.40), (4, 0.30), (6, 0.30)),
-    BUSH: ((7, 0.5), (8, 0.5)),
-}
-_NARROW_TILE = 2  # poplar: preferred for narrow, tall deciduous crowns
+# Species by kind: (atlas tile, how common, the heights it is right for). Southern Ontario's
+# streets, yards and woods: maples, oaks, ashes and lindens; spruces, cedars and white pines.
+_SPECIES: dict[int, tuple[tuple[str, float, float, float], ...]] = {
+    DECIDUOUS: (
+        ("maple", 0.30, 6.0, 40.0), ("oak", 0.20, 8.0, 45.0), ("linden", 0.18, 6.0, 30.0),
+        ("ash", 0.16, 6.0, 35.0), ("birch", 0.06, 5.0, 18.0), ("poplar", 0.015, 9.0, 35.0),
+        ("young", 0.9, 0.0, 7.5), ("crab", 0.22, 0.0, 6.0),
+    ),
+    CONIFER: (
+        ("spruce", 0.45, 3.5, 40.0), ("white_pine", 0.25, 10.0, 45.0), ("cedar", 0.45, 0.0, 9.0),
+    ),
+    BUSH: (("shrub_a", 0.5, 0.0, 9.0), ("shrub_b", 0.4, 0.0, 9.0), ("thicket", 0.5, 0.0, 9.0)),
+}  # fmt: skip
+CARD_TOP_INSET = 8.0 / 2048.0  # of the atlas; empty in every tile
+# The canopy's neighbour distance makes a wood's trees look narrower than they are.
+_MIN_RATIO = {DECIDUOUS: 0.42, CONIFER: 0.25, BUSH: 0.0}
+_RATIO_SPREAD = 0.28  # how strictly a tile's shape must match the measured width / height
 
 
 def _choose_tiles(kind: np.ndarray, radius: np.ndarray, height: np.ndarray, u: np.ndarray):
+    """The species whose shape fits the measured height and crown width, by how common it is."""
     tile = np.zeros(len(kind), np.int16)
-    for k, entries in _TILE_WEIGHTS.items():
-        sel = kind == k
-        if not sel.any():
+    index = {t.name: i for i, t in enumerate(TREE_TILES)}
+    for k, entries in _SPECIES.items():
+        sel = np.flatnonzero(kind == k)
+        if not len(sel):
             continue
-        idx = np.array([e[0] for e in entries])
-        w = np.cumsum([e[1] for e in entries])
-        tile[sel] = idx[np.searchsorted(w / w[-1], u[sel], side="right").clip(0, len(idx) - 1)]
-    narrow = (kind == DECIDUOUS) & (radius < 0.2 * height) & (u < 0.6)
-    tile[narrow] = _NARROW_TILE
+        h = np.maximum(height[sel], 0.1)
+        ratio = np.maximum(2.0 * radius[sel] / h, _MIN_RATIO[k])
+        w = np.empty((len(sel), len(entries)))
+        for j, (name, share, lo, hi) in enumerate(entries):
+            t = TREE_TILES[index[name]]
+            off = np.log(ratio / (t.aspect * t.fill)) / _RATIO_SPREAD
+            out = np.maximum(lo - h, 0.0) + np.maximum(h - hi, 0.0)
+            w[:, j] = share * np.exp(-0.5 * np.minimum(off * off, 30.0) - 2.0 * out)
+        c = np.cumsum(w, axis=1)
+        pick = (u[sel][:, None] * c[:, -1:] >= c).sum(axis=1).clip(0, len(entries) - 1)
+        tile[sel] = np.array([index[e[0]] for e in entries])[pick]
     return tile
 
 
@@ -1164,7 +1182,7 @@ class TreeMeshOptions:
     sink_m: float = 0.3  # card bottoms this far below the terrain
     max_corner_drop_m: float = 0.5  # a bottom corner over lower ground drops at most this
     normal_blend: tuple[float, float] = (0.35, 0.6)  # weight of the radial normal (vs +Y)
-    aspect_clamp: tuple[float, float] = (0.65, 1.5)  # card w/h relative to the tile's aspect
+    aspect_clamp: tuple[float, float] = (0.65, 1.6)  # card w/h relative to the tile's aspect
     atlas_size: int = ATLAS_SIZE
 
 
@@ -1271,6 +1289,7 @@ def _cards(trees: TreeSet, base: np.ndarray, ground: GroundFn, o: TreeMeshOption
 
     uv_rect = np.array([tile_uv(t, o.atlas_size) for t in range(len(TREE_TILES))])[tiles[tq]]
     u0, v0, u1, v1 = uv_rect.T
+    v0 = v0 + CARD_TOP_INSET  # never the feet of the tile above
     flip = trees.flip[tq]
     ua = np.where(flip, u1, u0)
     ub = np.where(flip, u0, u1)

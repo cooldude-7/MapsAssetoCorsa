@@ -266,6 +266,7 @@ from driftmaps.geometry.furniture import (
 )
 from driftmaps.geometry.lanes import PaintLine, RoadLanes, paint_lines, road_lanes, way_lanes
 from driftmaps.geometry.lidar_detail import LidarDetail, LidarOptions, open_lidar
+from driftmaps.geometry.lidar_objects import StreetObjects
 from driftmaps.geometry.network import (
     MATERIALS as NETWORK_MATERIALS,
 )
@@ -299,6 +300,8 @@ from driftmaps.geometry.road import (
 )
 from driftmaps.geometry.roundabouts import pavers_texture
 from driftmaps.geometry.street_items import POLE_UTILITY, StreetItem
+from driftmaps.geometry.street_plan import plan_street_objects, street_surface, streets_of
+from driftmaps.geometry.street_trees import refine_trees, trunk_colliders
 from driftmaps.geometry.streetscape import (
     RouteSection,
     SidewalkIndex,
@@ -1590,6 +1593,9 @@ def _assemble_kn5(
             stats = tree_scene(scene, scenery.trees, ground, texture_format="dds")
             counts["trees"] = stats.vertices
             extra["trees"] = stats
+        for name, mesh in scenery.trunk_walls:  # geometry.street_trees
+            _add_split(scene, mesh, name, mats["wall_hidden"], counts, "scenery_collision",
+                       is_renderable=False, cast_shadows=False)  # fmt: skip
     scene.add(*dummies)
     return scene.kn5(), counts, extra
 
@@ -1617,6 +1623,8 @@ class _Scenery:
     plans: list[BridgePlan] = field(default_factory=list)
     spans: list[BarrierSpan] = field(default_factory=list)  # roadside barriers built
     trees: TreeSet | None = None
+    street: dict | None = None  # `street_plan`: its streets and surface, and counts
+    trunk_walls: list[tuple[str, MeshData]] = field(default_factory=list)  # `street_trees`
     buildings: list[Building] = field(default_factory=list)
     footprints: BuildingFootprints | None = None
     building_report: dict[str, int] = field(default_factory=dict)  # place_buildings' counts
@@ -2548,6 +2556,13 @@ def _mapillary_layer(
     return [], None
 
 
+def _road_points(m: RoadModel, net: RoadNetwork | None) -> np.ndarray:
+    """(K, 2) centre points of the route and its paved side roads, a few metres apart."""
+    parts = [m.centre[:, [0, 2]]]
+    parts += [r.xz for r in (net.side_roads if net is not None else ()) if r.paved]
+    return np.concatenate(parts)[::2] if parts else np.zeros((0, 2))
+
+
 def _furniture(
     geo: TrackGeometry,
     ground: Callable[[np.ndarray], np.ndarray],
@@ -2555,6 +2570,8 @@ def _furniture(
     sc: _Scenery,
     street_items: Sequence[StreetItem],
     feats: object = _NOT_FETCHED,
+    lidar: LidarDetail | None = None,
+    objects: StreetObjects | None = None,
 ) -> None:
     """Street furniture (`geometry.furniture`): fetch OSM nodes and Mapillary detections
     (each failing soft), plan every item with the other stages' `street_items`, and build the
@@ -2573,6 +2590,21 @@ def _furniture(
         options=options.furniture_options, lanes=geo.lane_layout, urban=geo.urban,
         town_at=_town_at(sc), signal_nodes=_signal_nodes(sc), network=sc.network,
         route_oneway=geo.oneway,
+    )  # fmt: skip
+    # Hook: poles, wires and street lights from the lidar and by street (geometry.street_plan).
+    streets = streets_of(
+        m, geo.route.ways, geo.way_id, sc.network, geo.urban, _town_at(sc), geo.oneway
+    )
+    net = sc.network
+    bands = net.urban_bands if net is not None else {}
+    surface = street_surface(surface, bands)
+    sc.street = {"streets": streets, "surface": surface}
+    sc.street["stats"] = plan_street_objects(
+        plan, streets, surface, ground, objects=objects,
+        covered=lidar.covered if lidar is not None else None,
+        dense=lidar.dense if lidar is not None else None,
+        medians=net.medians if net is not None else (), walks=bands.get("walk"),
+        keep_off=_driveway_area(net), junctions=net.junction_xz if net is not None else None,
     )  # fmt: skip
     sc.furniture = plan
     names = street_names(plan.items, plan.signals)
@@ -2596,6 +2628,41 @@ def _furniture(
         sc.attributions.append(MAPILLARY_ATTRIBUTION)
 
 
+def _driveway_area(net: RoadNetwork | None) -> shapely.Geometry | None:
+    polys = [d.polygon for d in net.driveways] if net is not None else []
+    return shapely.union_all(polys) if polys else None
+
+
+def _street_trees(geo: TrackGeometry, ground, options, track_id: str, sc: _Scenery, exclude,
+                  lidar: LidarDetail | None, objects: StreetObjects | None) -> None:  # fmt: skip
+    """Hook: street trees, wood edges and trunk colliders (`geometry.street_trees`)."""
+    net, surface = sc.network, (sc.street or {}).get("surface")
+    if surface is None:
+        surface = DrivableSurface.build(
+            geo.model, oneway=geo.oneway, net=net, driving_side=geo.driving_side
+        )
+        surface = street_surface(surface, net.urban_bands if net is not None else {})
+    houses = [b.polygon for b in sc.buildings]
+    if sc.footprints is not None:
+        houses += [_footprint_polygon(fp, geo.projection) for fp in sc.footprints.footprints]
+    houses = [p for p in houses if p is not None and not p.is_empty]
+    walks = net.urban_bands.get("walk") if net is not None else None
+    clear = options.verge_m + TREE_WALL_MARGIN_M
+    sc.trees, stats = refine_trees(
+        sc.trees, (sc.street or {}).get("streets", ()), surface,
+        sc.furniture.items if sc.furniture is not None else (),
+        crowns=objects.crowns if objects is not None else None,
+        covered=lidar.covered if lidar is not None else None,
+        buildings=shapely.union_all(houses) if houses else None, walks=walks,
+        driveways=_driveway_area(net), junctions=net.junction_xz if net is not None else None,
+        medians=net.medians if net is not None else (), exclude=exclude, clear_m=clear,
+        seed=track_id,
+    )  # fmt: skip
+    sc.street = {**(sc.street or {}), "trees": stats}
+    for name, mesh in trunk_colliders(sc.trees, surface, ground, within_m=clear):
+        sc.trunk_walls.append((name, mesh))
+
+
 def _trees(
     geo: TrackGeometry,
     canopy: CanopyFn | None,
@@ -2603,6 +2670,9 @@ def _trees(
     track_id: str,
     sc: _Scenery,
     crowns: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
+    lidar: LidarDetail | None = None,
+    objects: StreetObjects | None = None,
+    ground: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> None:
     density = max(0.0, float(options.scenery_density))
     if canopy is None or density <= 0.0:
@@ -2624,6 +2694,8 @@ def _trees(
     except _DATA_ERRORS as e:
         warnings.warn(f"lidar canopy unavailable ({_short(e)}); no trees", stacklevel=2)
         return
+    if ground is not None:
+        _street_trees(geo, ground, options, track_id, sc, exclude, lidar, objects)
     if sc.footprints is not None and sc.footprints.footprints:
         sc.footprints_masked = True
         sc.attributions += [a for a in sc.footprints.attributions if a not in sc.attributions]
@@ -2736,6 +2808,7 @@ def _scenery_stats(sc: _Scenery, geo: TrackGeometry, extra: Mapping[str, object]
         "terrain_points_clamped": sc.terrain_clamped,
         "terrain_triangles_dropped": sc.terrain_dropped,
         "furniture": _furniture_stats(sc),
+        "street_objects": {k: v for k, v in (sc.street or {}).items() if k in ("stats", "trees")},
         "aerial": dict(sc.aerial),
         "lidar": dict(sc.lidar),
         "places": sc.places.stats() if sc.places is not None else {},
@@ -3132,9 +3205,13 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             roads = _driveways(net, m, ground, options, sc, roads, geo.paint, geo.section)
             street_items += net.street_items(item_ground)
             sc.pieces += net.urban_pieces  # sidewalks and curbs, with the driveways' curb cuts
+        objects: StreetObjects | None = None
+        if lidar is not None and (options.furniture or options.trees):
+            progress("Finding hydro lines, street lights and street trees", 0.6)
+            objects = lidar.street_objects(_road_points(m, net))
         if options.furniture:
             progress("Adding signs, poles and lights", 0.62)
-            _furniture(geo, item_ground, options, sc, street_items, feats)
+            _furniture(geo, item_ground, options, sc, street_items, feats, lidar, objects)
         if places_osm is not None:  # recognized places (geometry.places)
             progress("Adding fields, tracks, parking lots, bus stops and ponds", 0.66)
             sc.places = _places(
@@ -3143,9 +3220,10 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if options.trees:
             progress("Planting trees", 0.7)
             if lidar is None:
-                _trees(geo, canopy, options, track_id, sc)
+                _trees(geo, canopy, options, track_id, sc, ground=item_ground)
             else:
-                _trees(geo, lidar.tree_canopy(canopy), options, track_id, sc, lidar.crowns())
+                _trees(geo, lidar.tree_canopy(canopy), options, track_id, sc, lidar.crowns(),
+                       lidar, objects, item_ground)  # fmt: skip
         for line in getattr(canopy, "attributions", None) or []:
             if line not in sc.attributions:  # lidar used for building heights only
                 sc.attributions.append(line)
