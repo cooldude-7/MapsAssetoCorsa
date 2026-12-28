@@ -435,8 +435,9 @@ _HOSPITAL_PEAK_M = 18.0  # an untyped-height hospital: five or six storeys (ASSU
 _GROUND_STOREY_M = 3.3  # a storefront's / dock wall's ground storey
 # Storey heights of commercial uses (the wall bands stretch to them; houses keep 3 m), and the
 # tallest storey an OSM `building:levels` allows (eave <= levels x this + a parapet).
-_USE_STOREY_M = {"retail": 4.0, "industrial": 4.5, "institutional": 4.0, "office": 3.8,
-                 "health": 4.0, "hall": 4.5, "worship": 4.5}  # fmt: skip
+_USE_STOREY_M = {"retail": 4.0, "industrial": 4.2, "institutional": 4.0, "office": 4.0,
+                 "health": 4.2, "hall": 4.2, "worship": 4.2, "care": 3.8,
+                 "parking": 3.2}  # fmt: skip
 _MAX_LEVEL_M = 4.2
 _DEFAULT_PEAK_M = {"shed": 3.2, "garage": 4.0, "house": 6.0, "townhouse": 9.5, "barn": 8.5,
                    "commercial": 6.0}  # fmt: skip
@@ -1629,8 +1630,16 @@ def place_buildings(
             hosp = (fp.kind == "hospital" or fp.tags.get("amenity") == "hospital"
                     or (use == "health" and poly.area >= 6000.0))  # fmt: skip
             eave = _HOSPITAL_PEAK_M if hosp else _USE_DEFAULT_PEAK_M[use]
+        if use and shape == ROOF_FLAT and fit is None and fp.peak_m and fp.eave_m is None:
+            # Only the highest point is measured: a stair tower or one tall wing. The wall goes
+            # up to the height a quarter of the roof reaches instead.
+            v = np.asarray(lidar[k] if lidar[k] is not None else [], np.float64)
+            v = v[np.isfinite(v) & (v >= o.min_lidar_height_m)]
+            if v.size >= o.min_lidar_samples:
+                eave = max(min(eave, float(np.percentile(v, 75)) + _PARAPET_M), _MIN_EAVE_M[cat])
         if use and fp.levels and shape == ROOF_FLAT and fit is None:  # a gym is not a storey
-            eave = max(min(eave, fp.levels * _MAX_LEVEL_M + _PARAPET_M), _MIN_EAVE_M[cat])
+            level_m = _USE_STOREY_M["parking"] if use == "parking" else _MAX_LEVEL_M
+            eave = max(min(eave, fp.levels * level_m + _PARAPET_M), _MIN_EAVE_M[cat])
         wall_style, roof_style = _styles(fp, cat, poly.area, shape, seed, town, use, eave)
         roof = Roof(shape, centre, L, S, hl, hw, rise if shape != ROOF_FLAT else 0.0)
         if town and d_edge > o.frontage_m and o.far_simplify_m > 0:
@@ -1814,7 +1823,8 @@ def _floors(b: Building, storey_m: float = STOREY_M) -> np.ndarray:
         n = max(1, round((h - _GROUND_STOREY_M) / storey_m))
         upper = b.ground_y + _GROUND_STOREY_M + np.arange(n + 1) * ((h - _GROUND_STOREY_M) / n)
         return np.concatenate([[b.ground_y], upper])
-    n = max(1, round(h / storey_m))
+    # Tall storeys round down (a two-storey school of 9.8 m has two, not three).
+    n = max(1, int(h / storey_m + 0.4) if b.use in _USE_STOREY_M else round(h / storey_m))
     return b.ground_y + np.arange(n + 1) * (h / n)
 
 

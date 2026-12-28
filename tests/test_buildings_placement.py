@@ -362,3 +362,16 @@ def test_stores_industrial_and_houses_wear_their_own_skins():
     # The parapet: the flat roof sits below the wall top.
     up = m.normals[:, 1] > 0.99
     assert m.positions[up, 1].max() == pytest.approx(plaza.eave_y - plaza.parapet_m)
+
+
+def test_one_tall_wing_adds_no_floors():
+    """Only the peak is measured (19 m), but five sixths of the roof is 11 m up."""
+    from driftmaps.geometry.buildings import _floors
+
+    office = _fp("nrcan:7", _rect(-60, 40, 120, 40), "nrcan", tags={"building": "office"},
+                 lidar=True, peak_m=19.0)  # fmt: skip
+    b = _one(office, canopy=lambda xz: np.where(xz[:, 0] > 40.0, 19.0, 11.0))
+    assert b.use == "office" and b.eave_h == pytest.approx(11.6, abs=0.1)
+    assert len(_floors(b)) - 1 == 3
+    tall = _one(office, canopy=lambda xz: np.full(len(xz), 19.0))
+    assert tall.eave_h == pytest.approx(19.0) and 3.6 <= np.diff(_floors(tall)).max() <= 4.8

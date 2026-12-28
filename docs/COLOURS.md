@@ -21,8 +21,8 @@ values without a measurement. All pictures are made by our own code.
 | Asphalt "worn" | 114 | 16 m | the default |
 | Asphalt "old" | 124 | 16 m | lighter and a little warmer; older residential streets |
 | Shoulder | 143, 139, 124 | 4 m | fine crushed stone, ragged grass at the outer edge |
-| Curb and gutter | in section | 1 x 3 m | gutter a little darker than the face and the top |
-| Sidewalk | 150, 148, 141 | 1.5 m | a joint every 1.5 m |
+| Curb and gutter | gutter 137, face 156, edge 184, top 169 | 1 x 3 m | pale and warm, sharp steps |
+| Sidewalk | 158, 154, 144 | 1.5 m | a joint every 1.5 m |
 
 The three asphalts (2048 px) and the shoulder are always DDS files; they add about 9 MB to a track.
 
@@ -41,7 +41,7 @@ photo's own curb and sidewalk are painted over with the lawn around them (`lawn_
 grass in the photo is tinted by `SUMMER` in `geometry/aerial_ground.py`.
 
 **Curbs** keep their shape (0.30 m gutter, 0.18 m face, 0.15 m top), because car physics and other
-modules use it. They look narrower because the gutter now reads as part of the road. The gutter's road edge goes
+modules use it. They look narrower because only the face and the top are pale; the gutter is a little darker. The gutter's road edge goes
 3 cm under the asphalt (`TUCK_M`): the network leaves a hairline hole there.
 
 ## Houses: `geometry/building_colours.py`
@@ -50,8 +50,10 @@ modules use it. They look narrower because the gutter now reads as part of the r
 brick on the front's ground floor, roof, trim, garage and door. It depends on the street's name
 and the house's id only, never on the track's name, so a street looks the same on every map.
 
-- A street draws one family: tan, brown, grey or red brick in newer areas; older streets mix brick
-  and siding. ASSUMED shares: tan 46 %, brown 34 %, red 12 %, grey 8 %.
+- A street draws one family. Newer areas: tan, beige or grey-brown brick, rarely grey, and never
+  all red: on one street in ten, about a third of the houses are red. Older streets mix brick
+  (red is common) and siding. ASSUMED shares for newer streets: tan 42 %, grey-brown 26 %,
+  beige 18 %, mixed with red 10 %, grey 4 %.
 - No open data has the building years here. Row houses and tall walls count as "new", streets of
   mostly low houses as "older", houses outside towns as "country" (no family).
 - Houses are matched to the street their front wall faces.
@@ -71,6 +73,10 @@ on, then its size. `large_wall` picks the wall, and OSM's `building:colour` and
 | Apartments | brick; from about six storeys light or brick walls with balconies |
 | Parking garage | concrete spandrels with open levels |
 | Warehouse, plaza | as before (metal panel, precast; stucco and brick) |
+
+Storeys are 3.8 to 4.2 m high (homes 3 m, parking 3.2 m). Where only the highest point of a flat roof
+is measured, the walls go up to the height that a quarter of the roof reaches, because a stair tower or
+one tall wing would otherwise add floors.
 
 An untyped building is a **barn** only outside towns, with fields on at least a quarter of the
 land 120 to 220 m around it, a plain rectangle of 80 to 2,000 m2 and at most 32 m deep, walls under

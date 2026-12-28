@@ -127,32 +127,34 @@ def _concrete_lum(shape: tuple[int, int], rng: np.random.Generator) -> np.ndarra
             min_cycles=2.0))  # fmt: skip
 
 
-CONCRETE_TINT = np.array([1.015, 1.0, 0.955], np.float32)
+CONCRETE_TINT = np.array([1.025, 1.0, 0.935], np.float32)  # pale and warm
 
 
 def flat_concrete(size: int = 256) -> Image.Image:
     """Tileable plain concrete, 2 m a side (islands, aprons)."""
-    lum = 146.0 + _concrete_lum((size, size), _rng(141))
+    lum = 154.0 + _concrete_lum((size, size), _rng(141))
     return _to_image(lum[..., None] * CONCRETE_TINT)
 
 
 def walk(size: int = 256) -> Image.Image:
     """Sidewalk concrete, 1.5 m a side, with a tooled joint across it at v = 0."""
-    lum = 148.0 + _concrete_lum((size, size), _rng(142))
+    lum = 154.0 + _concrete_lum((size, size), _rng(142))
     row = np.minimum(np.arange(size), size - np.arange(size)) / size * TILE_M["walk"]
     lum -= 30.0 * np.exp(-((row / 0.012) ** 2))[:, None]
     return _to_image(lum[..., None] * CONCRETE_TINT)
 
 
 def curb(width: int = 256, height: int = 512) -> Image.Image:
-    """Curb and gutter in section (module notes): a grey gutter that reads as part of the
-    road, a shaded foot, then the face and the light top."""
+    """Curb and gutter in section (module notes): a gutter a little darker than the
+    rest, a thin shaded foot, then the pale face, a crisp light edge and the top. The steps are
+    sharp: the mesh is one ramp with its normals up, so any gradient here looks like a round
+    hump."""
     rng = _rng(143)
     u = (np.arange(width) + 0.5) / width
-    knots = [0.0, 0.03, 0.07, 0.27, 0.295, 0.32, 0.40, 0.47, 0.50, 0.60, 0.63, 0.66, 0.88,
-             0.95, 1.0]  # fmt: skip
+    knots = [0.0, 0.015, 0.03, 0.280, 0.290, 0.305, 0.315, 0.465, 0.475, 0.505, 0.515, 0.66,
+             0.88, 0.95, 1.0]  # fmt: skip
     # The end is the gutter's colour again: the texture repeats, and u = 0 blends with u = 1.
-    level = [96, 104, 121, 124, 100, 108, 132, 143, 152, 152, 140, 146, 146, 96, 96]
+    level = [110, 112, 136, 138, 106, 108, 154, 158, 184, 184, 170, 168, 168, 110, 110]
     lum = np.interp(u, knots, level)[None, :] + _concrete_lum((height, width), rng)
     stain = _spectral_noise((height, width), rng, 2.2, min_cycles=2.0)
     lum = lum + 3.0 * stain * (u < 0.3)[None, :]

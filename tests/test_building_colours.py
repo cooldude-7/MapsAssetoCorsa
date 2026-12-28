@@ -27,7 +27,7 @@ def test_a_street_is_one_family():
             assert len({p.family for p in street}) == 1
             assert 1 < len({p.wall for p in street}) <= 4  # varied, but slightly
     streets = {bc.house_palette(f"Street {i}", "way/1").family for i in range(40)}
-    assert len(streets) == 4  # not every street alike
+    assert len(streets) >= 4  # not every street alike
 
 
 def test_the_palette_is_stable():
@@ -113,3 +113,21 @@ def test_barns_need_a_field_and_a_barns_shape():
     wings = shapely.union(shapely.box(0, 0, 60, 12), shapely.box(0, 0, 12, 30))
     assert not bc.farm_like(wings, 60, 30, None, 0.8)
     assert not bc.farm_like(shapely.box(0, 0, 90, 40), 90, 40, None, 0.8)
+
+
+def test_red_brick_is_rare_on_new_streets_only():
+    red = {"brick_red", "brick_pale_red", "brick_orange", "brick_brown"}
+
+    def reds(era):
+        """The share of red or red-brown houses on each of 300 streets."""
+        return np.array([np.mean([bc.house_palette(f"Street {i}", f"way/{j}", era).wall in red
+                                  for j in range(20)]) for i in range(300)])  # fmt: skip
+
+    new, older = reds("new"), reds("older")
+    assert new.mean() < 0.07 and older.mean() > 0.3
+    assert np.mean(new > 0.7) < 0.01  # no newer street is all red
+    for f, _ in bc.ERAS["new"]:
+        for n, _ in bc.FAMILIES[f].walls:  # the others are tan, beige, grey or grey-brown
+            if n in bc.WALL_RGB and n not in red:
+                r, g, _ = bc.WALL_RGB[n]
+                assert r / g < 1.2, n

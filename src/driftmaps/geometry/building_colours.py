@@ -88,12 +88,17 @@ class _Family:
 _BROWN_ROOFS = (("shingle_brown", 60), ("shingle_grey", 25), ("shingle_charcoal", 15))
 _GREY_ROOFS = (("shingle_charcoal", 50), ("shingle_grey", 25), ("shingle_black", 25))
 FAMILIES: dict[str, _Family] = {
+    # The bricks of recent subdivisions: tan, beige and grey-brown on nearly every street.
+    "beige": _Family((("brick_buff", 45), ("brick_tan", 35), ("brick_grey", 20)),
+                     (("stone_tan", 55), ("", 45)), _BROWN_ROOFS),
     "tan": _Family((("brick_tan", 60), ("brick_taupe", 25), ("brick_buff", 15)),
                    (("stone_tan", 60), ("", 40)), _BROWN_ROOFS),
-    "brown": _Family((("brick_brown", 50), ("brick_taupe", 35), ("brick_tan", 15)),
+    "brown": _Family((("brick_umber", 45), ("brick_taupe", 40), ("brick_tan", 15)),
                      (("stone_tan", 40), ("stone", 15), ("", 45)), _BROWN_ROOFS,
                      garages=(("almond", 50), ("brown", 50))),
-    "red": _Family((("brick_red", 50), ("brick_pale_red", 35), ("brick_brown", 15)),
+    # Red brick on a newer street stands among tan and grey-brown neighbours: never all red.
+    "red": _Family((("brick_tan", 40), ("brick_red", 25), ("brick_umber", 25),
+                    ("brick_pale_red", 10)),
                    (("", 80), ("stone_tan", 20)), _GREY_ROOFS, garages=(("white", 70),
                    ("almond", 30))),
     "grey": _Family((("brick_taupe", 40), ("brick_grey", 38), ("brick_charcoal", 12),
@@ -111,7 +116,7 @@ FAMILIES: dict[str, _Family] = {
                            ("siding_tan", 15)), (("", 70), ("brick_buff", 30)), _GREY_ROOFS),
 }  # fmt: skip
 ERAS: dict[str, tuple[tuple[str, float], ...]] = {
-    "new": (("tan", 46), ("brown", 34), ("grey", 8), ("red", 12)),
+    "new": (("tan", 42), ("brown", 26), ("beige", 18), ("grey", 4), ("red", 10)),
     "older": (("older_brown", 38), ("older_red", 34), ("older_buff", 28)),
 }
 _COUNTRY = _Family(
@@ -288,7 +293,8 @@ _COLOURS = {
 WALL_RGB = {
     "eifs_light": (222, 214, 196), "eifs_tan": (196, 176, 146), "brick_buff": (190, 164, 122),
     "brick_tan": (178, 154, 122), "brick_taupe": (146, 126, 108), "brick_grey": (172, 161, 144),
-    "brick_red": (134, 82, 68), "brick_brown": (114, 82, 64), "metal_panel": (186, 190, 192),
+    "brick_red": (134, 82, 68), "brick_brown": (114, 82, 64),
+    "brick_umber": (116, 99, 85), "metal_panel": (186, 190, 192),
     "metal_panel_blue": (104, 124, 146), "precast": (184, 180, 170),
     "steel_white": (226, 226, 222), "institutional_buff": (190, 164, 124),
     "institutional_red": (140, 74, 58), "precast_ribbon": (196, 190, 178),

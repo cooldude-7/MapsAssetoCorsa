@@ -73,7 +73,7 @@ __all__ = [
 
 ATLAS_SIZE = 1024  # width; the atlas is BAND_COUNT / 16 times as tall
 ATLAS_SEED = 20261016
-BAND_COUNT = 64  # 50 used: room to grow without moving a band (each is size / 16 px tall)
+BAND_COUNT = 64  # 51 used: room to grow without moving a band (each is size / 16 px tall)
 STOREY_M = 3.0  # a wall band is one storey tall
 ATLAS_U_M = 48.0  # metres of wall/roof per atlas width (square pixels at 1024 px: 16 x 3 m)
 INSET_PX = 1.5  # v inset at each band edge (texels at the top level)
@@ -149,6 +149,7 @@ _STYLE_NAMES: tuple[tuple[str, Surface], ...] = (
     ("parking_deck", "wall"),  # open parking levels: a precast spandrel over a dark gap
     ("apartment_light", "wall"),  # tall blocks: light walls, balconies, wide windows
     ("apartment_brick", "wall"),
+    ("brick_umber", "wall"),  # dark grey-brown brick
 )
 STYLES: tuple[BuildingStyle, ...] = tuple(
     BuildingStyle(n, i, s) for i, (n, s) in enumerate(_STYLE_NAMES)
@@ -158,6 +159,7 @@ WINDOWED = frozenset({
     "siding_white", "siding_cream", "siding_grey", "siding_blue", "siding_tan", "siding_brown",
     "board_white", "brick_red", "brick_brown", "brick_buff", "brick_orange", "brick_charcoal",
     "brick_grey", "brick_pale_red", "stone", "stucco", "brick_tan", "brick_taupe", "stone_tan",
+    "brick_umber",
 })  # fmt: skip
 
 
@@ -897,6 +899,7 @@ _BRICK = {
     "brick_buff": _rgb(190, 164, 122),
     "brick_tan": _rgb(178, 154, 122),
     "brick_taupe": _rgb(146, 126, 108),
+    "brick_umber": _rgb(116, 99, 85),
     "brick_orange": _rgb(158, 96, 68),
     "brick_charcoal": _rgb(92, 84, 82),
     "brick_grey": _rgb(172, 161, 144),
@@ -904,7 +907,8 @@ _BRICK = {
 }
 # Light bricks are laid with grey mortar, darker than the brick; blends vary more per brick.
 _BRICK_MORTAR = {"brick_grey": _rgb(150, 148, 142), "brick_buff": _rgb(168, 160, 146),
-                 "brick_tan": _rgb(164, 152, 134), "brick_taupe": _rgb(158, 148, 136)}  # fmt: skip
+                 "brick_tan": _rgb(164, 152, 134), "brick_taupe": _rgb(158, 148, 136),
+                 "brick_umber": _rgb(132, 122, 110)}  # fmt: skip
 _BRICK_SPREAD = {"brick_grey": 0.06, "brick_pale_red": 0.09}
 _SHINGLE = {
     "shingle_charcoal": _rgb(62, 62, 64),
