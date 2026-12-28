@@ -1261,10 +1261,12 @@ def build_network(
     if pts:
         allz = np.asarray(dtm(np.concatenate(pts)), np.float64)
         bounds = np.cumsum([0] + [len(p) for p in pts])
-    area_y = None
+    area_y = area_urban = None
     if options.area is not None and pts:  # free roam: all profiles solved together
         cut = [allz[a:b].reshape(-1, 3) for a, b in zip(bounds[:-1], bounds[1:], strict=True)]
         area_y = options.area.profiles(raw, models0, cut, route_cl, planes, graph)
+        if urban is not None:
+            area_urban = options.area.curbed(raw, models0, urban, graph)
     owners: list[CentreLine] = []
     built: dict[int, int] = {}
     for i in order:
@@ -1297,6 +1299,8 @@ def build_network(
         urban_flags = None
         if urban is not None:
             urban_flags = urban.urban(xz, [tags] * len(xz), m0.half_width, m0.s)
+            if area_urban is not None:  # free roam
+                urban_flags = area_urban[i]
             if paved and float(np.mean(urban_flags)) > 0.5:
                 shoulder = 0.0  # curbed: the urban section takes the shoulder's place
         ow = is_oneway(tags)
@@ -1984,6 +1988,9 @@ def urban_section_meshes(
         pieces = [(key, geom)]
         if cut is not None and name == "boulevard":
             pieces = [(key, geom.difference(cut)), ("apron", geom.intersection(cut))]
+        elif cut is not None and name in ("gutter", "curb"):
+            # Vertices where the curb starts to drop, like the apron's: no slit between them.
+            pieces = [(key, geom.difference(cut)), (key, geom.intersection(cut))]
         for k, g in pieces:
             for poly in _polygons(g, 0.01):
                 mesh = mesh_polygon(

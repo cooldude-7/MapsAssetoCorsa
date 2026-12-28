@@ -12,6 +12,7 @@ Models it makes from the finished network:
 from __future__ import annotations
 
 import copy
+import dataclasses
 import math
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -34,12 +35,13 @@ from driftmaps.geometry.aerial_ground import (
     summer_colours,
 )
 from driftmaps.geometry.area_network import AreaNetwork
-from driftmaps.geometry.barriers import ScenePiece
+from driftmaps.geometry.barriers import HIDDEN_WALL_FLAGS, ScenePiece
 from driftmaps.geometry.buildings import BuildingOptions
 from driftmaps.geometry.clearance import DrivableSurface
 from driftmaps.geometry.network import RoadNetwork
 from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tangents
 from driftmaps.geometry.road import RoadModel
+from driftmaps.geometry.surface_check import TriangleField
 from driftmaps.geometry.terrain import TerrainExtra, TerrainOptions
 
 __all__ = ["AreaBuild", "Stations", "area_terrain_options", "edge_barriers", "plan_area_drape"]
@@ -49,6 +51,8 @@ __all__ = ["AreaBuild", "Stations", "area_terrain_options", "edge_barriers", "pl
 AREA_RINGS = ((8.0, 4.0), (60.0, 8.0), (150.0, 14.0), (900.0, 40.0))
 AREA_NEAR_M = 14.0
 REACH_M = 0.75
+STREET_MESHES = ("1ROAD_", "1KERB_", "1GRAVEL_", "1GRASS_bv")
+JOIN_M, PROBE_M, EDGE_LIFT_M = 1.2, 0.03, 0.005
 EDGE_MERGE_M = 0.05  # the ground joins the streets' edges at points at least this far apart
 FINE_CELL_M = 4.0
 CORNER_DEG, CORNER_M = 10.0, 3.0  # the ground follows a corner this sharp, this far around
@@ -191,6 +195,12 @@ class AreaBuild:
         size = int(BUILDING_BYTES * share)
         return BuildingOptions(max_buildings=int(7000 * share), budget_bytes=size,
                                town_budget_bytes=size, collide_within_m=4.5)  # fmt: skip
+
+    def driveways(self, net: RoadNetwork, pieces: Sequence, roads) -> None:
+        streets = [p.mesh for p in pieces if p.name.startswith(STREET_MESHES)
+                   and "_dw" not in p.name]  # fmt: skip
+        spine = [*roads.road, *roads.gravel, *(m for ms in roads.urban.values() for m in ms)]
+        join_driveways(pieces, [*streets, *(m for m in spine if m is not None)])
 
     def drape(self, aerial: AerialGround, terrain, paved) -> DrapePlan:
         return plan_area_drape(aerial, terrain, paved, self.network.box)
@@ -335,10 +345,44 @@ class AreaBuild:
         ways = {**{w.id: w.tags for w in self.plan.osm.ways}, **geo.route.ways}
         nav = nav_export.build_nav(geo.model, geo.way_id, ways, geo.oneway, net,
                                    driving_side=geo.driving_side, places=places)  # fmt: skip
+        open_lots(nav)
         nav_export.write_nav(data_dir / nav_export.NAV_FILE, nav)
 
     def stats(self, net: RoadNetwork) -> dict[str, object]:
         return street_stats(self.plan, net) | {"lap_m": round(self.lap_m)}
+
+
+def open_lots(nav: dict) -> int:
+    """One-way lanes of a parking lot whose way in or out is not built (an aisle) become two-way
+    for the GPS, which could not lead there otherwise. How many."""
+    edges = nav["edges"]
+    ahead: dict[int, list[int]] = defaultdict(list)
+    back: dict[int, list[int]] = defaultdict(list)
+    for e in edges:
+        for a, b in ((e["a"], e["b"]), *(() if e["oneway"] else ((e["b"], e["a"]),))):
+            ahead[a].append(b)
+            back[b].append(a)
+
+    def reach(start: int, links: dict[int, list[int]]) -> set[int]:
+        seen, todo = {start}, [start]
+        while todo:
+            for n in links.get(todo.pop(), ()):
+                if n not in seen:
+                    seen.add(n)
+                    todo.append(n)
+        return seen
+
+    town: set[int] = set()
+    for n in range(len(nav["nodes"])):
+        if n not in town:
+            town = max(town, reach(n, ahead) & reach(n, back), key=len)
+        if 2 * len(town) > len(nav["nodes"]):
+            break
+    lots = [e for e in edges if e["oneway"] and e["class"] == "service"
+            and not (e["a"] in town and e["b"] in town)]  # fmt: skip
+    for e in lots:
+        e["oneway"] = False
+    return len(lots)
 
 
 def _corners(foot: shapely.Geometry) -> shapely.Geometry:
@@ -350,7 +394,8 @@ def _corners(foot: shapely.Geometry) -> shapely.Geometry:
         a = np.arctan2(d[:, 1], d[:, 0])
         turn = np.abs((a - np.roll(a, 1) + math.pi) % (2.0 * math.pi) - math.pi)
         out.append(p[turn > math.radians(CORNER_DEG)])
-    zone = shapely.union_all(shapely.buffer(shapely.points(np.concatenate(out)), CORNER_M, 2))
+    corners = shapely.points(np.concatenate(out))
+    zone = shapely.union_all(shapely.buffer(corners, CORNER_M, quad_segs=2))
     shapely.prepare(zone)
     return zone
 
@@ -373,6 +418,41 @@ def street_surface(net: RoadNetwork, geo) -> DrivableSurface:
     )
     return DrivableSurface.build(geo.model, oneway=geo.oneway, net=like,
                                  driving_side=geo.driving_side)  # fmt: skip
+
+
+def join_driveways(pieces: Sequence, surfaces: Sequence) -> int:
+    """Bring the driveways' front edges down onto the pavement they meet, over `JOIN_M`.
+    They lie on the highest ground around plus a lift, which on every street of an area would
+    be a step of 6 to 20 cm. `surfaces`: the meshes of the streets."""
+    drives = [p for p in pieces if "_dw" in p.name]
+    if not drives or not surfaces:
+        return 0
+    base = np.cumsum([0, *(len(m.positions) for m in surfaces)])
+    field = TriangleField(
+        np.concatenate([m.positions for m in surfaces]),
+        np.concatenate([m.triangles + b for m, b in zip(surfaces, base, strict=False)]),
+    )
+    ang = np.arange(8) * math.pi / 4
+    ring = PROBE_M * np.stack([np.cos(ang), np.sin(ang)], axis=1)
+    joined = 0
+    for piece in drives:
+        pos = piece.mesh.positions.copy()
+        q = pos[:, [0, 2]]
+        probe = (q[:, None] + ring[None]).reshape(-1, 2)
+        h = field.heights(probe, np.repeat(pos[:, 1], len(ang)), 0.6, 0.6).reshape(len(q), -1)
+        seen = np.isfinite(h)
+        edge = np.flatnonzero(seen.any(axis=1) & ~seen.all(axis=1))
+        if not len(edge):
+            continue
+        level = np.where(seen[edge], h[edge], 0.0).sum(axis=1) / seen[edge].sum(axis=1)
+        d, k = cKDTree(q[edge]).query(q, distance_upper_bound=JOIN_M)
+        near = np.isfinite(d)
+        at = level[k[near]]
+        pos[near, 1] = at + (pos[near, 1] - at) * (d[near] / JOIN_M)
+        pos[edge, 1] = level + EDGE_LIFT_M
+        joined += len(edge)
+        piece.mesh = compute_normals(dataclasses.replace(piece.mesh, positions=pos))
+    return joined
 
 
 def _street_model(net: RoadNetwork) -> RoadModel:
@@ -613,7 +693,9 @@ def edge_barriers(net: RoadNetwork, height: Callable) -> tuple[list[ScenePiece],
         p = p - out * 0.6  # on the asphalt
         reach = hw + 1.5
         mesh = _jersey(p - side * reach, p + side * reach, height, out)
-        pieces.append(ScenePiece(f"1WALL_edge{k:03d}", "concrete", mesh))
+        flags = dict(HIDDEN_WALL_FLAGS)
+        pieces.append(ScenePiece(f"1WALL_edge{k:03d}", "wall_hidden", mesh, flags))
+        pieces.append(ScenePiece(f"edge_block{k:03d}", "concrete", mesh))
     return pieces, len(ends)
 
 

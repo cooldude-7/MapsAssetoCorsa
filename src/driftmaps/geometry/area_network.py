@@ -39,6 +39,7 @@ BLEND_M = 5.0  # a smaller street blends into a bigger one over this (as into th
 EXTEND_M = 12.0  # a street's end carries on at its slope this far (turning circles)
 JOINED_M = 2.0  # ... and this far where other streets join it
 CONTROL_REACH_M = 40.0
+SHORT_LANE_M = 400.0
 LOCAL_STREETS = ("residential", "unclassified", "living_street")
 REACH_M = 40.0
 CELL_M = 32.0
@@ -505,6 +506,33 @@ class AreaNetwork:
                 if line.intersects(shapely.LineString(other.xz)):
                     return False
         return True
+
+    @staticmethod
+    def curbed(raw: Sequence[Mapping], models: Sequence[RoadModel], urban, graph) -> list:
+        """Per street piece its curbed stations. A short lane that joins a curbed street is
+        curbed all along: a raised sidewalk beside a gravel shoulder would leave an open step."""
+        flags, nodes, short = [], defaultdict(list), []
+        for i, (r, m) in enumerate(zip(raw, models, strict=True)):
+            tags = graph.ways[int(r["ways"][len(r["ways"]) // 2])].tags
+            f = urban.urban(m.centre[:, [0, 2]], [tags] * len(m), m.half_width, m.s)
+            flags.append(np.array(f, bool))
+            short.append(netmod.surface_class(tags) == "asphalt" and m.length <= SHORT_LANE_M)
+            for k in (r["start_node"], r["end_node"]):
+                if k >= 0:
+                    nodes[k].append(i)
+        todo = [i for i, f in enumerate(flags) if f.mean() > 0.5]
+        done = set(todo)
+        while todo:
+            i = todo.pop()
+            if short[i]:
+                flags[i][:] = True
+            for k in (raw[i]["start_node"], raw[i]["end_node"]):
+                for n in nodes.get(k, ()):
+                    if n not in done and short[n]:
+                        flags[n] = np.ones(len(models[n]), bool)
+                        done.add(n)
+                        todo.append(n)
+        return flags
 
     def profiles(
         self,

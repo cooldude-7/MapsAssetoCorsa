@@ -195,9 +195,11 @@ def test_surface_is_whole(built):
 
 def test_streets_end_at_barriers(built):
     kn5 = read_kn5(built.track_dir / f"{TRACK_ID}.kn5")
-    walls = [n for n in kn5.iter_nodes() if isinstance(n, Mesh) and n.name.startswith("1WALL_edge")]
+    walls = [n for n in kn5.iter_nodes() if isinstance(n, Mesh) and n.name.startswith("edge_block")]
     # Main Street and both carriageways of Twin Avenue leave the box at both ends.
     assert len(walls) == 6 and all(w.is_renderable for w in walls)
+    names = {n.name for n in kn5.iter_nodes() if isinstance(n, Mesh)}
+    assert sum(n.startswith("1WALL_edge") for n in names) == 6
     for w in walls:
         x, z = np.abs(w.positions[:, [0, 2]].mean(axis=0) - _centre(built))
         assert max(x, z) == pytest.approx(320.0, abs=8.0)
@@ -220,6 +222,39 @@ def test_ai_line_is_a_lap_on_the_streets(built):
     assert np.isfinite(y).mean() > 0.995
     above = p[:, 1] - y  # the game's own height over the road
     assert np.nanmax(np.abs(above - np.nanmedian(above))) < 0.1
+
+
+def test_lots_without_a_built_way_in_are_two_way_for_the_gps():
+    def edge(a, b, cls, oneway):
+        return {"a": a, "b": b, "class": cls, "oneway": oneway}
+
+    nav = {"nodes": [[0, 0, 0]] * 6, "edges": [
+        edge(0, 1, "residential", False), edge(1, 2, "service", True), edge(2, 0, "service", True),
+        edge(3, 0, "service", True),  # only out: its entrance is an aisle
+        edge(4, 1, "secondary", True),  # a carriageway coming in from outside the area
+        edge(1, 5, "residential", False),
+    ]}  # fmt: skip
+    assert area_mod.open_lots(nav) == 1
+    assert [e["oneway"] for e in nav["edges"]] == [False, True, True, False, True, False]
+
+
+def test_gps_finds_its_way_round_the_area(built):
+    from gps_lua import Game
+
+    nav = json.loads((built.track_dir / "data" / "acmg_nav.json").read_text(encoding="utf-8"))
+    game = Game(nav).ready()
+    e = next(e for e in nav["edges"] if e["name"] == "Bottom Street")
+    a, b = e["pts"][:2]
+    d = math.dist(a[::2], b[::2])
+    game.car(a[0], a[2], (b[0] - a[0]) / d, (b[2] - a[2]) / d, 0, a[1])
+    game.frames(2)
+    assert game.search("Short Court")[0].startswith("Short Court")
+    game.stub.clicks["row1"] = True
+    game.frame()
+    game.frames(60)
+    assert game.nav.state == "driving"
+    game.drive(game.nav.route.length + 200)
+    assert game.nav.state == "arrived" and not game.errors()
 
 
 # --------------------------------------------------------------------------------------------

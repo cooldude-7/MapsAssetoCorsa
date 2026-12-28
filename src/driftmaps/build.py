@@ -3191,6 +3191,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             roads = _driveways(net, m, ground, options, sc, roads, geo.paint, geo.section)
             street_items += net.street_items(item_ground)
             sc.pieces += net.urban_pieces  # sidewalks and curbs, with the driveways' curb cuts
+            if geo.area is not None:  # free roam
+                geo.area.driveways(net, sc.pieces, roads)
         if options.furniture:
             progress("Adding signs, poles and lights", 0.62)
             _furniture(geo, item_ground, options, sc, street_items, feats)
