@@ -235,19 +235,18 @@
 
         <details id="more-options" class="advanced">
           <summary>More options</summary>
+          <h3 class="opt-group">Beside the road</h3>
           <div class="toggles">
             <label class="switch"><input id="opt-trees" type="checkbox" checked><span>Trees</span></label>
             <label class="switch"><input id="opt-buildings" type="checkbox" checked><span>Buildings</span></label>
             <label class="switch" title="Exact outlines and roof heights from the City of Burlington. Its open data terms can be withdrawn and travel with the track (LICENSE-DATA.txt)."><input id="opt-burlington" type="checkbox" checked><span>Burlington city data</span></label>
             <label class="switch" title="Sports fields, running tracks, parking lots, bus stops, ponds and playgrounds from OpenStreetMap, checked against the aerial photo."><input id="opt-places" type="checkbox" checked><span>Fields, lots and bus stops</span></label>
           </div>
-          <label class="field-label" for="opt-models">Houses and street objects</label>
-          <select id="opt-models" class="select">
-            <option value="simple" selected>Simple</option>
-            <option value="detailed">Detailed (new, bigger track)</option>
-          </select>
-          <p class="hint small-hint">Detailed models porches, garages, windows and hydro poles, and adds
-            parked cars. New: not yet tried in the game.</p>
+          <div class="range-field">
+            <label class="field-label" for="opt-density">Scenery density
+              <output id="density-out" for="opt-density">Normal</output></label>
+            <input id="opt-density" type="range" min="0" max="2" step="0.1" value="1">
+          </div>
           <label class="field-label" for="opt-guardrails">Guardrails</label>
           <select id="opt-guardrails" class="select">
             <option value="auto" selected>Automatic (Ontario road rules)</option>
@@ -256,6 +255,8 @@
           </select>
           <p id="guardrails-hint" class="hint small-hint">Rails where Ontario's road rules call for them:
             steep drops, embankments, water and bridges, plus any mapped in OpenStreetMap.</p>
+
+          <h3 class="opt-group">Ground</h3>
           <label class="field-label" for="opt-aerial">Aerial photo on the ground</label>
           <select id="opt-aerial" class="select">
             <option value="normal" selected>Normal</option>
@@ -265,19 +266,27 @@
           <label class="switch" title="The photos are from spring: grass looks brown. On: summer green."><input id="opt-aerial-summer" type="checkbox" checked><span>Summer colours</span></label>
           <p class="hint small-hint">Ontario's aerial photos (16 cm) on the ground near the road. Ontario only.</p>
           <label class="switch" title="Ontario's laser scans of the ground: real roof heights and shapes, trees where they really stand, and the ditches and berms beside the road. A first build downloads the scans (cached)."><input id="opt-lidar" type="checkbox" checked><span>Lidar detail (roofs, trees, ground)</span></label>
-          <label class="field-label" for="opt-graphics">Extra graphics (test version)</label>
+
+          <h3 class="opt-group">Extra detail <span class="badge-test">test versions</span></h3>
+          <p class="hint small-hint">New and not yet tried in the game. If a track misbehaves, build it
+            again with these on Simple and Off.</p>
+          <label class="field-label" for="opt-models">Houses and street objects</label>
+          <select id="opt-models" class="select" aria-describedby="models-hint">
+            <option value="simple" selected>Simple</option>
+            <option value="detailed">Detailed (test version, bigger track)</option>
+          </select>
+          <p id="models-hint" class="hint small-hint">Detailed: porches, garages, windows, parked cars, and
+            modelled hydro poles and street lights.</p>
+          <label class="field-label" for="opt-graphics">Extra graphics</label>
           <select id="opt-graphics" class="select" aria-describedby="graphics-hint">
             <option value="off" selected>Off</option>
-            <option value="normal">Normal</option>
-            <option value="high">High (slower)</option>
+            <option value="normal">Normal (test version)</option>
+            <option value="high">High (test version, slower)</option>
           </select>
           <p id="graphics-hint" class="hint small-hint">3D grass, street lights, lit windows, changing traffic
-            signals and wet roads. Needs Custom Shaders Patch. Not tested in the game yet.</p>
-          <div class="range-field">
-            <label class="field-label" for="opt-density">Scenery density
-              <output id="density-out" for="opt-density">Normal</output></label>
-            <input id="opt-density" type="range" min="0" max="2" step="0.1" value="1">
-          </div>
+            signals and wet roads. Needs Custom Shaders Patch.</p>
+
+          <h3 class="opt-group">Track</h3>
           <button id="btn-reverse" class="btn small reverse-btn" type="button"
                   title="Drive the same road the other way">Drive it the other way</button>
           <label class="field-label" for="track-id">Folder name <span class="muted">(optional)</span></label>
