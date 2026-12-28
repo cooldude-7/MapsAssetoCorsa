@@ -39,6 +39,7 @@ from scipy.spatial import cKDTree
 from driftmaps.ac.coords import WORLD_UP
 from driftmaps.ac.model import MAX_MESH_VERTICES
 from driftmaps.geometry.primitives import MeshData, split
+from driftmaps.geometry.street_corner import OVER_M, round_corners
 
 __all__ = [
     "CENTRE_LINE_DASH_M",
@@ -567,9 +568,14 @@ def road_columns(model: RoadModel, offsets: npt.ArrayLike) -> np.ndarray:
     with np.errstate(divide="ignore"):
         lim_left = np.where(k_left > 0, INSIDE_RADIUS_FRACTION / k_left, np.inf)
         lim_right = np.where(k_right > 0, INSIDE_RADIUS_FRACTION / k_right, np.inf)
+    full = off
     off = np.clip(off, -lim_right, lim_left)
     raw = model.centre + off[:, None] * model.left
     if not closed:
+        if np.any(np.abs(full - off) > OVER_M):  # the route turns at an intersection
+            raw = round_corners(
+                raw, model.centre + full[:, None] * model.left, full, off, model.half_width
+            )
         return fix_foldover(raw, model.forward)
     # A loop: fix fold-over on the ring with stations from across the join on both sides, so
     # the start and the end see the same neighbours, then close it exactly.

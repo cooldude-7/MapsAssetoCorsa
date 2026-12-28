@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.ndimage import (
     binary_closing,
+    gaussian_filter1d,
     grey_opening,
     label,
     median_filter,
@@ -88,6 +89,7 @@ LANE_MOST_M = 4.4  # an edge line is seldom further from the middle of a two-lan
 WEAR_SHARE, WEAR_LANE_M = 0.45, 2.3  # a stripe of wear: height against its neighbours
 WEAR_HEIGHT = 0.06
 GAP_ROWS = 40
+STEP_EASE_M = 6.0
 LINE_HOLD_M = 120.0
 MID_ROWS = 241  # (120 m)
 PALE_EDGE_M = 0.42  # a real edge line has more ground beside it
@@ -1036,6 +1038,11 @@ class PhotoRoads:
             w = u * u * (3 - 2 * u)
         half = m.half_width + w * (fit.half - m.half_width)
         shift = fit.shift * w
+        step = float(np.median(np.diff(s)))
+        for c in cuts[1:-1]:  # two stretches read on their own meet without a step
+            u = np.exp(-(((s - s[c]) / STEP_EASE_M) ** 2))
+            for v in (half, shift):
+                v += u * (gaussian_filter1d(v, 0.5 * STEP_EASE_M / step) - v)
         for p in fit.lines:
             p.offset = p.offset + fit.shift - shift
         for v in (fit.lo, fit.hi, fit.c_lo, fit.c_hi):
