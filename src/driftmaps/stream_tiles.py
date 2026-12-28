@@ -251,6 +251,8 @@ def _pow2(n: int) -> int:
 
 def _blocks(buildings: Sequence, tile_m: float) -> tuple[dict, Texture | None]:
     """Stand-in buildings per tile, and their texture of flat colours."""
+    # Hook: the higher parts of large buildings (geometry.roof_levels).
+    buildings = [p for b in buildings for p in (b, *getattr(b, "levels", ()))]
     if not buildings:
         return {}, None
     names = sorted({b.wall_style for b in buildings} | {b.roof_style for b in buildings})

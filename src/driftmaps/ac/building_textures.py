@@ -53,6 +53,8 @@ __all__ = [
     "ATLAS_U_M",
     "BAND_COUNT",
     "DOORS",
+    "HOUSE_TRIM",
+    "HOUSE_WINDOWS",
     "INSET_PX",
     "STOREY_M",
     "STYLES",
@@ -66,6 +68,9 @@ __all__ = [
     "building_atlas",
     "building_atlas_texture",
     "door_uv",
+    "house_garage_uv",
+    "house_trim_uv",
+    "house_window_uv",
     "style",
     "styles_for",
     "wall_u_start",
@@ -73,7 +78,7 @@ __all__ = [
 
 ATLAS_SIZE = 1024  # width; the atlas is BAND_COUNT / 16 times as tall
 ATLAS_SEED = 20261016
-BAND_COUNT = 64  # 51 used: room to grow without moving a band (each is size / 16 px tall)
+BAND_COUNT = 64  # 54 used: room to grow without moving a band (each is size / 16 px tall)
 STOREY_M = 3.0  # a wall band is one storey tall
 ATLAS_U_M = 48.0  # metres of wall/roof per atlas width (square pixels at 1024 px: 16 x 3 m)
 INSET_PX = 1.5  # v inset at each band edge (texels at the top level)
@@ -150,6 +155,10 @@ _STYLE_NAMES: tuple[tuple[str, Surface], ...] = (
     ("apartment_light", "wall"),  # tall blocks: light walls, balconies, wide windows
     ("apartment_brick", "wall"),
     ("brick_umber", "wall"),  # dark grey-brown brick
+    # Shapes of houses and storeys of large buildings (house_shapes, roof_levels).
+    ("house_windows", "detail"),  # `HOUSE_WINDOWS`: single windows and trim colours, drawn large
+    ("ribbon_brown", "wall"),  # dark brown brick with dark glass bands (low hospital wings)
+    ("ribbon_buff", "wall"),  # beige brick with dark window bands and grey panels (their towers)
 )
 STYLES: tuple[BuildingStyle, ...] = tuple(
     BuildingStyle(n, i, s) for i, (n, s) in enumerate(_STYLE_NAMES)
@@ -192,6 +201,64 @@ DOORS: dict[str, DoorStyle] = {
         DoorStyle("steel_door", 30.0, 34.0, 3.0),
     )
 }
+
+
+@dataclass(frozen=True)
+class WindowStyle:
+    """A window on the `house_windows` band, painted over the band's full height: its pixels
+    `x0..x1` at an atlas 1024 px wide, and its real size with the trim."""
+
+    x0: int
+    x1: int
+    width_m: float
+    height_m: float
+    lights: int  # panes side by side
+    bar: float = 0.0  # a transom bar this far down (share of the height)
+    black: bool = False
+
+
+def _window_styles() -> dict[str, WindowStyle]:
+    out: dict[str, WindowStyle] = {}
+    x = 6
+    for frame in ("white", "black"):
+        for name, w, h, lights, bar in (("sash", 1.0, 1.55, 1, 0.5), ("pair", 1.8, 1.55, 2, 0.0),
+                                        ("triple", 2.6, 1.6, 3, 0.0), ("tall", 0.8, 1.9, 1, 0.3),
+                                        ("great", 2.3, 2.1, 3, 0.3)):  # fmt: skip
+            px = int(round(64 * w / h))
+            out[f"{frame}_{name}"] = WindowStyle(x, x + px, w, h, lights, bar, frame == "black")
+            x += px + 10
+    return out
+
+
+HOUSE_WINDOWS: dict[str, WindowStyle] = _window_styles()
+# Plain colours on the same band for fascias, posts and trim: name -> (pixel centre, sRGB).
+HOUSE_TRIM: dict[str, tuple[int, tuple[int, int, int]]] = {
+    "white": (900, (232, 230, 224)), "cream": (924, (214, 204, 184)),
+    "brown": (948, (92, 76, 62)), "black": (972, (46, 45, 46)),
+}  # fmt: skip
+
+
+HOUSE_GARAGE = (740, 876)  # a dark brown double garage door on the same band (pixels at 1024)
+
+
+def house_garage_uv(double: bool, size: int = ATLAS_SIZE) -> tuple[float, float, float, float]:
+    """(u0, u1, v_top, v_bottom) of the brown garage door; a single one is half of it."""
+    x0, x1 = HOUSE_GARAGE
+    v_top, v_bot = band_v("house_windows", size)
+    return (x0 + 0.5) / 1024, (x1 if double else 0.5 * (x0 + x1)) / 1024, v_top, v_bot
+
+
+def house_window_uv(name: str, size: int = ATLAS_SIZE) -> tuple[float, float, float, float]:
+    """(u0, u1, v_top, v_bottom) of one of `HOUSE_WINDOWS`."""
+    w = HOUSE_WINDOWS[name]
+    v_top, v_bot = band_v("house_windows", size)
+    return (w.x0 + 0.5) / 1024, (w.x1 - 0.5) / 1024, v_top, v_bot
+
+
+def house_trim_uv(name: str, size: int = ATLAS_SIZE) -> tuple[float, float]:
+    """A (u, v) in the middle of a plain trim colour."""
+    v_top, v_bot = band_v("house_windows", size)
+    return HOUSE_TRIM[name][0] / 1024, 0.5 * (v_top + v_bot)
 
 
 def style(name: str) -> BuildingStyle:
@@ -628,6 +695,72 @@ _SIGN_COLOURS = (
 )  # fmt: skip
 
 
+def _house_windows(shape, rng) -> np.ndarray:
+    """The `HOUSE_WINDOWS` side by side, each as tall as the band, and the `HOUSE_TRIM` colours."""
+    h, w = shape
+    rgb = np.full((h, w, 3), 200.0)
+    k = w / 1024.0
+
+    def px(v: float) -> int:
+        return int(round(v * k))
+
+    for s in HOUSE_WINDOWS.values():
+        frame = _rgb(46, 46, 48) if s.black else _rgb(234, 232, 225)
+        surround = _rgb(214, 208, 194)  # precast sill and head
+        x0, x1 = px(s.x0), px(s.x1)
+        rgb[:, max(0, px(s.x0 - 4)) : px(s.x1 + 4)] = surround
+        t = max(1, px(64 * 0.07 / s.height_m))
+        top, bot = max(1, px(5)), h - max(1, px(5))
+        rgb[top:bot, x0:x1] = frame
+        ph = (bot - top - 2 * t) / 1.0
+        for i in range(s.lights):
+            cell = (x1 - x0 - t) / s.lights
+            a, b = int(round(x0 + t + i * cell)), int(round(x0 + (i + 1) * cell))
+            rows = max(1, bot - top - 2 * t)
+            gy = np.linspace(0.0, 1.0, rows)[:, None, None]
+            glass = _rgb(44, 52, 62) * (1.25 - 0.55 * gy) + rng.normal(0.0, 3.0)
+            pane = np.broadcast_to(glass, (rows, max(b - a, 0), 3)).copy()
+            if rng.random() < 0.45:  # a blind part of the way down
+                n = int(rows * rng.uniform(0.25, 0.5))
+                pane[:n] = pane[:n] * 0.45 + _rgb(196, 190, 176) * 0.45
+            rgb[top + t : bot - t, a:b] = pane
+        if s.bar:
+            y = top + t + int(ph * s.bar)
+            rgb[y : y + max(1, t // 2 + 1), x0:x1] = frame
+    x0, x1 = (px(v) for v in HOUSE_GARAGE)
+    yy, xx = np.mgrid[0:h, 0 : x1 - x0]
+    sec, pan = h / 4.0, (x1 - x0) / 8.0
+    inner = (((xx % pan) > 0.14 * pan) & ((xx % pan) < 0.86 * pan)
+             & ((yy % sec) > 0.2 * sec) & ((yy % sec) < 0.8 * sec))  # fmt: skip
+    door = _shade(_rgb(98, 76, 60), np.where((yy % sec) < 1.0, 0.7, np.where(inner, 0.9, 1.0)))
+    door[inner & (yy < sec)] = _rgb(56, 62, 70)
+    rgb[:, x0:x1] = door
+    for x, colour in HOUSE_TRIM.values():
+        rgb[:, px(x - 12) : px(x + 12)] = _rgb(*colour)
+    return rgb
+
+
+def _ribbon_brick(shape, rng, colour: np.ndarray, px_per_m: float, panels: float) -> np.ndarray:
+    """Brick with a dark band of windows on every floor, broken by bays of grey metal panels
+    and glass: a hospital or office of the 2000s and 2010s."""
+    h, w = shape
+    rgb = _brick(shape, rng, colour, px_per_m, spread=0.05, windows=False)
+    _ribbon_windows(rgb, rng, px_per_m, _random_spans(w, rng, px_per_m, (0.8, 1.6), (4.0, 9.0)),
+                    sill_m=1.0, head_m=2.35, frame=_rgb(60, 60, 62), glass=_rgb(42, 50, 58),
+                    mullion_m=1.4)  # fmt: skip
+    grey = _shade(_rgb(150, 156, 160), 1.0 + 0.015 * _noise(shape, rng, 2.5))
+    top, bot = h - int(2.5 * px_per_m), h - int(0.9 * px_per_m)
+    grey[top:bot] = _shade(_rgb(72, 88, 98), 1.0 + 0.05 * _noise((bot - top, w), rng, 3.0))
+    grey[:, _periodic_x(w, 1.5 * px_per_m)[0] < 0.05] *= 0.8
+    x = rng.uniform(4.0, 8.0) * px_per_m
+    mean = 7.0 * (1.0 - panels) / max(panels, 0.05)
+    while x + 9.0 * px_per_m < w:
+        ww = rng.uniform(5.0, 9.0) * px_per_m
+        rgb[:, int(x) : int(x + ww)] = grey[:, int(x) : int(x + ww)]
+        x += ww + rng.uniform(0.7, 1.3) * mean * px_per_m
+    return rgb
+
+
 def _periodic_x(w: int, period_px: float) -> np.ndarray:
     """Column phase in [0, 1) for a pattern repeating a whole number of times across `w`."""
     n = max(1, int(round(w / period_px)))
@@ -992,6 +1125,12 @@ def _paint_band(s: BuildingStyle, shape: tuple[int, int], rng: np.random.Generat
         return _panel_glass(shape, rng, px_per_m)
     if n == "parking_deck":
         return _parking_deck(shape, rng, px_per_m)
+    if n == "house_windows":
+        return _house_windows(shape, rng)
+    if n == "ribbon_brown":
+        return _ribbon_brick(shape, rng, _rgb(104, 78, 64), px_per_m, panels=0.12)
+    if n == "ribbon_buff":
+        return _ribbon_brick(shape, rng, _rgb(214, 202, 178), px_per_m, panels=0.45)
     if n == "apartment_light":
         base = _precast_base(shape, rng, _rgb(204, 198, 186), px_per_m)
         return _apartment(shape, rng, base, px_per_m)

@@ -155,6 +155,9 @@ def flat_roof_kit(b: Building, seed: object) -> Kit | None:
                  "membrane")  # fmt: skip
     # Rooftop units in rows along the building.
     room = poly.buffer(-3.2)
+    for q in b.levels:  # Hook: geometry.roof_levels (higher parts stand on this roof)
+        room = room.difference(q.polygon.buffer(1.5))
+    shapely.prepare(room)
     units = 0 if b.use == "parking" else min(8, int(b.area_m2 / 260.0) + 1)
     ax = main_axis(b.ring, b.roof.long_axis)
     sx = np.array([-ax[1], ax[0]])

@@ -93,7 +93,7 @@ def test_categories_and_typical_heights():
 def test_front_door_faces_the_road_and_doors_fit_the_wall():
     # Road along X at z = 0; the house sits at z = 30..40, its road side is z = 30.
     fp = _fp("osm:w1", _rect(-8, 30, 16, 10))
-    b = _one(fp)
+    b = _one(fp, options=BuildingOptions(house_shapes=False))  # else: test_house_shapes
     n = b.front_normal
     assert n is not None and n @ np.array([0.0, -1.0]) > 0.99
     assert b.doors and all(d.edge == b.front_edge for d in b.doors)
@@ -365,13 +365,15 @@ def test_stores_industrial_and_houses_wear_their_own_skins():
 
 
 def test_one_tall_wing_adds_no_floors():
-    """Only the peak is measured (19 m), but five sixths of the roof is 11 m up."""
+    """Only the peak is measured (19 m), but five sixths of the roof is 11 m up: the wing stands
+    on it as a level of its own (`geometry.roof_levels`)."""
     from driftmaps.geometry.buildings import _floors
 
     office = _fp("nrcan:7", _rect(-60, 40, 120, 40), "nrcan", tags={"building": "office"},
                  lidar=True, peak_m=19.0)  # fmt: skip
     b = _one(office, canopy=lambda xz: np.where(xz[:, 0] > 40.0, 19.0, 11.0))
-    assert b.use == "office" and b.eave_h == pytest.approx(11.6, abs=0.1)
+    assert b.use == "office" and b.eave_h == pytest.approx(11.0 + b.parapet_m, abs=0.1)
+    assert [round(p.eave_y - b.ground_y - b.parapet_m) for p in b.levels] == [19]
     assert len(_floors(b)) - 1 == 3
     tall = _one(office, canopy=lambda xz: np.full(len(xz), 19.0))
     assert tall.eave_h == pytest.approx(19.0) and 3.6 <= np.diff(_floors(tall)).max() <= 4.8

@@ -64,6 +64,7 @@ import numpy as np
 import shapely
 
 from driftmaps.ac.furniture_textures import ADVISORY
+from driftmaps.geometry.driveway_clearance import free_spot, on_driveway
 from driftmaps.geometry.street_items import (
     HIGHWAY_RANK,
     SIGN_ADVISORY,
@@ -619,6 +620,21 @@ def _measured_near(it: StreetItem, existing: Sequence[StreetItem], group, radius
     return False
 
 
+def _beside_driveways(it: StreetItem, net, existing: Sequence[StreetItem]):
+    """The position of a street name post, off a driveway close to the corner; one that hangs
+    on a stop or yield sign stays there."""
+    x, y, z = it.position
+    lanes = getattr(net, "driveway_area", None)
+    if not on_driveway((x, z), lanes):
+        return it.position
+    hosts = [h.position for h in existing if h.kind in (SIGN_STOP, SIGN_YIELD)]
+    if any(math.hypot(h[0] - x, h[2] - z) < 0.5 for h in hosts):
+        return it.position
+    road = shapely.union_all([net.urban_base, net.polygons.get("asphalt")])
+    nx, nz = free_spot((x, z), it.facing, lanes, road)
+    return (nx, y, nz)
+
+
 def standard_signs(
     pl,
     net,
@@ -666,7 +682,9 @@ def standard_signs(
     snapped = []
     for it in out:
         if it.kind == SIGN_STREET_NAME:
-            pos = first.setdefault(it.ref, it.position)
+            if it.ref not in first:
+                first[it.ref] = _beside_driveways(it, net, existing)
+            pos = first[it.ref]
             it = dataclasses.replace(it, position=pos)
         snapped.append(it)
     for it in snapped:

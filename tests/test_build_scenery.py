@@ -639,6 +639,22 @@ def test_a_sign_on_a_driveway_moves_beside_it():
     signs = [PlannedItem("sign:stop", (2.5, 5.5), (1.0, 0.0)),
              PlannedItem("sign:stop", (9.0, 5.5), (1.0, 0.0))]  # fmt: skip
     a, b = _off_driveways(signs, net, [])
-    assert a.xz == (3.5, 5.5) and b is signs[1]
+    assert a.xz == (4.0, 5.5) and b is signs[1]  # 0.6 m clear or more, in steps of 0.5 m
     a, _ = _off_driveways(signs, net, [shapely.box(-1, 4, 4, 8)])  # a wider apron
-    assert a.xz == (4.5, 5.5)
+    assert a.xz == (5.0, 5.5)
+
+
+def test_the_street_names_stay_on_the_post_of_a_stop_sign_that_moves():
+    from types import SimpleNamespace
+
+    from driftmaps.build import _off_driveways
+    from driftmaps.geometry.network import PlannedItem
+
+    # Driveways side by side: no free place along the road, so a little away from it.
+    net = SimpleNamespace(driveways=[SimpleNamespace(polygon=shapely.box(-20, 4, 20, 6))],
+                          urban_base=shapely.box(-50, -4, 50, 4), polygons={})  # fmt: skip
+    signs = [PlannedItem("sign:street_name", (2.5, 5.5), (0.0, 1.0)),
+             PlannedItem("sign:stop", (2.5, 5.5), (1.0, 0.0))]  # fmt: skip
+    name, stop = _off_driveways(signs, net, [])
+    assert name.xz == stop.xz
+    assert net.driveways[0].polygon.distance(shapely.Point(stop.xz)) >= 0.6
