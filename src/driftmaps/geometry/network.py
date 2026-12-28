@@ -2948,7 +2948,7 @@ def _crossing_line(
     if j.route_s is not None:  # the route's own line also stops short of the through road
         centre_off.append((j.route_s - reach, j.route_s + reach))
     p0, p1 = ends
-    if np.linalg.norm(p1 - p0) < 1.0 or styles[0] == CENTRE_NONE:
+    if np.linalg.norm(p1 - p0) < 3.0 or styles[0] == CENTRE_NONE:
         return None, CENTRE_NONE
     # A quadratic curve through the junction node's side of the chord: straight for a
     # straight road, bending with it otherwise.

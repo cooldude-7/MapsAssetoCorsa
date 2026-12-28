@@ -21,12 +21,14 @@ the pieces of one street still meet.
 
 from __future__ import annotations
 
+import dataclasses
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.ndimage import grey_opening, median_filter, uniform_filter
+from scipy.signal import savgol_filter
 from scipy.spatial import cKDTree
 
 from driftmaps.geo.aerial import AerialError
@@ -68,6 +70,12 @@ SIDE_LANE_MAX_M = 3.1  # beyond a solid line and this narrow: bike, parking or s
 EDGE_WIDTH_M = 0.12
 MOUTH_M = 34.0
 GREEN_MIN_M = 6.0
+EDGE_MIN_M = 40.0  # an edge line shorter than this is a patch of gravel
+PALE_EDGE_M = 0.42  # a real edge line has more ground beside it
+YELLOW_FULL = 0.069  # just not a double line
+LINE_SMOOTH = 37  # rows of 0.5 m
+HOLD_M = 65.0  # an edge goes on as it was behind this much (cars queued at a signal)
+INHERIT_M = 90.0  # a piece of street this short between junctions is like its neighbours
 CLOSE_M = 1.15
 TRUST_SHARE = 0.45
 TRUST_WINDOW_M = 300.0
@@ -190,7 +198,12 @@ def _fill(v: np.ndarray, s: np.ndarray, reach: float) -> np.ndarray:
 
 
 def _good_tracks(
-    read: RoadRead, left: np.ndarray, right: np.ndarray, curbed: bool, free: np.ndarray
+    read: RoadRead,
+    left: np.ndarray,
+    right: np.ndarray,
+    curbed: bool,
+    free: np.ndarray,
+    two_way: bool = False,
 ) -> list[Track]:
     """The tracks that are paint: strong enough, inside the pavement, not its gutter."""
     out = []
@@ -220,7 +233,72 @@ def _good_tracks(
         hole = np.flatnonzero((st == 0) & np.isfinite(o) & free)
         st[hole] = st[painted[np.clip(np.searchsorted(painted, hole), 0, len(painted) - 1)]]
         out.append(Track(t.colour, o, t.paint & np.isfinite(o), st, t.height, t.width_m, t.dash))
-    return _apart(_joined(out, read.s, free))
+    if two_way and not curbed:
+        out = _open_road(out, left, right)
+    out = _apart(_joined(out, read.s, free))
+    for t in out:
+        t.offset[t.rows] = _straight(t.offset[t.rows])
+    return out
+
+
+def _open_road(tracks: list[Track], left: np.ndarray, right: np.ndarray) -> list[Track]:
+    """What the paint of a two-lane, two-way road without curbs can be (OTM Book 11): a yellow
+    line in the middle, which bleaches to near white, and with it at most one solid white
+    line along each edge, however worn; anything else is gravel, tar or polish."""
+    width = np.nanmedian(left + right) if np.isfinite(left + right).any() else 0.0
+    if not 0.0 < width < 11.5:
+        return tracks
+    mid = 0.5 * (left - right)
+    mid = np.where(np.isfinite(mid), mid, np.nanmedian(mid))
+    yellow = [t for t in tracks if t.colour == "yellow"]
+    edges = []
+    for t in sorted(tracks, key=lambda t: -len(t.rows)):
+        if t.colour == "yellow":
+            continue
+        i = t.rows
+        d = float(np.median(t.offset[i] - mid[i]))
+        dashed = np.mean(t.style[i][t.style[i] > 0] == 2) > 0.5
+        if abs(d) < (1.3 if dashed else 0.8) and t.height >= 0.06:
+            if any(np.mean(np.abs(o.offset[i] - t.offset[i]) < 1.5) > 0.3 for o in yellow):
+                continue  # (this line is known already)
+            h = min(t.height, YELLOW_FULL)
+            yellow.append(dataclasses.replace(t, colour="yellow", height=h))
+            continue
+        beyond = (left - t.offset) if d > 0 else (right + t.offset)
+        beyond = beyond[i][np.isfinite(beyond[i])]
+        if len(beyond) and np.median(beyond) < PALE_EDGE_M:
+            continue  # the pale, worn margin of the asphalt itself
+        if abs(d) > 2.2 and len(i) * 0.5 >= EDGE_MIN_M:
+            edges.append((abs(d), t))
+    has = np.zeros(len(left), bool)
+    for t in yellow:
+        has |= np.isfinite(t.offset)
+    out = list(yellow)
+    for _, t in sorted(edges, key=lambda e: e[0]):  # the innermost of each side first
+        i = t.rows
+        if has[i].mean() < 0.4:
+            continue
+        side = np.sign(np.nanmedian(t.offset))
+        taken = np.zeros(len(left), bool)
+        for o in out:
+            if o.colour == "white" and np.sign(np.nanmedian(o.offset)) == side:
+                taken |= np.isfinite(o.offset)
+        if taken[i].mean() > 0.3:
+            continue
+        out.append(dataclasses.replace(t, style=np.where(t.style > 0, 1, 0).astype(np.int8)))
+    return out
+
+
+def _straight(v: np.ndarray) -> np.ndarray:
+    """`v` (every 0.5 m along a road) as a line painter's truck draws it: without wiggles
+    shorter than some 30 m, the photo's reading being only good to a decimetre or two."""
+    n = len(v)
+    if n < 9:
+        return np.interp(np.arange(n), [0, n - 1], [v[0], v[-1]]) if n > 1 else v
+    w = min(n if n % 2 else n - 1, LINE_SMOOTH)
+    out = median_filter(v, size=min(w, 15), mode="nearest")
+    out = savgol_filter(out, w, 1, mode="interp")
+    return savgol_filter(out, w, 1, mode="interp")
 
 
 def _apart(tracks: list[Track]) -> list[Track]:
@@ -320,7 +398,7 @@ def fit_road(
     # -- edges -------------------------------------------------------------------------------
     e_l, e_r = read.left.copy(), read.right.copy()
     tracks = _good_tracks(read, e_l - CURB_BACK_M * curb, e_r - CURB_BACK_M * curb, mostly_curbed,
-                          free)  # fmt: skip
+                          free, two_way=not one.any())  # fmt: skip
     out_l = read.outside_left if read.outside_left is not None else np.zeros(len(r))
     out_r = read.outside_right if read.outside_right is not None else np.zeros(len(r))
     e_l = e_l - np.where(curb, CURB_BACK_M * (1 - np.clip(out_l, 0, 1)), 0.0)
@@ -331,7 +409,7 @@ def fit_road(
     # by paint alone (before an island). With the yellow in its middle instead, the photo is
     # older than the map (the two-way road that was rebuilt): no witness there.
     old = np.zeros(len(r), bool)
-    lines = [t for t in tracks if t.colour == "yellow" and one.any()]
+    lines = [t for t in tracks if t.colour == "yellow" and one.any() and len(t.rows) >= 60]
     for t in sorted(lines, key=lambda t: -np.nanmedian(t.offset)):  # the leftmost first
         mid = one & np.isfinite(t.offset) & (e_l - t.offset > 2.5) & (e_r + t.offset > 2.5)
         left = mid & (t.offset > 1.2) & (t.style > 0)
@@ -342,16 +420,25 @@ def fit_road(
     e_l[old], e_r[old] = np.nan, np.nan
     w = e_l + e_r
     want = 2 * at(half)
-    bad = ~free | ~np.isfinite(w) | (w < np.maximum(WIDTH_M[0], 0.6 * want))
+    bad = ~free | ~np.isfinite(w) | (w < np.maximum(WIDTH_M[0], np.where(one, 0.6, 0.82) * want))
     bad |= np.abs(e_l - e_r) > 2 * MAX_SHIFT_M
-    bad |= w > np.minimum(np.where(one, 17.5, WIDTH_M[1]), 2.4 * want + 1.0)
+    most = np.where(one, np.clip(want + 2.0, 17.5, 23.0), WIDTH_M[1])  # (six lanes one way)
+    bad |= w > np.minimum(most, 2.4 * want + 1.0)
+    # One edge only (the other hidden, or beyond the strip): the width goes on, it leads.
+    lone = free & ~old & (np.isfinite(e_l) != np.isfinite(e_r))
+    a_l, a_r = np.where(lone, e_l, np.nan), np.where(lone, e_r, np.nan)
     e_l[bad], e_r[bad] = np.nan, np.nan
     share = _mean((~bad).astype(float), r, 3 * EDGE_WINDOW_M) / np.maximum(
         _mean(free.astype(float), r, 3 * EDGE_WINDOW_M), 0.15)  # fmt: skip
     m_l, m_r = (_roll(e, r, EDGE_WINDOW_M, 0.3) for e in (e_l, e_r))
     gone = share < EDGE_SHARE
     m_l[gone], m_r[gone] = np.nan, np.nan
-    m_l, m_r = _fill(m_l, r, 45.0), _fill(m_r, r, 45.0)
+    held = _fill(m_l + m_r, r, HOLD_M)
+    a_l, a_r = (_roll(e, r, EDGE_WINDOW_M, 0.3) for e in (a_l, a_r))
+    for m, o, a in ((m_l, m_r, a_l), (m_r, m_l, a_r)):
+        k = np.isnan(m) & np.isnan(o) & np.isfinite(a) & (np.abs(2 * a - held) < 2 * MAX_SHIFT_M)
+        m[k], o[k] = a[k], held[k] - a[k]
+    m_l, m_r = _fill(m_l, r, HOLD_M), _fill(m_r, r, HOLD_M)
     k = np.isfinite(m_l) & np.isfinite(m_r)
     if k.any():  # a wide entrance is no lane: only what lasts longer than its mouth
         size = int(MOUTH_M / 0.5) | 1
@@ -494,7 +581,9 @@ def _paint(t: Track, r, s, fit: RoadFit, one, curbed: bool) -> list[PaintLine]:
     keep &= m < 0.5 * (fit.half[:-1] + fit.half[1:]) - inset
     if not keep.any():
         return []
-    if t.colour == "yellow":
+    if t.colour == "yellow":  # (one way: only ever along the left edge)
+        ow = np.interp(s, r, one.astype(float)) > 0.5
+        keep &= ~(ow & (off < fit.half - 1.2))[:-1]
         g = 0.12
         if t.height >= DOUBLE_HEIGHT and not one.mean() > 0.5:
             two, single = keep & solid, keep & ~solid
@@ -686,8 +775,6 @@ class PhotoRoads:
     def fit_route(self, geo, urban, tags, highway, oneway, keep_out) -> None:
         """The route's model (`geo.model`) with the photo's width and place; `keep_out` (N,)
         distance to what may not move (bridge decks, roundabouts), metres."""
-        import dataclasses
-
         m = geo.model
         s, xz, left = m.s, m.centre[:, [0, 2]], m.left[:, [0, 2]]
         ok = np.array([h in FIT_CLASSES and _paved(t) for h, t in zip(highway, tags, strict=True)])
@@ -850,7 +937,12 @@ class PhotoRoads:
             tags = [graph.ways[w].tags for w in r["ways"].tolist()]
             hw = [x.get("highway", "") for x in tags]
             fit = None
-            if hw[len(hw) // 2] in FIT_CLASSES and s[-1] >= 25.0 and _paved(tags[len(tags) // 2]):
+            main = hw[len(hw) // 2] in FIT_CLASSES and _paved(tags[len(tags) // 2])
+            if main and s[-1] < 25.0:  # a stub: as the road it belongs to (`_inherit`)
+                half = 0.5 * np.array([side_road_width(x) for x in tags], float)
+                no = np.zeros(len(s), bool)
+                fit = RoadFit(half, np.zeros(len(s)), no, no.copy())
+            elif main:
                 half = 0.5 * _mean(np.array([side_road_width(x) for x in tags]), s, 15.0)
                 mid = [tags[len(tags) // 2]] * len(s)
                 curbed = np.zeros(len(s), bool)
@@ -865,6 +957,9 @@ class PhotoRoads:
                 if r["end"][0] in ("ring", "route", "road"):
                     clear &= s < s[-1] - near
                 fit = self.read(s, xz, left, half, curbed, ow, clear, hw)
+                if fit is None:
+                    no = np.zeros(len(s), bool)
+                    fit = RoadFit(half.copy(), np.zeros(len(s)), no, no.copy())
             fits.append(fit)
         self._meet(raw, fits, geo, graph, route_tree, graph.ring_nodes)
         pts = np.concatenate([np.zeros((0, 2)), *self._used])
@@ -876,6 +971,7 @@ class PhotoRoads:
             for e, (kind, node) in ((0, r["start"]), (-1, r["end"])):
                 if kind in ("ring", "route", "road"):
                     ends[node].append((k, e))
+        _inherit(fits, geo, ends)
         move: dict[int, np.ndarray] = {}
         for node, legs in ends.items():
             if node in ring_nodes:
@@ -945,6 +1041,39 @@ class PhotoRoads:
                     if v is not None:
                         v += extra
                 f.shift = f.shift - extra
+
+
+def _inherit(fits, geo, ends) -> None:
+    """Short pieces between two junctions, where the photo shows no edges of their own, take
+    width and place from the pieces of the same street they continue."""
+    at = defaultdict(dict)
+    for legs in ends.values():
+        for k, e in legs:
+            at[k][e] = [leg for leg in legs if leg[0] != k]
+    for _ in range(3):  # (a chain of them)
+        found = []
+        for k, f in enumerate(fits):
+            if f is None or f.measured.any() or geo[k][0][-1] > INHERIT_M:
+                continue
+            got = {}
+            for e, legs in at[k].items():
+                for q, eq in legs:
+                    g = fits[q]
+                    dot = float(geo[k][2][e] @ geo[q][2][eq])
+                    if g is None or not g.measured[eq] or abs(dot) < 0.95:
+                        continue
+                    if abs(g.half[eq] - f.half[e]) < 2.5:
+                        side = np.sign(float(geo[k][3][e] @ geo[q][3][eq]))
+                        got[e] = (float(g.half[eq]), side * float(g.shift[eq]))
+            if got:
+                found.append((k, got.get(0) or got[-1], got.get(-1) or got[0]))
+        for k, a, b in found:
+            s = geo[k][0]
+            u = s / max(s[-1], 1e-6)
+            f = fits[k]
+            f.half = a[0] + (b[0] - a[0]) * u
+            f.shift = a[1] + (b[1] - a[1]) * u
+            f.measured = np.ones(len(s), bool)
 
 
 def _ease(d: np.ndarray, reach: float) -> np.ndarray:
