@@ -432,14 +432,15 @@ def _apart(tracks: list[Track]) -> list[Track]:
     for t in sorted(tracks, key=lambda t: -len(t.rows) * min(t.height, 0.12)):
         if t.colour == "white":
             i = t.rows
-            drop = False
+            drop, twins = False, 0
             for o in out:
                 d = np.abs(o.offset[i] - t.offset[i])
                 close = np.isfinite(d) & (d < CLOSE_M)
                 if o.colour != "white" or close.sum() < 0.4 * len(i):
                     continue
                 pair = close & (d > 0.4) & (o.style[i] == 1) & (t.style[i] == 1)
-                if pair.sum() < 0.55 * close.sum() or pair.sum() < 40:
+                twins += 1
+                if pair.sum() < 0.55 * close.sum() or pair.sum() < 40 or twins > 1:
                     drop = True
             if drop:
                 continue
