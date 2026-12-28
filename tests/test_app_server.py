@@ -719,6 +719,29 @@ def test_open_folder_only_opens_app_folders(env, monkeypatch):
     assert opened == [shared, shared]
 
 
+def test_install_gps(env):
+    from driftmaps import csp_modes
+
+    post = lambda: env.client.call("POST", "/api/install-gps", {})[:2]  # noqa: E731
+    status, body = post()
+    assert status == 409 and "Custom Shaders Patch" in body["error"]
+    (env.ac / "extension").mkdir()
+    dest = env.ac / "apps" / "lua" / "acmg-gps"
+    for _ in range(2):
+        status, body = post()
+        assert (status, body) == (200, {"ok": True, "app_id": "acmg-gps", "folder": str(dest)})
+    assert (dest / "acmg-gps.lua").is_file() and csp_modes.is_ours(dest)
+    written = {p for p in env.ac.rglob("*") if p.is_file()} - {env.ac / "acs.exe"}
+    assert all(p.is_relative_to(dest) for p in written)
+    assert [p.name for p in dest.parent.iterdir()] == ["acmg-gps"]
+    shutil.rmtree(dest)  # someone else's folder of that name is left alone
+    dest.mkdir()
+    status, body = post()
+    assert status == 409 and "wasn't put there by this app" in body["error"]
+    origin = {"Origin": "https://evil.example"}
+    assert env.client.call("POST", "/api/install-gps", {}, headers=origin)[0] == 403
+
+
 def test_install_touge(env, tmp_path):
     from driftmaps import csp_modes
 

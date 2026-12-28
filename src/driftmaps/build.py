@@ -61,6 +61,7 @@ Pipeline (PLAN §5.1-§5.5, docs/research/geo.md §1-§3, ac_format.md §2, §3,
    track folder is cleared, so a file kept inside the track folder survives a rebuild).
    A->B tracks are tagged "touge" and get `data/acmg_touge.json` (gates, grid and chase start
    for the Touge Battle CSP New Mode in `csp/new-modes/acmg-touge`, see `driftmaps.csp_modes`).
+   Every track gets `data/acmg_nav.json`, the road network for the GPS app (`nav_export`).
 
 **Loops** (a closed `Route`, PLAN §5.5 circuits): the centreline is smoothed as a closed
 curve (`geometry.road.closed_centreline`, no seam at the join), the height profile is fitted
@@ -1260,6 +1261,24 @@ def _touge_data(geo: TrackGeometry, dummies: _Dummies, track_id: str) -> dict:
             "chaser": pose(s_chase, _start_lanes(geo, offs, s_chase)[0]),
         },
     }
+
+
+def _nav_file(geo: TrackGeometry, osm_net, sc: _Scenery, places: Places | None, data_dir: Path):
+    """data/acmg_nav.json for the GPS app (`driftmaps.nav_export`); a failure is only logged."""
+    from driftmaps import nav_export
+
+    try:
+        ways = {w.id: w.tags for w in osm_net.ways} if osm_net is not None else {}
+        named = nav_export.nav_places(
+            geo.model, geo.s_a, geo.s_b, geo.closed, places, lambda p: _xz(geo.projection, p)
+        )
+        nav = nav_export.build_nav(
+            geo.model, geo.way_id, {**ways, **geo.route.ways}, geo.oneway, sc.network,
+            driving_side=geo.driving_side, places=named,
+        )  # fmt: skip
+        nav_export.write_nav(data_dir / nav_export.NAV_FILE, nav)
+    except Exception:
+        logging.getLogger(__name__).warning("no road network for the GPS app", exc_info=True)
 
 
 def _ai_line(geo: TrackGeometry, options: BuildOptions) -> tuple[AiLine, slice]:
@@ -3229,6 +3248,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             encoding="utf-8",
             newline="\n",
         )
+    # Hook: the road network for the in-game GPS (nav_export); never worth failing a build for.
+    _nav_file(geo, osm_net, sc, places_osm, data_dir)
     write_preview_png(ui_dir / "preview.png", [line], title=options.name)
     write_outline_png(ui_dir / "outline.png", [line])
     write_data_license(track_dir, keys, track_name=options.name, extra_notices=extra)
