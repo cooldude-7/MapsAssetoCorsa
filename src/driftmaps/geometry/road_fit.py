@@ -103,6 +103,17 @@ TRUST_SHARE = 0.45
 TRUST_WINDOW_M = 300.0
 WIGGLE_WINDOWS = (31, 81)  # stations of about 1 m
 WIGGLE_MOST_M = 0.5  # a map point is off by this much; a real bend by more
+JOIN_SLOPE = 0.035  # two pieces of a line further apart sideways than this are two lines
+LANE_GAP_M = 0.6  # a line that comes nearer to a stronger one than this ends there
+SHORT_LINE_M = 12.0  # no line, and no change from solid to dashed and back, is shorter
+HOLD_LINES_M = 120.0  # lines go on beside queued cars and under trees up to the junction
+LEAST_USE_M = 60.0
+SWING_M = 40.0
+STORAGE_M = 90.0  # lane lines are solid this far before a junction
+MATCH_M = 1.2  # the rule's line and the photo's this near are one line
+EASE_STATIONS = 30  # of about 1 m
+PAINTED_M, PAINTED_HEIGHT = 60.0, 0.07
+SITE_LEAST_M, SITE_SURE = 120.0, 0.0165
 MEDIAN_CELL_M = 0.5
 MEDIAN_WINDOW_M = 8.0
 
@@ -262,8 +273,9 @@ def _good_tracks(
     if two_way and not curbed:
         out = _open_road(out, left, right)
     out = [t for t in _joined(out, read.s, free) if not _askew(t)]
-    out = _no_wear(_apart(out), left, right)
+    out = _uncrossed(_no_wear(_apart(out), left, right), two_way)
     for t in out:
+        _calm(t)
         t.offset[t.rows] = _straight(t.offset[t.rows])
     return out
 
@@ -430,6 +442,73 @@ def _straight(v: np.ndarray) -> np.ndarray:
     return savgol_filter(out, w, 1, mode="interp")
 
 
+def _calm(t: Track) -> None:
+    """No few metres of solid line inside a dashed one, or the reverse: a car, a patch."""
+    i = t.rows
+    st = t.style[i]
+    cut = np.flatnonzero(np.diff(st)) + 1
+    runs = list(zip([0, *cut], [*cut, len(st)], strict=True))
+    for (a0, _), (a, b), (c, _) in zip(runs[:-2], runs[1:-1], runs[2:], strict=True):
+        if st[a0] == st[c] > 0 and st[a] > 0 and (b - a) * 0.5 < SHORT_LINE_M:
+            st[a:b] = st[a0]
+    t.style[i] = st
+
+
+def _uncrossed(tracks: list[Track], two_way: bool = False) -> list[Track]:
+    """Painted lines never cross, and never run into each other but where a lane begins. A
+    track through the dashes of two or three lanes does: of two such lines the one that is
+    strong and runs along with the others stays, the other keeps its longest part on one side."""
+    if len(tracks) < 2:
+        return tracks
+    n = len(tracks[0].offset)
+    slope = np.full((len(tracks), n), np.nan)
+    for k, t in enumerate(tracks):
+        i = t.rows
+        if len(i) > 8:
+            w = min(41, len(i) - (len(i) + 1) % 2)
+            slope[k, i] = savgol_filter(t.offset[i], w, 1, deriv=1, delta=0.5, mode="interp")
+    score = []
+    for k, t in enumerate(tracks):
+        others = np.delete(slope, k, axis=0)
+        i = t.rows
+        some = np.isfinite(others[:, i]).any(axis=0)
+        odd = 0.0
+        if some.any():
+            i = i[some]
+            odd = float(np.nanmean(np.abs(slope[k, i] - np.nanmedian(others[:, i], axis=0))))
+        strong = len(t.rows) ** 0.5 * min(t.height, 0.12)
+        solid = (t.style == 1).sum() / max(len(t.rows), 1)
+        score.append(strong * (0.4 + solid) / (1.0 + (odd / 0.02) ** 2))
+    out: list[Track] = []
+    # The yellow one is sure: beside it the pale edge of a median is read as white.
+    first = [two_way and t.colour == "yellow" for t in tracks]
+    for k in sorted(range(len(tracks)), key=lambda k: (first[k], score[k]), reverse=True):
+        t = tracks[k]
+        for o in out:
+            d = o.offset - t.offset
+            both = np.isfinite(d)
+            if not both.any():
+                continue
+            here = np.where(np.isfinite(d), d, 0.0)
+            crosses = (here[both] > 0.1).any() and (here[both] < -0.1).any()
+            near = np.isfinite(d) & (np.abs(d) < (CLOSE_M if crosses else LANE_GAP_M))
+            pair = (np.abs(d) > 0.4) & (o.style == 1) & (t.style == 1)
+            near &= crosses | ~pair
+            if t.colour != o.colour and not crosses:
+                continue
+            if not near.any() and not crosses:
+                continue
+            parts = [~near & ~(here < 0), ~near & ~(here > 0)] if crosses else [~near]
+            got = [_only(t, p) for p in parts]
+            got = [g for g in got if g is not None and len(g.rows) * 0.5 >= SHORT_LINE_M]
+            t = max(got, key=lambda g: len(g.rows), default=None)
+            if t is None:
+                break
+        if t is not None:
+            out.append(t)
+    return out
+
+
 def _third(t: Track, others: list[Track]) -> bool:
     """A second reading of one of two lines side by side: there are never three."""
     d = [np.abs(o.offset[t.rows] - t.offset[t.rows]) for o in others if o.colour == "white"]
@@ -507,11 +586,13 @@ def _joined(tracks: list[Track], s: np.ndarray, free: np.ndarray) -> list[Track]
                 gap = s[rb[0]] - s[ra[-1]]
                 if a == b or out[b].colour != out[a].colour or not -2.0 < gap <= BRIDGE_M:
                     continue
-                na, nb = ra[-20:], rb[:20]
+                na, nb = ra[-30:], rb[:30]
                 ga = np.polyfit(s[na], out[a].offset[na], 1)[0] if len(na) > 5 else 0.0
                 gb = np.polyfit(s[nb], out[b].offset[nb], 1)[0] if len(nb) > 5 else 0.0
                 d = out[b].offset[rb[0]] - out[a].offset[ra[-1]]
                 off = abs(d - 0.5 * (ga + gb) * gap)
+                if abs(d) > 0.35 + JOIN_SLOPE * max(gap, 0.0):
+                    continue
                 if off < 0.35 + 0.01 * max(gap, 0) and (best is None or off < best[0]):
                     best = (off, b)
             if best is not None:
@@ -597,6 +678,7 @@ def fit_road(
         k = np.isnan(m) & np.isnan(o) & np.isfinite(a) & (np.abs(2 * a - held) < 2 * MAX_SHIFT_M)
         m[k], o[k] = a[k], held[k] - a[k]
     m_l, m_r = _fill(m_l, r, HOLD_M), _fill(m_r, r, HOLD_M)
+    m_l, m_r = _hold(m_l, old), _hold(m_r, old)
     k = np.isfinite(m_l) & np.isfinite(m_r)
     if k.any():  # a wide entrance is no lane: only what lasts longer than its mouth
         size = int(MOUTH_M / 0.5) | 1
@@ -613,7 +695,8 @@ def fit_road(
         window = TRUST_WINDOW_M if r[-1] - r[0] > 2.5 * TRUST_WINDOW_M else 1e6
         far = _mean((seen & free).astype(float), r, window)
         far = far / np.maximum(_mean(free.astype(float), r, window), 1e-6)
-        site = one & ((far < TRUST_SHARE) | _cluttered(tracks, r) | _unbuilt(read))
+        site = one & ((far < TRUST_SHARE) | _cluttered(tracks, r)
+                      | _unbuilt(read))  # fmt: skip
         if (known & site).any():  # nor for its width: the rule's
             known &= ~site
             f_l, f_r = (_mean(_mean(np.where(known, m, h0), r, FADE_M), r, 12.0)
@@ -647,12 +730,243 @@ def fit_road(
     wide = _mean(ok.astype(float), r, 2 * USE_WINDOW_M)
     v2 = _mean(((yellow | white) & ok).astype(float), r, 2 * USE_WINDOW_M) / np.maximum(wide, 1e-6)
     use |= clearly & (wide > 0.6) & (v2 < NONE_SHARE) & ~one & ~curb
+    _along_road(tracks, free, np.where(known, (m_l - m_r) / 2, np.nan), (f_l - f_r) / 2)
+    _mid_block(tracks, free)
+    use = _go_on(tracks, use, known & ~old, (f_l - f_r) / 2)
+    _reach_junction(tracks, free, f_l, f_r, known & use)
+    for t in tracks:
+        t.offset[t.rows] = _straight(t.offset[t.rows])
     fit.use = pick(use.astype(float)) > 0.5
     fit.lines = [p for t in tracks for p in _paint(t, r, s, fit, one, mostly_curbed)]
-    fit.lines = _beside_yellow(fit.lines)
+    fit.lines = _no_stubs(_beside_yellow(fit.lines), s)
     fit.lines = _beside_green(fit.lines, _green(read, s, fit))
     _travelled(fit, tracks, r, s, oneway)
     return fit
+
+
+def _gaps(there: np.ndarray, most_m: float) -> list[tuple[int, int]]:
+    """The stretches [a, b) of rows without `there`, up to `most_m` long, that begin or end
+    where it is there."""
+    d = np.diff(np.concatenate([[1], there.astype(np.int8), [1]]))
+    out = zip(np.flatnonzero(d == -1), np.flatnonzero(d == 1), strict=True)
+    return [(a, b) for a, b in out
+            if (b - a) * 0.5 <= most_m and (a > 0 or b < len(there))]  # fmt: skip
+
+
+def _hold(m: np.ndarray, old: np.ndarray) -> np.ndarray:
+    """An edge hidden up to the junction (trees, a queue at the signal) goes on as it was: no
+    street narrows just before its lights."""
+    m, there = m.copy(), np.isfinite(m)
+    for a, b in _gaps(there, HOLD_LINES_M):
+        if not old[a:b].any():
+            m[a:b] = np.interp(np.arange(a, b), np.flatnonzero(there), m[there])
+    return m
+
+
+def _along_road(
+    tracks: list[Track], free: np.ndarray, read_mid: np.ndarray, mid: np.ndarray
+) -> None:
+    """The lines where the photo's other marks or the road itself mislead. `read_mid`: the
+    road's middle where its edges were read, else NaN; `mid`: the middle of the road built.
+
+    - The built road goes over to the mapped one where the photo's ends: its lines with it.
+    - Where a road bends away from the mapped one beyond its last edges, all its lines drift
+      together: they stay along the held edges.
+    - Across a junction and at its mouth, crosswalk bars and turning traffic's wear pull a line
+      aside: there it runs as before and behind it."""
+    seen = np.flatnonzero(np.isfinite(read_mid))
+    if len(seen):
+        full = np.arange(len(mid))
+        real = np.interp(full, seen, _mean(read_mid[seen], seen * 0.5, 12.0))
+        for t in tracks:
+            t.offset += mid - real
+        gaps = [(np.arange(seen[-1] + 1, len(mid)), seen[-1]), (np.arange(seen[0])[::-1], seen[0])]
+        for k, e in gaps:
+            there = [t for t in tracks if np.isfinite(t.offset[e])]
+            if not len(k) or len(there) < 2:
+                continue
+            v = np.array([t.offset[k] - mid[k] - t.offset[e] + mid[e] for t in there])
+            m = int((np.isfinite(v).sum(axis=0) >= 2).cumprod().sum())
+            if not m:
+                continue
+            v = v[:, :m]
+            few = np.isfinite(v).sum(axis=0) < 3
+            least = v[np.nanargmin(np.abs(v), axis=0), np.arange(m)]
+            drift = np.where(few, least, np.nanmedian(v, axis=0))
+            drift = _mean(np.concatenate([drift, np.full(len(k) - m, drift[-1])]), k * 0.5
+                          if len(k) < 2 or k[1] > k[0] else -k * 0.5, 6.0)  # fmt: skip
+            for t in tracks:
+                t.offset[k] -= drift
+    drift = _together(tracks, mid)
+    for t in tracks:
+        t.offset -= drift
+    for t in tracks:
+        i = t.rows
+        good = i[free[i]]
+        if len(good) < 12 or len(good) == len(i):
+            continue
+        v = t.offset - mid
+        at = median_filter(v[good], 9, mode="nearest")
+        bad = i[~free[i]]
+        inside = bad[(bad > good[0]) & (bad < good[-1])]
+        t.offset[inside] = np.interp(inside, good, at) + mid[inside]
+        for k, near in ((bad[bad > good[-1]], good[-60:]), (bad[bad < good[0]], good[:60])):
+            if not len(k) or len(near) < 30:
+                continue
+            g, c = np.polyfit(near * 0.5, v[near], 1)
+            if abs(g) < 0.02:  # (else a lane that begins or ends here)
+                way = c + g * k * 0.5
+                t.offset[k] = np.clip(v[k], way - 0.15, way + 0.15) + mid[k]
+
+
+def _together(tracks: list[Track], mid: np.ndarray) -> np.ndarray:
+    """(N,) how far all lines swing to one side of the built road and back within some 100 m:
+    there the road itself does, and what was built (`mid`) is smoother."""
+    n = len(mid)
+    if len(tracks) < 2 or n < 40:
+        return np.zeros(n)
+    v = np.array([np.diff(t.offset - mid, append=np.nan) for t in tracks])
+    live = np.isfinite(v).sum(axis=0)
+    slope = np.zeros(n)
+    two, more = live == 2, live > 2
+    if two.any():
+        lo, hi = np.nanmin(v[:, two], axis=0), np.nanmax(v[:, two], axis=0)
+        slope[two] = np.maximum(lo, 0.0) + np.minimum(hi, 0.0)
+    if more.any():
+        slope[more] = np.nanmedian(v[:, more], axis=0)
+    d = np.concatenate([[0.0], np.cumsum(slope)[:-1]])
+    return d - gaussian_filter1d(d, min(SWING_M / 0.5, n / 4), mode="nearest")
+
+
+def _mid_block(tracks: list[Track], free: np.ndarray) -> None:
+    """A dashed line is solid only on the way to a junction; elsewhere worn paint and cracks
+    fill its gaps."""
+    at = np.flatnonzero(~free)
+    if not len(at):
+        return
+    k = np.arange(len(free))
+    j = np.searchsorted(at, k)
+    d = np.minimum(np.abs(at[np.clip(j, 0, len(at) - 1)] - k), np.abs(at[np.maximum(j - 1, 0)] - k))
+    for t in tracks:
+        i = t.rows
+        if t.colour == "white" and t.dash and (t.style[i] == 2).mean() > 0.3:
+            t.style[i[(d[i] * 0.5 > STORAGE_M) & (t.style[i] == 1)]] = 2
+
+
+def _reach_junction(
+    tracks: list[Track], free: np.ndarray, left: np.ndarray, right: np.ndarray, known: np.ndarray
+) -> None:
+    """A lane line lost in a shadow or under cars just before or behind a junction reaches it,
+    if there is a lane's room on both its sides all the way."""
+    n = len(free)
+    for t in tracks:
+        if t.colour != "white":
+            continue
+        i = t.rows
+        for e, step, last in ((i[-1], 1, i[-30:]), (i[0], -1, i[:30])):
+            k = np.arange(e + step, e + step * int(TO_JUNCTION_M / 0.5), step)
+            k = k[(k >= 0) & (k < n)]
+            stop = np.flatnonzero(~free[k])
+            if not free[e] or not len(stop) or len(last) < 12:
+                continue
+            k = k[: stop[0] + 1]
+            v = float(np.median(t.offset[last] - 0.5 * (left - right)[last]))
+            way = v + 0.5 * (left - right)[k]
+            room = np.minimum(left[k] - way, right[k] + way)
+            for o in tracks:
+                if o is not t:
+                    d = np.abs(o.offset[k] - way)
+                    room = np.minimum(room, np.where(np.isfinite(d), d, np.inf))
+            if not known[k].all() or (room < LANE_MIN_M + 0.2).any():
+                continue
+            t.offset[k] = way
+            t.style[k] = int(np.bincount(t.style[last]).argmax())
+
+
+def _go_on(tracks: list[Track], use: np.ndarray, known: np.ndarray, mid: np.ndarray) -> np.ndarray:
+    """`use`, with the stretches up to the junction (or to where the lines are seen again) on
+    which cars or shadows hide them: the lines go on along the road there. Changing to the
+    rules' lanes for the last metres would shift every line sideways."""
+    use = use.copy()
+    n = len(use)
+    for a, b in _gaps(use, HOLD_LINES_M):
+        if known[a:b].mean() < 0.6:
+            continue
+        ends = []
+        for e, k in ((a, np.arange(max(a - 40, 0), a)), (b, np.arange(b, min(b + 40, n)))):
+            at = []
+            for t in tracks:
+                on = k[np.isfinite(t.offset[k]) & (t.style[k] > 0)]
+                if len(on) >= 14 and abs(on - e).min() < 14:
+                    at.append((t, float(np.median((t.offset - mid)[on])),
+                               int(np.bincount(t.style[on]).argmax())))  # fmt: skip
+            ends.append(at)
+        before, after = ends
+        if not before and not after:
+            continue
+        new: list[tuple[Track, np.ndarray, np.ndarray, int]] = []
+        used: set[int] = set()
+        for t, v, st in before or after:
+            i = t.rows
+            mate = [x for x in after if before and x[0].colour == t.colour
+                    and abs(x[1] - v) < MATCH_M and id(x[0]) not in used]  # fmt: skip
+            if mate:
+                x = min(mate, key=lambda x: (x[0] is not t, abs(x[1] - v)))
+                used.add(id(x[0]))
+                k = np.arange(i[-1] + 1, x[0].rows[0]) if x[0] is not t else i[:0]
+                w = np.interp(k, [i[-1], x[0].rows[0]], [v, x[1]]) if len(k) else np.zeros(0)
+            elif before and after:
+                continue
+            else:  # up to the end of the gap
+                k = np.arange(i[-1] + 1, b) if before else np.arange(a, i[0])
+                w = np.full(len(k), v)
+            new.append((t, k, w, st))
+        if not new:
+            continue
+        held = {id(t) for t, *_ in new} | used
+        for t in tracks:  # what the photo does show here, unless it is one of these lines
+            if id(t) in held:
+                continue
+            for h, k, w, _ in new:
+                line = np.where(np.isfinite(h.offset), h.offset - mid, np.nan)
+                line[k] = w
+                d = np.abs(t.offset - mid - line)
+                close = np.isfinite(d) & (d < lanes_mod.BIKE_LANE_M)
+                close[:a], close[b:] = False, False
+                if close.any():
+                    t.offset[a:b], t.style[a:b], t.paint[a:b] = np.nan, 0, False
+        for t, k, w, st in new:
+            t.offset[k] = w + mid[k]
+            t.style[k] = st
+            if t.dash is None and st == 2:
+                t.dash = (3.0, 6.0, 0.0)
+        use[a:b] = True
+    tracks[:] = [t for t in tracks if len(t.rows)]
+    d = np.diff(np.concatenate([[0], use.astype(np.int8), [0]]))
+    for a, b in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1), strict=True):
+        if (b - a) * 0.5 < LEAST_USE_M and a > 0 and b < n:
+            use[a:b] = False  # an island of other lanes in the rules' ones
+    return use
+
+
+def _no_stubs(lines: list[PaintLine], s: np.ndarray) -> list[PaintLine]:
+    """Without the pieces of line shorter than `SHORT_LINE_M` that continue no other one."""
+    out = []
+    for p in lines:
+        keep = p.keep.copy()
+        i = np.flatnonzero(keep)
+        for g in np.split(i, np.flatnonzero(s[i[1:]] - s[i[:-1] + 1] > SHORT_LINE_M + 1.0) + 1):
+            if not len(g) or s[g[-1] + 1] - s[g[0]] >= SHORT_LINE_M:
+                continue
+            a, b = np.searchsorted(s, [s[g[0]] - 10.0, s[g[-1] + 1] + 10.0])
+            c = slice(a, min(b, len(keep)))
+            joins = any(q is not p and q.colour == p.colour
+                        and (q.keep[c] & (np.abs(q.offset - p.offset[g[0]])[:-1][c] < 0.4)).any()
+                        for q in lines)  # fmt: skip
+            if not joins:
+                keep[g] = False
+        out.append(PaintLine(p.colour, p.offset, p.width, keep, p.role))
+    return [p for p in out if p.keep.any()]
 
 
 def _seen_lines(tracks: list[Track]) -> np.ndarray:
@@ -676,8 +990,27 @@ def _unbuilt(read: RoadRead) -> np.ndarray:
         curbs = np.nan_to_num(np.minimum(read.outside_left, read.outside_right))
         near &= _mean(curbs, read.s, 100.0) < 0.5
     near |= rough > SITE_ROUGH
-    joined, _ = label(near)
-    return near & np.isin(joined, np.unique(joined[rough > SITE_ROUGH]))
+    joined, n = label(near)
+    out = near & np.isin(joined, np.unique(joined[rough > SITE_ROUGH]))
+    paint = _painted(read.tracks)
+    for j in range(1, n + 1):
+        i = np.flatnonzero(joined == j)
+        # Lines under a queue, on cracked concrete, in the shadows of trees: no site.
+        if paint[i].mean() > 0.4 and (len(i) * 0.5 < SITE_LEAST_M or rough[i].max() < SITE_SURE):
+            out[i] = False
+    return out
+
+
+def _painted(tracks: list[Track]) -> np.ndarray:
+    """(N,) beside a long, clear lane line: a road in use, however rough it looks (cracked
+    concrete, a queue at a signal, the shadows of trees)."""
+    out = np.zeros(len(tracks[0].offset) if tracks else 1, bool)
+    for t in tracks:
+        i = t.rows
+        regular = (t.style[i] == 1) | ((t.style[i] == 2) & bool(t.dash))
+        if len(i) * 0.5 >= PAINTED_M and t.height >= PAINTED_HEIGHT and regular.mean() > 0.6:
+            out[i[0] : i[-1] + 1] = True
+    return out
 
 
 def _cluttered(tracks: list[Track], r: np.ndarray) -> np.ndarray:
@@ -904,7 +1237,7 @@ def apply_layout(layout: RoadLanes, fit: RoadFit | None) -> RoadLanes:
                 cnt[i] = count[i]
     lw = (hi - lo) / np.maximum(nf + nb, 1)
     return RoadLanes(nf, nb, lw, centre, layout.half_width, tf, tb, layout.tagged | known,
-                     layout.right_hand, lo, hi, c_lo, c_hi)  # fmt: skip
+                     layout.right_hand, lo, hi, c_lo, c_hi, fit.lines)  # fmt: skip
 
 
 def merge_lines(rule: Sequence[PaintLine], fit: RoadFit | None) -> list[PaintLine]:
@@ -912,9 +1245,42 @@ def merge_lines(rule: Sequence[PaintLine], fit: RoadFit | None) -> list[PaintLin
     if fit is None:
         return list(rule)
     seg = fit.use[:-1] & fit.use[1:]
+    rule = _eased(rule, fit)
     out = [PaintLine(p.colour, p.offset, p.width, p.keep & ~seg, p.role) for p in rule]
     out += [PaintLine(p.colour, p.offset, p.width, p.keep & seg, p.role) for p in fit.lines]
     return [p for p in (_on_road(p, fit) for p in out) if p.keep.any()]
+
+
+def _eased(rule: Sequence[PaintLine], fit: RoadFit) -> list[PaintLine]:
+    """The rules' lines, led to the photo's lines where these take over: no step sideways."""
+    out = [dataclasses.replace(p, offset=np.array(p.offset, float)) for p in rule]
+    n = len(fit.use)
+    k = np.arange(n)
+    for c in np.flatnonzero(np.diff(fit.use.astype(np.int8))):
+        seen, other = (c + 1, c) if fit.use[c + 1] else (c, c + 1)
+        side = 1 if seen > other else -1
+        near = np.clip(np.arange(1, 13) * side + other, 0, n - 2)
+        at = [(p.colour, p.offset[seen]) for p in fit.lines if p.keep[near].any()]
+        ease = np.clip(1.0 - np.abs(k - other) / EASE_STATIONS, 0.0, 1.0)
+        ease = np.where((k - other) * side <= 0, ease * ease * (3 - 2 * ease), 0.0)
+        ease = np.where(fit.use, 0.0, ease)
+        ease[seen] = 1.0  # the segment between the two
+        yellow = [v for colour, v in at if colour == "yellow"]
+        mine = [p for p in out if p.colour == "yellow" and p.keep[np.clip(other - 6, 0, n - 2):
+                                                                  other + 6].any()]  # fmt: skip
+        if yellow and mine:
+            d = float(np.mean(yellow) - np.mean([p.offset[other] for p in mine]))
+            if abs(d) < MATCH_M:
+                for p in mine:
+                    p.offset += d * ease
+        for p in out:
+            whites = [v for colour, v in at if colour == "white"]
+            if p.colour != "white" or not whites:
+                continue
+            d = min((v - p.offset[other] for v in whites), key=abs)
+            if abs(d) < MATCH_M:
+                p.offset += d * ease
+    return out
 
 
 def _on_road(p: PaintLine, fit: RoadFit) -> PaintLine:
@@ -1013,6 +1379,7 @@ class PhotoRoads:
         m = geo.model
         s, xz, left = m.s, m.centre[:, [0, 2]], m.left[:, [0, 2]]
         ok = np.array([h in FIT_CLASSES and _paved(t) for h, t in zip(highway, tags, strict=True)])
+        lined = ok.copy()  # a bridge deck stays where it is, but has the photo's lines
         ok &= keep_out > 5.0
         free = np.clip((np.asarray(keep_out, float) - 5.0) / 30.0, 0.0, 1.0)
         level = free * straighten(xz, left)
@@ -1030,7 +1397,7 @@ class PhotoRoads:
             f = None
             if ok[c].any() and s[b - 1] - s[a] >= 25.0:
                 f = self.read(s[c], xz[c], left[c], m.half_width[c], np.asarray(urban, bool)[c],
-                              ow[c], (ok & (near > NODE_CLEAR_M))[c], highway[c])  # fmt: skip
+                              ow[c], (lined & (near > NODE_CLEAR_M))[c], highway[c])  # fmt: skip
             fits.append((f, a, b))
         if all(f is None for f, _, _ in fits):
             geo.model = dataclasses.replace(m, centre=m.centre + m.left * level[:, None])
@@ -1050,13 +1417,8 @@ class PhotoRoads:
             u = np.exp(-(((s - s[c]) / STEP_EASE_M) ** 2))
             for v in (half, shift):
                 v += u * (gaussian_filter1d(v, 0.5 * STEP_EASE_M / step) - v)
-        for p in fit.lines:
-            p.offset = p.offset + fit.shift - shift
-        for v in (fit.lo, fit.hi, fit.c_lo, fit.c_hi):
-            if v is not None:
-                v += fit.shift - shift
         fit.half, fit.shift = half, shift
-        fit.use &= ok
+        fit.use &= lined
         self._used.append(xz[fit.use])
         fit.measured &= w > 0.5
         shift = shift + level
@@ -1308,14 +1670,8 @@ class PhotoRoads:
                 if not any(r.get("deck", (False, False))):
                     now = now + left * straighten(now, left)[:, None]
                 r["xz"] = now
-            if f is not None:  # the lines stay where the photo shows them
-                extra = f.shift - np.einsum("ij,ij->i", off, left)
-                for p in f.lines:
-                    p.offset = p.offset + extra
-                for v in (f.lo, f.hi, f.c_lo, f.c_hi):
-                    if v is not None:
-                        v += extra
-                f.shift = f.shift - extra
+            if f is not None:  # its lines went with it: they run along its edges
+                f.shift = np.einsum("ij,ij->i", off, left)
 
 
 def _open_out(fits, geo, two: tuple[int, int], half: tuple[int, int]) -> None:

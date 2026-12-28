@@ -16,8 +16,15 @@ from driftmaps.geometry.road_fit import (
     RoadFit,
     _apart,
     _beside_green,
+    _calm,
+    _go_on,
+    _hold,
     _inherit,
+    _no_stubs,
     _open_out,
+    _painted,
+    _together,
+    _uncrossed,
     apply_layout,
     fit_road,
     merge_lines,
@@ -421,3 +428,109 @@ def test_real_bends_stay_where_they_are(radius):
     xz = np.concatenate([before, arc, after])
     assert np.abs(straighten(xz, _left(xz))).max() < 0.6  # where the bend starts at once
     assert np.abs(straighten(arc, _left(arc))).max() < 0.1
+
+
+ROWS = 400  # 200 m
+
+
+def line(offset, a=0, b=ROWS, *, style=1, height=0.1, colour="white", dash=None) -> Track:
+    """A track on the rows a..b of 200 m of road."""
+    on = (np.arange(ROWS) >= a) & (np.arange(ROWS) < b)
+    off = np.where(on, np.broadcast_to(np.asarray(offset, float), ROWS), np.nan)
+    return Track(colour, off, on, np.where(on, style, 0).astype(np.int8), height, 0.12, dash)
+
+
+def test_lines_never_cross():
+    """A track that hops from one lane's dashes to the next one's crosses a real line."""
+    ramp = np.clip((np.arange(ROWS) - 150) / 60.0, 0, 1) * 3.6
+    tracks = [line(3.4), line(1.6), line(-0.4 + ramp, style=2, height=0.06)]
+    out = _uncrossed(tracks)
+    assert sum(len(t.rows) for t in out[:3]) >= 2 * ROWS
+    for i, a in enumerate(out):
+        for b in out[:i]:
+            d = a.offset - b.offset
+            d = d[np.isfinite(d)]
+            assert (d > 0.2).all() or (d < -0.2).all()
+
+
+def test_the_yellow_line_stays_whole_beside_a_false_white_one():
+    bay = np.clip((np.arange(ROWS) - 100) / 80.0, 0, 1) * 3.3
+    out = _uncrossed([line(1.0, height=0.12), line(-1.0 + bay, colour="yellow", height=0.05)], True)
+    yellow = [t for t in out if t.colour == "yellow"]
+    assert len(yellow) == 1 and len(yellow[0].rows) == ROWS
+
+
+def test_a_few_solid_metres_in_a_dashed_line_are_none():
+    t = line(0.0, style=2)
+    t.style[200:212] = 1  # a car
+    _calm(t)
+    assert (t.style == 2).all()
+    t.style[300:] = 1  # solid on the way to the junction
+    _calm(t)
+    assert (t.style[300:] == 1).all()
+
+
+def test_the_road_keeps_its_width_and_lines_up_to_the_lights():
+    """Cars waiting at a signal hide the last 50 m: the road does not narrow there, and its
+    lines do not change to the rules' lanes."""
+    m = np.full(ROWS, 7.0)
+    m[300:] = np.nan
+    assert _hold(m, np.zeros(ROWS, bool)) == pytest.approx(np.full(ROWS, 7.0))
+    use = np.arange(ROWS) < 300
+    tracks = [line(1.8, 0, 300), line(-1.8, 0, 300)]
+    out = _go_on(tracks, use, np.ones(ROWS, bool), np.zeros(ROWS))
+    assert out.all()
+    for t, o in zip(tracks, (1.8, -1.8), strict=True):
+        assert t.offset == pytest.approx(np.full(ROWS, o), abs=0.05) and (t.style > 0).all()
+
+
+def test_all_lines_swinging_together_is_the_road():
+    swing = 1.5 * np.exp(-(((np.arange(ROWS) - 200) / 40.0) ** 2))
+    mid = np.zeros(ROWS)
+    both = _together([line(1.8 + swing), line(-1.8 + swing)], mid)
+    assert np.ptp((swing - both)[20:-20]) < 0.75 * np.ptp(swing)
+    bay = np.clip((np.arange(ROWS) - 150) / 80.0, 0, 1) * 3.3  # one line moves over: a turn bay
+    assert np.abs(_together([line(1.8), line(-1.8 + bay)], mid)).max() < 0.1
+
+
+def test_scraps_of_line_go_and_a_line_that_continues_stays():
+    s = np.arange(0.0, 200.0, 2.0)
+    k = np.arange(len(s) - 1)
+
+    def piece(o, a, b):
+        return PaintLine("white", np.full(len(s), o), 0.1, (k >= a) & (k < b), "lane")
+
+    out = _no_stubs([piece(1.0, 0, 40), piece(1.0, 42, 45), piece(-2.0, 60, 63)], s)
+    assert [p.offset[0] for p in out] == [1.0, 1.0]
+
+
+def test_the_rules_lines_lead_into_the_photos():
+    s, fit = fitted(COLLECTOR)
+    n = len(s)
+    fit.use[: n // 2] = False
+    seen = near(fit, "yellow")[0]
+    rule = [PaintLine("yellow", np.full(n, seen + 0.9), 0.1, np.ones(n - 1, bool), "centre")]
+    out = [p for p in merge_lines(rule, fit) if p.colour == "yellow"]
+    path = np.full(n, np.nan)
+    for p in out:
+        i = np.flatnonzero(p.keep)
+        path[i] = np.asarray(p.offset)[i]
+    assert path[0] == pytest.approx(seen + 0.9)
+    assert np.nanmax(np.abs(np.diff(path))) < 0.15  # no step where the photo takes over
+
+
+def test_only_long_regular_lines_show_a_road_in_use():
+    assert _painted([line(0.0)]).all()
+    assert not _painted([line(0.0, 0, 60)]).any()  # too short
+    assert not _painted([line(0.0, height=0.03)]).any()  # too faint: tyre tracks
+
+
+def test_arrows_stand_between_the_painted_lines():
+    n = 40
+    at = [PaintLine("white", np.full(n, o), 0.1, np.ones(n - 1, bool), "lane") for o in (1.0, -2.2)]
+    three = road_lanes(np.full(n, 5.4), [way_lanes({"oneway": "yes", "lanes": "3"}, True)] * n)
+    assert three.lane_middles(20, True) == three.lane_centres(20, True)
+    three.lines = at
+    assert three.lane_middles(20, True) == pytest.approx([3.2, -0.6, -3.8])
+    three.lines = [PaintLine("white", np.full(n, 0.1), 0.1, np.ones(n - 1, bool), "lane")]
+    assert np.isnan(three.lane_middles(20, True)[1])  # a line runs there: no arrow

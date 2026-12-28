@@ -781,6 +781,34 @@ def nose_cut(arm: Arm) -> shapely.Geometry:
 
 ARROW_SETBACK_M = 6.0
 ARROW_LEN_M = 4.2
+ARROW_SHAFT_M = 0.2
+ARROW_REPEAT_M = 28.0  # a turn lane's arrow is painted again this far back
+
+
+def arrow_pieces(turn: str) -> list[np.ndarray]:
+    """The convex pieces (K, 2) of a lane-use arrow, (metres ahead of its tail, metres to the
+    left of the lane's middle): a straight shaft, or one that curves over to the side it
+    points to (OTM Book 11). `turn`: "left", "straight", "right" or several joined by "_"."""
+    parts = turn.split("_")
+    ahead = "straight" in parts
+    sides = [1.0 if p == "left" else -1.0 for p in parts if p in ("left", "right")]
+    w, r, head = 0.5 * ARROW_SHAFT_M, 0.7, 0.75  # half the shaft, the bend's radius, the head
+    bend = 1.0 if ahead else ARROW_LEN_M - r - 0.5  # the shaft is straight up to here
+    end = ARROW_LEN_M - 1.2 if ahead else bend
+    # One bend: the whole arrow is in the lane's middle, not its shaft.
+    mid = -0.5 * sides[0] * (r + head - w) if len(sides) == 1 and not ahead else 0.0
+    out = [np.array([(0, mid - w), (end, mid - w), (end, mid + w), (0, mid + w)])]
+    if ahead:
+        out.append(np.array([(end, mid - 0.4), (ARROW_LEN_M, mid), (end, mid + 0.4)]))
+    phi = np.linspace(0.0, np.pi / 2, 7)
+    for g in sides:
+        inner = np.c_[bend + (r - w) * np.sin(phi), mid + g * (r - (r - w) * np.cos(phi))]
+        outer = np.c_[bend + (r + w) * np.sin(phi), mid + g * (r - (r + w) * np.cos(phi))]
+        out += [np.array([outer[k], outer[k + 1], inner[k + 1], inner[k]]) for k in range(6)]
+        t = bend + r
+        out.append(np.array([(t - 0.5, mid + g * r), (t + 0.5, mid + g * r),
+                             (t, mid + g * (r + head))]))  # fmt: skip
+    return out
 
 
 def arrow_polygons(turn: str, base: np.ndarray, ahead: np.ndarray) -> list[shapely.Polygon]:
@@ -788,19 +816,7 @@ def arrow_polygons(turn: str, base: np.ndarray, ahead: np.ndarray) -> list[shape
     at `base`, pointing `ahead` (unit XZ, the direction of travel): `turn` "left",
     "straight", "right" or several joined by "_"."""
     left = np.array([ahead[1], -ahead[0]])
-
-    def poly(*pts) -> shapely.Polygon:
-        return shapely.Polygon([base + ahead * t + left * a for t, a in pts])
-
-    out = [poly((0, -0.08), (3, -0.08), (3, 0.08), (0, 0.08))]
-    for part in turn.split("_"):
-        if part == "straight":
-            out.append(poly((3, -0.3), (3, 0.3), (ARROW_LEN_M, 0)))
-        elif part in ("left", "right"):
-            g = 1.0 if part == "left" else -1.0
-            out.append(poly((2.4, 0), (3.0, 0), (3.0, 0.6 * g), (2.4, 0.6 * g)))
-            out.append(poly((2.7 + 0.35, 0.6 * g), (2.7 - 0.35, 0.6 * g), (2.7, 1.1 * g)))
-    return out
+    return [shapely.Polygon(base + p[:, :1] * ahead + p[:, 1:] * left) for p in arrow_pieces(turn)]
 
 
 def leg_direction(leg: Leg, d: float = 8.0) -> np.ndarray:
