@@ -15,8 +15,8 @@ and arrows. `read_road` unrolls it along a road (one row every `ROW_M`, one samp
   solid where it is painted nearly everywhere, dashed where paint and gaps alternate, with
   the dashes' length, gap and position.
 
-Everything unclear is left out: `RoadRead.edge_ok` and `seen` say where the photo shows the
-road well enough, and the callers (`geometry.road_lines`) use Ontario's rules elsewhere.
+Everything unclear is left out: an edge is NaN and `RoadRead.seen` False where the photo does
+not show the road well enough; `geometry.road_fit` uses Ontario's rules there.
 """
 
 from __future__ import annotations
@@ -24,7 +24,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.ndimage import maximum_filter1d, median_filter, minimum_filter1d, uniform_filter1d
+from scipy.ndimage import (
+    gaussian_filter1d,
+    maximum_filter1d,
+    median_filter,
+    minimum_filter1d,
+    uniform_filter1d,
+)
 
 __all__ = ["RoadRead", "Track", "read_road", "read_strip"]
 
@@ -46,7 +52,6 @@ HOLE_M = 10.5  # a longer stretch without paint is no dash's gap
 EDGE_SLOPE = 0.2  # the pavement's edge moves sideways at most this much per metre
 CONCRETE_M = 1.0  # concrete or gravel this wide ends the pavement
 CONCRETE_STEP = 0.085  # ... and this much brighter than the asphalt (luminance 0-1)
-CURB_M = 0.6  # gutter and curb: between the asphalt and the grass behind a curb
 EDGE_OUT_M = 0.8  # the ground looked at outside the edge
 
 
@@ -81,6 +86,8 @@ class RoadRead:
     outside_left: np.ndarray | None = None  # (N,) share of concrete in the 0.8 m outside
     outside_right: np.ndarray | None = None
     green: np.ndarray | None = None  # (N, M) green paint (a bike lane at signals)
+    rough: np.ndarray | None = None  # (N,) how uneven the ground is along the road: luminance
+    # against its mean over some metres. Pavement 0.004-0.009, gravel and dust 0.01-0.05
     gravel_left: np.ndarray | None = None  # (N,) share of ground beyond the outermost white
     gravel_right: np.ndarray | None = None  # line, up to the edge, that is no asphalt
 
@@ -177,6 +184,9 @@ def read_strip(rows: np.ndarray, px: np.ndarray) -> RoadRead:
     tracks += _tracks(white, "white", rows, off, WHITE_MIN, seen)
     read = RoadRead(rows, e_l, e_r, seen, tracks, c_l, c_r)
     read.green = green
+    lane = np.abs(off) <= 3.2
+    rough = lum[:, lane] - gaussian_filter1d(lum[:, lane], 3.0 / ROW_M, axis=0, mode="nearest")
+    read.rough = 1.48 * np.median(np.abs(rough), axis=1)
     read.gravel_left = _gravel(read, lum, sat, base, off, 1)
     read.gravel_right = _gravel(read, lum, sat, base, off, -1)
     return read

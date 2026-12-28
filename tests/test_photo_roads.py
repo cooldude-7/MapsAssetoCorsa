@@ -11,7 +11,16 @@ from scipy.ndimage import gaussian_filter
 from driftmaps.geo.attributes import bike_lanes, road_width
 from driftmaps.geometry.lanes import PaintLine, RoadLanes, road_lanes, way_lanes
 from driftmaps.geometry.photo_road import ROW_M, offsets, read_crosswalk, read_strip
-from driftmaps.geometry.road_fit import PhotoRoads, apply_layout, fit_road, merge_lines
+from driftmaps.geometry.road_fit import (
+    PhotoRoads,
+    RoadFit,
+    _beside_green,
+    _inherit,
+    _open_out,
+    apply_layout,
+    fit_road,
+    merge_lines,
+)
 
 ASPHALT = (112, 112, 114, 118)
 GRASS = (92, 104, 78, 190)
@@ -117,6 +126,21 @@ def test_photo_older_than_a_divided_road_is_no_witness():
     assert np.allclose(fit.half, 4.0, atol=0.05)
 
 
+def test_building_site_is_no_witness():
+    """Gravel and tyre tracks where the map has a divided road: neither width nor lines."""
+    lines = ((WHITE, 1.8, 0.12, 9.0), (WHITE, -1.8, 0.12, 0))
+    _, road = fitted(lines, oneway=1, half=4.0, left=6.0, right=6.0)
+    assert road.use.any() and road.half.max() > 5.0
+    rows, px = strip(lines=lines, left=6.0, right=6.0)
+    dust = gaussian_filter(np.random.default_rng(5).normal(0, 1, px.shape[:2]), (1.0, 2.0))
+    px = px + (dust / dust.std() * 9.0)[..., None]
+    s = np.arange(0.0, LENGTH_M, 2.0)
+    n, yes = len(s), np.ones(len(s), bool)
+    site = fit_road(read_strip(rows, px), s, np.full(n, 4.0), curbed=yes, clear=yes,
+                    oneway=np.ones(n), highway=["secondary"] * n)  # fmt: skip
+    assert not site.use.any() and np.allclose(site.half, 4.0, atol=0.01)
+
+
 def test_green_bike_lane():
     _, fit = fitted((*COLLECTOR, (GREEN, -4.7, 1.5, 0)))
     green = [p for p in fit.lines if p.colour == "green"]
@@ -168,6 +192,92 @@ def test_layout_uses_the_travelled_way():
     assert lo == pytest.approx(-3.4, abs=0.2) and hi == pytest.approx(0.0, abs=0.2)
     assert layout.span(n // 2, True) == (-6.0, 0.0)
     assert apply_layout(layout, None) is layout
+
+
+def test_country_road_dashed_yellow_and_edge_lines():
+    lines = ((YELLOW, 0.0, 0.15, 9.0), (WHITE, 3.0, 0.12, 0), (WHITE, -3.0, 0.12, 0))
+    _, fit = fitted(lines, left=4.0, right=4.0, curb=0.0, half=3.6, curbed=False)
+    yellow = [p for p in fit.lines if p.colour == "yellow"]
+    assert len(yellow) == 1 and 0.15 < yellow[0].keep.mean() < 0.6  # dashed, and single
+    assert near(fit, "white") == pytest.approx([-3.0, 3.0], abs=0.25)
+
+
+def test_only_the_middle_line_is_yellow_on_a_country_road():
+    """A warm stretch of the white edge line reads as yellow: it is no second centre line."""
+    lines = ((YELLOW, 0.0, 0.15, 0), (YELLOW, 3.0, 0.15, 0), (WHITE, -3.0, 0.12, 0))
+    _, fit = fitted(lines, left=4.0, right=4.0, curb=0.0, half=3.6, curbed=False)
+    assert near(fit, "yellow") and max(abs(v) for v in near(fit, "yellow")) < 0.5
+
+
+def test_a_clear_edge_line_vouches_for_the_other():
+    lines = ((YELLOW, 0.0, 0.15, 0), (WHITE, 3.0, 0.15, 0))
+    _, fit = fitted(lines, left=4.0, right=4.0, curb=0.0, half=3.6, curbed=False)
+    assert near(fit, "white") == pytest.approx([-3.0, 3.0], abs=0.3)
+
+
+def test_unpainted_country_road_gets_no_edge_lines():
+    _, fit = fitted((), left=3.6, right=3.6, curb=0.0, half=3.4, curbed=False)
+    assert fit.lines == []
+
+
+def test_one_hidden_edge_keeps_the_width():
+    rows, px = strip(lines=COLLECTOR)
+    px[(rows > 130) & (rows < 170)] = np.where(  # a tree over the left side
+        (offsets() > 1.0)[None, :, None], np.nan, px[(rows > 130) & (rows < 170)])  # fmt: skip
+    s = np.arange(0.0, LENGTH_M, 2.0)
+    n, yes = len(s), np.ones(len(s), bool)
+    fit = fit_road(read_strip(rows, px), s, np.full(n, 4.0), curbed=yes, clear=yes,
+                   oneway=np.zeros(n), highway=["tertiary"] * n)  # fmt: skip
+    assert np.allclose(fit.half[60:90], 6.0, atol=0.5)  # (the rule alone: 4.0)
+    assert np.allclose(fit.shift[60:90], 0.0, atol=0.45)
+
+
+def test_nothing_is_painted_past_the_edge():
+    _, fit = fitted(COLLECTOR)
+    fit.half = np.full(len(fit.half), 2.9)  # (a junction made the road narrower)
+    assert {p.colour for p in merge_lines([], fit)} == {"yellow"}
+
+
+def test_green_lane_starts_at_its_white_line():
+    n = 10
+    keep = np.ones(n - 1, bool)
+    green = PaintLine("green", np.full(n, -4.6), 1.6, keep, "lane")
+    line = PaintLine("white", np.full(n, -3.9), 0.1, keep, "lane")
+    got = _beside_green([line], [green])
+    g = got[-1]
+    assert got[0].keep.all() and g.width == pytest.approx(1.43, abs=0.02)
+    assert g.offset[0] - g.width / 2 == pytest.approx(-5.4, abs=0.01)  # its curb side stays
+    middle = PaintLine("white", np.full(n, -4.7), 0.1, keep, "lane")
+    assert not _beside_green([middle], [green])[0].keep.any()
+
+
+def _piece(x0, x1, z0=0.0, z1=0.0, half=4.0, measured=False):
+    x = np.arange(x0, x1 + 0.1, 2.0)
+    xz = np.stack([x, np.linspace(z0, z1, len(x))], axis=1)
+    t = np.gradient(xz, axis=0)
+    t /= np.linalg.norm(t, axis=1, keepdims=True)
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(xz, axis=0), axis=1))])
+    fit = RoadFit(np.full(len(x), half), np.zeros(len(x)), np.full(len(x), measured),
+                  np.zeros(len(x), bool))  # fmt: skip
+    return (s, xz, t, np.stack([t[:, 1], -t[:, 0]], axis=1)), fit
+
+
+def test_a_short_piece_goes_on_as_its_street():
+    pieces = [_piece(0, 100, half=6.0, measured=True), _piece(100, 112)]
+    geo, fits = [g for g, _ in pieces], [f for _, f in pieces]
+    fits[0].shift[:] = 1.0
+    _inherit(fits, geo, {7: [(0, -1), (1, 0)]})
+    assert np.allclose(fits[1].half, 6.0) and np.allclose(fits[1].shift, 1.0)
+
+
+def test_curbs_run_straight_past_an_island():
+    street, a = _piece(0, 100, half=6.0), _piece(100, 200, z1=6.0, half=2.5)
+    geo, fits = [street[0], a[0]], [street[1], a[1]]
+    _open_out(fits, geo, (0, -1), (1, 0))
+    assert fits[1].half[0] == pytest.approx(6.0, abs=0.1)
+    k = 10  # 20 m on, 1.2 m aside
+    assert fits[1].half[k] + a[0][1][k, 1] == pytest.approx(6.0, abs=0.1)
+    assert fits[1].half[-1] == 2.5
 
 
 # ---------------------------------------------------------------------------- medians, crosswalks

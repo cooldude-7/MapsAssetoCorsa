@@ -51,6 +51,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import shapely
 from scipy.spatial import cKDTree
+from shapely.affinity import translate
 
 from driftmaps.ac.scene import DECAL_FLAGS
 from driftmaps.elevation import road_profile
@@ -3420,6 +3421,8 @@ def build_driveways(
     cut = _union(
         [
             carriage,
+            # (the route's own edge: its width changes along a driveway's mouth)
+            footprint_polygon(route_left, route_right, ~net.masks.hidden),
             net.paved.difference(_union(net.islands)) if net.islands else net.paved,
             urban_strip,
         ]
@@ -3576,7 +3579,8 @@ def _driveway_polygon(
         )
         r = DRIVEWAY_FLARE_M
         flared = body.union(road).buffer(r, quad_segs=6).buffer(-r, quad_segs=6)
-        body = flared.difference(road).intersection(
+        # A little under the road: its real edge cuts the mouth (`build_driveways`).
+        body = flared.difference(translate(road, *(-0.6 * n))).intersection(
             shapely.Point(edge_pt).buffer(width / 2 + r + 1.0).union(body)
         )
     if house is not None:
