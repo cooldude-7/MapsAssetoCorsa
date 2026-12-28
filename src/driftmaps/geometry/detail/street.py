@@ -169,7 +169,7 @@ def hydrant(kit: Kit, base, toward, colour: str = "hydrant_red") -> None:
     for s in (1, -1):
         g = f.turned(s)
         k.box(g, -0.05, 0.05, 0.40, 0.50, 0.08, 0.17, "white", "frltb")
-    k.prism(f, 0.0, -0.32, -0.1, 1.35, 0.012, 0.012, 4, "hydrant_yellow")  # the marker rod
+    k.prism(f, 0.0, -0.16, -0.1, 1.35, 0.012, 0.012, 4, "hydrant_yellow")  # the marker rod
     _put(kit, k, y)
 
 

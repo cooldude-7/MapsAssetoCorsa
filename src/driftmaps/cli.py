@@ -367,6 +367,8 @@ def build(
         raise typer.BadParameter("--aerial must be off, normal or high")
     if aerial_colours.replace("-", "_") not in ("summer", "as_is"):
         raise typer.BadParameter("--aerial-colours must be summer or as-is")
+    if models not in ("simple", "detailed"):
+        raise typer.BadParameter("--models must be simple or detailed.")
     from driftmaps.config import find_ac_root, tracks_dir
     from driftmaps.geo.barriers import USER_SPANS_FILE
     from driftmaps.geo.router import Route
@@ -397,8 +399,6 @@ def build(
         r = _route(_pins(start, end, via), cache_dir, osm_json, buffer_m, offline, refresh, loop)
     if reverse:
         r = r.reverse()
-    if models not in ("simple", "detailed"):
-        raise typer.BadParameter("--models must be simple or detailed.")
     options = BuildOptions(
         name=name,
         track_id=track_id,

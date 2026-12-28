@@ -475,7 +475,7 @@ def test_build_installs_and_lists(env, forks_route):
     assert options.scenery_density == 2.0  # clamped
     assert options.aerial.quality == "high" and options.aerial.colours == "as_is"
     assert options.lidar.on is False
-    assert options.places is False
+    assert options.places is False and options.models == "simple"
     assert options.cache_dir == env.settings.cache_dir and options.debug_png is False
 
     status, tracks = env.client.get("/api/tracks")
@@ -497,11 +497,13 @@ def test_build_without_install_and_custom_id(env):
     route_id = make_route(env.client)["route_id"]
     status, body = env.client.post(
         "/api/build",
-        {"route_id": route_id, "name": "Forks", "track_id": "My Forks", "install": False},
-    )
+        {"route_id": route_id, "name": "Forks", "track_id": "My Forks", "install": False,
+         "options": {"models": "detailed"}},
+    )  # fmt: skip
     assert status == 200
     job = env.client.wait_job(body["job_id"])
     assert job["result"]["track_id"] == "dm_my_forks"
+    assert env.build.calls[0][2].models == "detailed"
     assert job["result"]["installed_to"] is None
     assert not (env.tracks / "dm_my_forks").exists()
     status, tracks = env.client.get("/api/tracks")
@@ -514,6 +516,8 @@ def test_build_rejects(env, tmp_path):
     assert post("/api/build", {"route_id": "nope", "name": "X"})[0] == 404
     assert post("/api/build", {"route_id": route_id, "name": "  "})[0] == 400
     assert post("/api/build", {"route_id": route_id, "name": "X", "options": "all"})[0] == 400
+    fancy = {"route_id": route_id, "name": "X", "options": {"models": "fancy"}}
+    assert post("/api/build", fancy)[0] == 400
     # Somebody else's track of that id in AC: refuse up front, touch nothing.
     write_track(env.tracks / "dm_kunos_road", "Kunos Road", ours=False)
     status, body = post("/api/build", {"route_id": route_id, "name": "Kunos Road"})

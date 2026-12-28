@@ -1041,13 +1041,17 @@ def _fill(kit: Kit, f: Frame, tops: Sequence[tuple[float, float, float, float]],
                     kit.wall(f, poly, 0.0, band, u0, max(v for v in starts if v[0] <= ya + 1e-9)[1])
 
 
-def _surround(kit: Kit, f: Frame, o: Opening, inset: float, colour: str) -> None:
-    """The three inner faces of an opening `inset` deep (left, right and top)."""
+def _surround(kit: Kit, f: Frame, o: Opening, inset: float, colour: str,
+              beside: Sequence[Opening] = ()) -> None:  # fmt: skip
+    """The three inner faces of an opening `inset` deep (left, right and top); none towards an
+    opening right beside it (a door's sidelights)."""
     a = f.at
-    kit.flat([a(o.x0, o.y0, 0), a(o.x0, o.y0, -inset), a(o.x0, o.y1, -inset), a(o.x0, o.y1, 0)],
-             colour)  # fmt: skip
-    kit.flat([a(o.x1, o.y0, -inset), a(o.x1, o.y0, 0), a(o.x1, o.y1, 0), a(o.x1, o.y1, -inset)],
-             colour)  # fmt: skip
+    if not any(abs(q.x1 - o.x0) < 1e-6 and q.kind == o.kind for q in beside):
+        kit.flat([a(o.x0, o.y0, 0), a(o.x0, o.y0, -inset), a(o.x0, o.y1, -inset),
+                  a(o.x0, o.y1, 0)], colour)  # fmt: skip
+    if not any(abs(q.x0 - o.x1) < 1e-6 and q.kind == o.kind for q in beside):
+        kit.flat([a(o.x1, o.y0, -inset), a(o.x1, o.y0, 0), a(o.x1, o.y1, 0),
+                  a(o.x1, o.y1, -inset)], colour)  # fmt: skip
     kit.flat([a(o.x0, o.y1, -inset), a(o.x1, o.y1, -inset), a(o.x1, o.y1, 0), a(o.x0, o.y1, 0)],
              colour)  # fmt: skip
 
@@ -1056,18 +1060,19 @@ def _flat_opening(kit: Kit, f: Frame, o: Opening) -> None:
     kit.tile(f, o.x0, o.y0, o.x1, o.y1, 0.025, o.tile, o.flip)
 
 
-def _deep_opening(kit: Kit, f: Frame, o: Opening, st: HouseStyle) -> None:
+def _deep_opening(kit: Kit, f: Frame, o: Opening, st: HouseStyle,
+                  beside: Sequence[Opening]) -> None:  # fmt: skip
     """A window or door set into the wall, with its sill, lintel or trim."""
     if o.kind == "window":
         kit.tile(f, o.x0, o.y0, o.x1, o.y1, -INSET_WINDOW_M, o.tile, o.flip)
         _surround(kit, f, o, INSET_WINDOW_M, st.frame)
         kit.box(f, o.x0 - 0.07, o.x1 + 0.07, o.y0 - 0.09, o.y0, -INSET_WINDOW_M, 0.05, st.sill,
-                "tf" if o.y0 < 2.2 else "fb")  # fmt: skip
+                "tf" if o.y0 < 2.2 else "tfb")  # fmt: skip
         if not o.belt:
             kit.box(f, o.x0 - 0.1, o.x1 + 0.1, o.y1, o.y1 + 0.2, 0.0, 0.025, st.sill, "fb")
     elif o.kind == "door":
         kit.tile(f, o.x0, o.y0, o.x1, o.y1, -INSET_DOOR_M, o.tile, o.flip)
-        _surround(kit, f, o, INSET_DOOR_M, st.trim)
+        _surround(kit, f, o, INSET_DOOR_M, st.trim, beside)
         kit.box(f, o.x0, o.x1, o.y0 - 0.1, o.y0 + 0.02, -INSET_DOOR_M, 0.06, "precast", "tf")
     else:
         kit.tile(f, o.x0, o.y0, o.x1, o.y1, -INSET_GARAGE_M, o.tile)
@@ -1132,7 +1137,7 @@ def build_house(plan: HousePlan) -> HouseKits:
             _fill(near, e.frame, tops, e.length, e.openings, sections, drop, u0)
             _fill(out.far, e.frame, tops, e.length, (), sections, drop, u0)
             for o in e.openings:
-                _deep_opening(near, e.frame, o, st)
+                _deep_opening(near, e.frame, o, st, e.openings)
                 _flat_opening(out.far, e.frame, o)
         else:
             _fill(base, e.frame, tops, e.length, (), sections, drop, u0)
@@ -1215,6 +1220,12 @@ def _step_walls(kit: Kit, plan: HousePlan, drop: float, u0: float) -> None:
                 if not poly.contains(shapely.Point(q[0], q[2])):
                     continue
                 own = [p.height(*xz(f, x)) for x in (x0, x1)]
+                # Of several parts that end in this line only the highest has a wall.
+                r, mid = f.at(0.5 * (x0 + x1), 0, -0.01), xz(f, 0.5 * (x0 + x1))
+                if any(jj != i and o.inside(r[0], r[2]) and not o.inside(q[0], q[2])
+                       and (o.height(*mid), -jj) > (p.height(*mid) + 1e-6 * (jj > i), -i)
+                       for jj, o in enumerate(roof.parts) if o.kind != "porch"):  # fmt: skip
+                    continue
                 j, val = -1, -math.inf
                 for jj, o in enumerate(roof.parts):
                     if jj != i and o.inside(q[0], q[2]):
@@ -1385,7 +1396,7 @@ def _downspouts(kit: Kit, plan: HousePlan) -> None:
             turn = e.frame.right[0] * s.frame.right[1] - e.frame.right[1] * s.frame.right[0]
             if (turn < 0) == at_end:
                 continue
-            x = s.length - 0.14 if at_end else 0.14
+            x = s.length - 0.127 if at_end else 0.127
             q = xz2(s.frame, x, -0.05)
             h = roof.height(*q)
             if not math.isfinite(h) or h > plan.eave + 0.35:

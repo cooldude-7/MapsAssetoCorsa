@@ -18,7 +18,7 @@ import shapely
 from driftmaps.geometry.detail import houses as H
 from driftmaps.geometry.detail.kit import HOUSE, PARTS, Kit
 
-__all__ = ["house_problems", "kit_problems", "triangles"]
+__all__ = ["holes", "house_problems", "inside_house", "kit_problems", "triangles"]
 
 
 def triangles(kit: Kit) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -119,6 +119,57 @@ def _loose(p: np.ndarray, touch: float) -> int:
     return int(k - size.max())
 
 
+def holes(kit: Kit, within, rays: int = 1500, seed: int = 0) -> list[list[float]]:
+    """Places where a look from outside meets the back of a face first and goes on into the
+    model: `within(x, y, z)` says whether a point is inside its walls and under its roof (the
+    open backs of gutters and trims do not matter). Rays start around the model, from 1.5 m
+    above its base up to well above it, and aim at points on its faces."""
+    p, _, _ = triangles(kit)
+    rng = np.random.default_rng(seed)
+    lo, hi = p.min(axis=(0, 1)), p.max(axis=(0, 1))
+    e1, e2 = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
+    n = np.cross(e1, e2)
+    size = 0.5 * np.linalg.norm(n, axis=1)
+    pick = rng.choice(len(p), rays, p=np.sqrt(size) / np.sqrt(size).sum())
+    w = rng.dirichlet((1.0, 1.0, 1.0), rays)
+    aim = np.einsum("ij,ijk->ik", w, p[pick])
+    ang = rng.uniform(0, 2 * math.pi, rays)
+    far = 0.5 * float(np.hypot(hi[0] - lo[0], hi[2] - lo[2])) + rng.uniform(3.0, 25.0, rays)
+    mid = 0.5 * (lo + hi)
+    eye = np.stack([mid[0] + far * np.cos(ang), rng.uniform(lo[1] + 1.5, hi[1] + 6.0, rays),
+                    mid[2] + far * np.sin(ang)], axis=1)  # fmt: skip
+    bad = []
+    for o, d in zip(eye, aim - eye, strict=True):
+        h = np.cross(d, e2)
+        det = np.einsum("ij,ij->i", e1, h)
+        ok = np.abs(det) > 1e-12
+        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+        s = o - p[:, 0]
+        u = inv * np.einsum("ij,ij->i", s, h)
+        q = np.cross(s, e1)
+        v = inv * (q @ d)
+        t = inv * np.einsum("ij,ij->i", e2, q)
+        hit = ok & (u > 1e-6) & (v > 1e-6) & (u + v < 1 - 1e-6) & (t > 1e-6)
+        if hit.any():
+            k = int(np.argmin(np.where(hit, t, np.inf)))
+            deeper = o + (t[k] + 0.1 / np.linalg.norm(d)) * d
+            if n[k] @ d > 0 and within(*deeper):
+                bad.append(np.round(o + t[k] * d, 2).tolist())
+    return bad
+
+
+def inside_house(plan: H.HousePlan):
+    """Is a point (house frame) inside the walls and under the roof?"""
+    inner = plan.outline.polygon.buffer(-0.02)
+    shapely.prepare(inner)
+
+    def within(x: float, y: float, z: float) -> bool:
+        return bool(plan.base < y < plan.roof.height(x, z) - 0.1
+                    and inner.contains(shapely.Point(x, z)))  # fmt: skip
+
+    return within
+
+
 def house_problems(plan: H.HousePlan, kits: H.HouseKits | None = None) -> list[str]:
     """`kit_problems` of both levels of detail and the checks against the plan."""
     kits = kits or H.build_house(plan)
@@ -168,6 +219,9 @@ def house_problems(plan: H.HousePlan, kits: H.HouseKits | None = None) -> list[s
                 if min(o.x1, q.x1) - max(o.x0, q.x0) > 1e-6 and min(o.y1, q.y1) - max(
                         o.y0, q.y0) > 1e-6:  # fmt: skip
                     out.append(f"a {o.kind} over a {q.kind}")
+    seen = holes(kits.level(0), inside_house(plan))
+    if len(seen) > 2:
+        out.append(f"{len(seen)} looks through holes, as at {seen[0]}")
     if not math.isfinite(plan.eave):
         out.append("no eave")
     return out

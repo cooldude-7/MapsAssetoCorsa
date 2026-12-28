@@ -170,10 +170,10 @@ class RoofShape:
         lin = []
         for p in self.parts:
             for i, (nx, nz, c) in enumerate(p.lines):
-                off = (p.eave if p.pitch[i] > 0 else p.rake) if grow else 0.0
                 den = nx * dx + nz * dz
                 if abs(den) > 1e-9:
-                    ts.add((c + off - nx * a[0] - nz * a[1]) / den)
+                    for off in (0.0, p.over[i]) if grow else (0.0,):
+                        ts.add((c + off - nx * a[0] - nz * a[1]) / den)
             for pl in p.planes:
                 if pl is not None:
                     lin.append((pl[0] * a[0] + pl[1] * a[1] + pl[2], pl[0] * dx + pl[1] * dz))
@@ -189,7 +189,8 @@ class RoofShape:
             for j in range(i):
                 den = lin[i][1] - lin[j][1]
                 if abs(den) > 1e-9:
-                    ts.add((lin[j][0] - lin[i][0]) / den)
+                    for off in (0.0, self.thick, -self.thick) if grow else (0.0,):
+                        ts.add((lin[j][0] - lin[i][0] + off) / den)
         t = sorted(v for v in ts if 0.0 <= v <= 1.0)
         ln = math.hypot(dx, dz)
         out = [t[0]]
@@ -234,7 +235,8 @@ class RoofShape:
     # -- faces ------------------------------------------------------------------------------
 
     def _visible(self, i: int, cell: list[P2], pl):
-        """What of part i's cell shows from above: minus where another part is higher."""
+        """What of part i's cell shows: minus where another part is higher, inside that part's
+        walls or, under its overhang, close enough to touch it."""
         cuts = []
         for j, q in enumerate(self.parts):
             if j == i:
@@ -247,6 +249,12 @@ class RoofShape:
                     piece = list(other)
                 else:
                     piece = clip(list(other), d[0], d[1], d[2])
+                    if piece:
+                        piece = clip(piece, -d[0], -d[1], self.thick - d[2])
+                if piece:
+                    cuts.append(piece)
+            for other, op in q.inner_cells:
+                piece = clip(list(other), op[0] - pl[0], op[1] - pl[1], op[2] - pl[2] - 1e-6)
                 if piece:
                     cuts.append(piece)
         if self.parts[i].kind in ("main", "wing"):
@@ -323,6 +331,9 @@ class RoofShape:
         for j, q in enumerate(self.parts):
             if j == i:
                 continue
+            if j < i:  # the same plane: drawn by the earlier part
+                cuts += [list(c) for c, op in q.cells
+                         if max(abs(op[k] - pl[k]) for k in range(3)) < 1e-6]  # fmt: skip
             for other, op in q.inner_cells:
                 d = (op[0] - pl[0], op[1] - pl[1], op[2] - pl[2] + self.thick)
                 piece = clip(list(other), *d)
@@ -352,11 +363,16 @@ class RoofShape:
                 own = p.height(mx, mz)
                 hidden = self._notched(i, mx - ox * 0.02, mz - oz * 0.02)
                 for j, q in enumerate(self.parts):
-                    if j != i and q.inside(mx + ox * 2e-3, mz + oz * 2e-3, True):
+                    px, pz = mx + ox * 2e-3, mz + oz * 2e-3
+                    if j != i and q.inside(px, pz, True):
                         h = q.height(mx, mz)
-                        if h > own - 1e-4:
+                        if own - 1e-4 < h and (h < own + t or q.inside(px, pz)):
                             hidden = True
                             break
+                    if j < i and q.inside(mx - ox * 2e-3, mz - oz * 2e-3, True) and not q.inside(
+                            px, pz, True) and abs(q.height(mx, mz) - own) < 1e-4:  # fmt: skip
+                        hidden = True  # the same edge of an earlier part
+                        break
                 if hidden:
                     continue
                 # One quad per straight stretch of the edge (cut where its own plane turns).
