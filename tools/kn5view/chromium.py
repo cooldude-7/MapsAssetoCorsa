@@ -7,7 +7,6 @@ and any port juggling. POSIX only (it relies on fd inheritance).
 
 from __future__ import annotations
 
-import fcntl
 import glob
 import json
 import os
@@ -62,6 +61,10 @@ class Chromium:
     """One headless Chromium process and one page (tab) session."""
 
     def __init__(self, exe: str | None = None, *, verbose: bool = False) -> None:
+        try:
+            import fcntl  # not on Windows, where the rest of this module must still import
+        except ImportError as e:
+            raise ChromiumError("drawing pictures needs Linux or macOS") from e
         self.exe = exe or find_chromium()
         self.verbose = verbose
         self.console: list[str] = []
