@@ -477,6 +477,7 @@ def test_build_installs_and_lists(env, forks_route):
     assert options.graphics == "normal"
     assert options.lidar.on is False
     assert options.places is False and options.models == "simple"
+    assert options.parked_cars is True and options.traffic_cars is False
     assert options.cache_dir == env.settings.cache_dir and options.debug_png is False
 
     status, tracks = env.client.get("/api/tracks")
@@ -492,6 +493,20 @@ def test_build_installs_and_lists(env, forks_route):
     )
     assert status == 200
     assert env.client.wait_job(body["job_id"])["state"] == "done"
+
+
+def test_parked_cars_off_and_the_traffic_cars_app(env):
+    route_id = make_route(env.client)["route_id"]
+    folder = env.tracks.parent.parent / "apps" / "lua" / "acmg-cars"
+    for k, options in enumerate(({"parked_cars": False, "traffic_cars": True},
+                                 {"traffic_cars": True})):  # fmt: skip
+        assert not folder.exists()
+        body = {"route_id": route_id, "name": "Forks", "options": options}
+        job = env.client.wait_job(env.client.post("/api/build", body)[1]["job_id"])
+        assert job["state"] == "done", job
+        made = env.build.calls[k][2]
+        assert made.parked_cars is bool(k) and made.traffic_cars is bool(k)
+    assert (folder / "manifest.ini").is_file()
 
 
 def test_build_without_install_and_custom_id(env):

@@ -444,6 +444,8 @@ def build(
         raise typer.BadParameter("--traffic-cars needs the parked cars (no --no-parked-cars).")
     if graphics not in ("off", "normal", "high"):
         raise typer.BadParameter("--graphics must be off, normal or high")
+    if stream_tiles > 0 and traffic_cars:
+        raise typer.BadParameter("--stream-tiles and --traffic-cars don't go together.")
     if stream_tiles > 0 and (graphics != "off" or area):
         raise typer.BadParameter("--stream-tiles works only for a route, with --graphics off")
     from driftmaps.config import find_ac_root, tracks_dir

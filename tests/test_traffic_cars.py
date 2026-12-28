@@ -275,3 +275,13 @@ def test_app_install(tmp_path):
     folder = TC.install_app(tmp_path)
     assert folder == TC.app_dir(tmp_path) and (folder / "core.lua").is_file()
     TC.install_app(tmp_path)  # an update
+
+
+def test_cli_refuses_what_does_not_go_together():
+    from typer.testing import CliRunner
+
+    from driftmaps.cli import app
+
+    base = ["build", "--start", "43.8,-80.0", "--end", "43.81,-80.0", "--name", "x"]
+    for extra in (["--no-parked-cars"], ["--stream-tiles", "250"]):
+        assert CliRunner().invoke(app, [*base, "--traffic-cars", *extra]).exit_code == 2
