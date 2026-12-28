@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,6 +31,7 @@ from driftmaps.geo.buildings import (
     _write_gz,
 )
 from driftmaps.geo.overpass import OverpassError, default_cache_dir, post_query, query_cache_key
+from driftmaps.parallel import pool
 
 __all__ = ["RoadsideOsm", "build_query", "fetch_roadside_osm", "land_kind", "parse", "tiles_near"]
 
@@ -162,8 +162,8 @@ def fetch_roadside_osm(
             _write_gz(path, body)
         return payload
 
-    with ThreadPoolExecutor(WORKERS) as pool:
-        got = list(pool.map(load, tiles_near(route_lonlat, around_m)))
+    with pool(WORKERS) as ex:
+        got = list(ex.map(load, tiles_near(route_lonlat, around_m)))
     good = [g for g in got if not isinstance(g, OverpassError)]
     if got and not good:
         raise next(g for g in got if isinstance(g, OverpassError))

@@ -4090,7 +4090,7 @@ async function pollJob() {
     if (id !== state.jobId) return;
     state.jobFailures = 0;
     renderJob(job);
-    if (job.state === "done" || job.state === "error") {
+    if (["done", "error", "cancelled"].includes(job.state)) {
       finishJob(job);
       return;
     }
@@ -4118,6 +4118,18 @@ async function pollJob() {
     if (state.jobFailures >= 3) $("job-step").textContent = "Lost contact with the app. Retrying…";
   }
   state.jobTimer = setTimeout(pollJob, 1000);
+}
+
+async function cancelJob() {
+  const id = state.jobId;
+  if (id == null) return;
+  $("btn-job-cancel").disabled = true;
+  try {
+    await api(`${API.jobs}${encodeURIComponent(id)}/cancel`, { method: "POST", body: {} });
+  } catch (err) {
+    toast(err.message, "error");
+  }
+  pollJob();
 }
 
 function finishJob(job) {
@@ -4151,7 +4163,12 @@ function renderJob(job) {
   if (job.state === "queued") step = job.step || "Waiting for the previous build to finish…";
   else if (done) step = "Done";
   else if (job.state === "error") step = job.step ? `Failed: ${job.step}` : "Build failed";
+  else if (job.state === "cancelled") step = "Cancelled";
+  else if (job.cancelling) step = "Cancelling… (finishing the download it's on)";
   else step = job.step || "Building…";
+  const stop = $("btn-job-cancel");
+  stop.hidden = !job.can_cancel || !["queued", "running"].includes(job.state);
+  stop.disabled = false;
   $("job-step").textContent = step;
   $("job-pct").textContent = `${pct}%`;
   $("job-bar").style.width = `${pct}%`;
@@ -4209,6 +4226,8 @@ function renderJobResult(job) {
   } else if (job.state === "error") {
     el.classList.add("bad");
     el.append(h("p", {}, job.error || "The build failed. Open the log below for details."));
+  } else if (job.state === "cancelled") {
+    el.append(h("p", {}, "Stopped. What it downloaded is kept, so the same map gets here faster next time."));
   }
   el.hidden = el.childNodes.length === 0;
 }
@@ -4430,6 +4449,7 @@ function bindUi() {
   $("btn-gps").addEventListener("click", installGps);
   $("btn-offline-download").addEventListener("click", () => offlineAction("download"));
   $("btn-offline-update").addEventListener("click", () => offlineAction("download"));
+  $("btn-job-cancel").addEventListener("click", cancelJob);
   $("btn-offline-cancel").addEventListener("click", () => offlineAction("cancel"));
   $("btn-offline-delete").addEventListener("click", () => offlineAction("delete"));
   $("offline-tip-open").addEventListener("click", openOfflineSetup);

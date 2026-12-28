@@ -42,12 +42,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+
+from driftmaps.parallel import pool
 
 if TYPE_CHECKING:
     import shapely
@@ -456,8 +457,8 @@ class LidarReader:
                 f"n{node.key.level}_{node.key.x}_{node.key.y}_{node.key.z}",
             )
 
-        with ThreadPoolExecutor(max_workers=max(1, self.workers)) as pool:
-            blobs = list(pool.map(fetch, want))
+        with pool(max(1, self.workers)) as ex:
+            blobs = list(ex.map(fetch, want))
         sel = (DecompressionSelection.XY_RETURNS_CHANNEL | DecompressionSelection.Z
                | DecompressionSelection.CLASSIFICATION).to_lazrs()  # fmt: skip
         fmt = hdr.point_format

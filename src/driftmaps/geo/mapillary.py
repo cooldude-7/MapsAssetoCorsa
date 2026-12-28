@@ -27,7 +27,6 @@ compass direction it faces (`aligned_direction`) and when it was first and last 
 
 from __future__ import annotations
 
-import concurrent.futures
 import gzip
 import hashlib
 import json
@@ -48,6 +47,7 @@ import numpy as np
 
 from driftmaps.geo.overpass import USER_AGENT, default_cache_dir
 from driftmaps.geo.project import LocalProjection
+from driftmaps.parallel import pool
 
 log = logging.getLogger(__name__)
 
@@ -411,9 +411,9 @@ def _fetch(route_lonlat, ep, token, pad_m, cache_dir, offline, refresh, opener, 
     cache = Path(cache_dir) if cache_dir is not None else default_cache_dir()
     boxes = tiles_along(route_lonlat, pad_m)
     rows: list[dict] = []
-    with concurrent.futures.ThreadPoolExecutor(max(1, workers)) as pool:
+    with pool(max(1, workers)) as ex:
         futures = [
-            pool.submit(_tile, b, token, cache, opener, offline, refresh, timeout_s, ep)
+            ex.submit(_tile, b, token, cache, opener, offline, refresh, timeout_s, ep)
             for b in boxes
         ]
         for fut in futures:

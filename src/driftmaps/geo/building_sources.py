@@ -45,7 +45,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -54,6 +53,7 @@ import shapely
 
 from driftmaps.geo.buildings import Footprint
 from driftmaps.geo.overpass import USER_AGENT, default_cache_dir
+from driftmaps.parallel import pool
 
 __all__ = [
     "BURLINGTON",
@@ -136,8 +136,8 @@ class _Pages:
             if len(runs) == 1 or self.workers <= 1:
                 done = [fetch(r) for r in runs]
             else:
-                with ThreadPoolExecutor(min(self.workers, len(runs))) as pool:
-                    done = list(pool.map(fetch, runs))
+                with pool(min(self.workers, len(runs))) as ex:
+                    done = list(ex.map(fetch, runs))
             with self._lock:
                 for (first, count), (_, data) in zip(runs, done, strict=True):
                     if len(data) < count * ps:

@@ -38,7 +38,8 @@ Binds 127.0.0.1 only. Endpoints (all JSON; errors are `{"error": "<plain English
   player's own traffic cars in their places, `driftmaps.traffic_cars`; default false),
   `graphics` ("off" | "normal" | "high": Custom
   Shaders Patch effects, `driftmaps.graphics`; default off);
-  `GET /api/jobs/<job_id>`: one build at a time, the rest queued (see `jobs.py`). A loop route
+  `GET /api/jobs/<job_id>`: one build at a time, the rest queued (see `jobs.py`);
+  `POST /api/jobs/<job_id>/cancel` stops it (409 once its files are being written). A loop route
   builds a circuit; `loop` is optional and, if sent, must match the route.
 - `POST /api/roads {tiles: ["14/x/y", ...]}` (at most 16): the drivable roads crossing those
   z14 map tiles, for the turn-by-turn builder: `{tiles: {"14/x/y": "ok"|"error"},
@@ -1135,6 +1136,13 @@ class App:
             raise ApiError(404, "That build isn't known (the app may have been restarted).")
         return job.snapshot()
 
+    def cancel_job(self, job_id: str) -> dict:
+        self.job(job_id)
+        job = self.jobs.get(job_id)
+        if job is not None and not self.jobs.cancel(job) and job.snapshot()["state"] == "running":
+            raise ApiError(409, "The map is nearly done - its files are being written.")
+        return self.job(job_id)
+
     # -- tracks -----------------------------------------------------------------------------------
 
     def _track_folders(self) -> list[tuple[Path, bool]]:
@@ -1480,6 +1488,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, app.build(self._body()))
         elif key == ("GET", "jobs", 2):
             self._json(200, app.job(segs[1]))
+        elif key == ("POST", "jobs", 3) and segs[2] == "cancel":
+            self._json(200, app.cancel_job(segs[1]))
         elif key == ("GET", "tracks", 1):
             self._json(200, app.tracks())
         elif key == ("DELETE", "tracks", 2):

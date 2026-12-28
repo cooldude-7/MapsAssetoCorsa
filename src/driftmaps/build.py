@@ -1888,7 +1888,7 @@ NETWORK_MISSING_WARNING = (
     "region's roads in the app) and build again."
 )
 PLACE_PHOTOS_S = 240.0  # longest wait for the photos of fields, lots and ponds
-SLOW_PHOTOS = "aerial photos of places were slow to download"
+SLOW_PHOTOS = "aerial photos were slow to download"
 _ALERT_PREFIXES = (NETWORK_MISSING_WARNING[:40], "CSP graphics failed", SLOW_PHOTOS)
 TILE_NETWORK_PAD_M = 40.0  # tiles are taken this much beyond the network radius
 
@@ -2826,15 +2826,16 @@ def _places(
     if aerial is None:
         return plan_places(osm, ctx, options.place_options)
     late = aerial.prefetch_within(photo_jobs(osm, ctx, options.place_options), PLACE_PHOTOS_S, tick)
+    before = aerial.src.hold  # set when the photos took too long already (`AerialGround`)
     if late:  # do without them rather than wait for a slow server one photo at a time
-        aerial.src.hold = "the aerial photo server is slow"
+        aerial.src.hold = before or "the aerial photo server is slow"
         warnings.warn(f"{SLOW_PHOTOS}: {late} did not arrive in time, so some fields and parking "
                       "lots are plainer. The map works; build it again later for the full look.",
                       stacklevel=2)  # fmt: skip
     try:
         return plan_places(osm, ctx, options.place_options)
     finally:
-        aerial.src.hold = ""
+        aerial.src.hold = before
 
 
 def _places_summary(pl: dict) -> str:
@@ -3839,6 +3840,10 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if lidar is not None:
             sc.lidar = lidar.stats(sc.buildings, sc.trees)
             sc.attributions.append(LIDAR_ATTRIBUTION)
+        if aerial is not None and aerial.src.hold:
+            warnings.warn(f"{SLOW_PHOTOS}: {aerial.src.hold}, so parts of the ground are plain. "
+                          "Build the map again later; the photos that came are kept.",
+                          stacklevel=2)  # fmt: skip
         progress("Adding the start, timing gates and AI line", 0.82)
         dummies = _dummies(geo, options)
         ai, ai_slice = _ai_line(geo, options)

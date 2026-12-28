@@ -602,6 +602,24 @@ def test_builds_run_one_at_a_time(env):
     assert env.client.get("/api/jobs/does-not-exist")[0] == 404
 
 
+def test_cancel_a_build(env):
+    route_id = make_route(env.client)["route_id"]
+    env.build.gate = threading.Event()
+    ids = [
+        env.client.post("/api/build", {"route_id": route_id, "name": n, "install": False})[1][
+            "job_id"
+        ]
+        for n in ("One", "Two")
+    ]
+    status, job = env.client.post(f"/api/jobs/{ids[1]}/cancel", {})
+    assert status == 200 and job["state"] == "cancelled"
+    assert env.client.post(f"/api/jobs/{ids[0]}/cancel", {})[0] == 200
+    env.build.gate.set()  # the wait it was in ends; the build stops there
+    assert env.client.wait_job(ids[0], ("done", "error", "cancelled"))["state"] == "cancelled"
+    assert env.client.post(f"/api/jobs/{ids[0]}/cancel", {})[0] == 200  # already stopped
+    assert env.client.post("/api/jobs/nope/cancel", {})[0] == 404
+
+
 def test_delete_only_our_tracks(env):
     ours = write_track(env.tracks / "dm_mine", "Mine")
     ours_out = write_track(env.out / "dm_mine", "Mine")

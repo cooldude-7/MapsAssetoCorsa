@@ -666,6 +666,9 @@ kbd {
 .job[data-state="error"] .progress-bar { background: var(--bad); }
 @keyframes stripes { to { background-position: 0 0, 32px 0; } }
 
+.job[data-state="cancelled"] .progress-bar { background: var(--muted); }
+#btn-job-cancel { margin-top: 10px; }
+
 .job-result { margin-top: 10px; font-size: 13px; }
 .job-result p { margin: 4px 0; }
 .job-result .big { font-size: 15px; font-weight: 650; }

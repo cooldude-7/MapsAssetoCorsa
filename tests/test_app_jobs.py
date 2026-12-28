@@ -29,6 +29,7 @@ from driftmaps.elevation.sources import CogSource, SourceInfo
 from driftmaps.geo.overpass import OverpassError, parse_overpass
 from driftmaps.geo.router import route_from_pins
 from driftmaps.geometry.terrain import TerrainOptions
+from driftmaps.parallel import pool
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -80,6 +81,8 @@ def test_job_lifecycle():
         "log": ["Step one", "note: no height for 3 points", "extra line", "Done"],
         "result": {"track_id": "dm_x"},
         "error": None,
+        "can_cancel": False,
+        "cancelling": False,
     }
     assert q.get(job.id) is job and q.get("nope") is None and q.active() == []
 
@@ -107,6 +110,63 @@ def test_job_errors_and_queue_order():
     assert snaps[1]["error"] == "Pick another name."
     assert snaps[1]["log"][-1] == "error: Pick another name."
     assert snaps[0]["result"] is None
+
+
+def _until(ready, timeout=5.0):
+    end = time.monotonic() + timeout
+    while not ready():
+        assert time.monotonic() < end
+        time.sleep(0.01)
+
+
+def test_cancel_stops_a_running_build_and_the_next_one_starts():
+    swallowed = []
+
+    def runner(job):
+        if job.request != "long":
+            return {"track_id": job.request}
+        job.update("Step one", 0.3)
+        while True:  # a build that catches its own errors, as the steps do
+            try:
+                with pool(1) as ex:
+                    list(ex.map(time.sleep, [0.01] * 5))
+            except Exception as exc:  # noqa: BLE001
+                swallowed.append(exc)
+
+    q = JobQueue(runner)
+    try:
+        long, waiting, after = (q.submit(r) for r in ("long", "waiting", "after"))
+        _until(lambda: long.snapshot()["step"] == "Step one")
+        assert long.snapshot()["can_cancel"]
+        assert q.cancel(waiting) and waiting.snapshot()["state"] == "cancelled"
+        assert q.cancel(long) and q.cancel(long)  # a second click does nothing
+        snap = wait(long, ("cancelled",))
+        assert snap["step"] == "Cancelled" and snap["result"] is None and not snap["can_cancel"]
+        assert snap["log"][-1] == "Cancelled" and not swallowed
+        assert wait(after)["result"] == {"track_id": "after"}
+        assert waiting.snapshot()["state"] == "cancelled" and not q.cancel(after)
+    finally:
+        q.close(5)
+
+
+def test_no_cancel_once_the_files_are_written():
+    gate = threading.Event()
+
+    def runner(job):
+        job.commit()
+        job.update("Writing the track files", 0.9)
+        assert gate.wait(5)
+        return {}
+
+    q = JobQueue(runner)
+    try:
+        job = q.submit("x")
+        _until(lambda: job.snapshot()["step"] == "Writing the track files")
+        assert not q.cancel(job)
+        gate.set()
+        assert wait(job)["state"] == "done"
+    finally:
+        q.close(5)
 
 
 def test_describe_error():

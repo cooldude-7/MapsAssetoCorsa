@@ -352,3 +352,20 @@ def test_a_cut_off_answer_is_an_error(monkeypatch):
     monkeypatch.setattr(ae.urllib.request, "urlopen", lambda req, timeout: Short(b"II*"))
     with pytest.raises(OSError):
         REAL_OPEN(None, 5)
+
+
+def test_all_photos_of_a_build_share_one_time_limit(tmp_path, monkeypatch):
+    server = FakeServer()
+
+    def slow(req, timeout):
+        time.sleep(0.2)
+        return server(req, timeout)
+
+    monkeypatch.setattr(ag, "PATIENCE_S", 1.3)
+    ground = ag.AerialGround(ae.AerialSource(tmp_path, opener=slow), PROJ)
+    ground.prefetch(np.concatenate([xz for xz, _ in _spots(3)]), 0.4)
+    assert not ground.src.hold and 0 < ground.waited < 0.3 * 3
+    for k in range(10, 20):  # one by one, as a step without a prefetch does
+        ground.sample_at(np.array([[900.0 * k, 0.0]]), 0.4)
+    assert ground.src.hold and server.calls < 13
+    assert np.isfinite(ground.sample_at(np.array([[0.0, 0.0]]), 0.4)).all()  # the cache goes on

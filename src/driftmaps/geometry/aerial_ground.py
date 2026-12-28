@@ -76,7 +76,6 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -112,6 +111,7 @@ BLOCK_LEVELS = (0.2, 0.4, 0.8, 2.4, 4.8)
 # (1.6 km of ground) took 29 s: coarse levels get fewer pixels per block instead.
 MAX_BLOCK_GROUND_M = 1640.0
 GROUND_PER_MERC = math.cos(math.radians(43.5))
+PATIENCE_S = 1200.0  # longest wait for all photos of a build together
 MAX_BLOCKS = 10  # decoded blocks kept in memory (16 MB each)
 MASK_PX = 64
 DETAIL_M = {"grass": 4.0, "dirt": 3.0, "gravel": 2.0}  # detail texture repeat
@@ -215,6 +215,7 @@ class AerialGround:
         self.o = options or AerialOptions()
         self.threads = threads
         self.failed = 0
+        self.waited = 0.0  # seconds spent on downloads (`_waited`)
         self._blocks: OrderedDict[tuple[float, int, int], np.ndarray | None] = OrderedDict()
         self._lock = threading.Lock()
         self.probe_res = 0.2 if self.o.quality == "high" else 0.4
@@ -254,12 +255,15 @@ class AerialGround:
             if key in self._blocks:
                 self._blocks.move_to_end(key)
                 return self._blocks[key]
+        asked, t0 = self.src.requests + self.src.failures, time.monotonic()
         try:
             px = self.block_px(level)
             img = self.src.fetch(self._bbox(level, bx, by), px, px)
         except AerialError:
             img = None
             self.failed += 1
+        if self.src.requests + self.src.failures != asked:  # not from the cache
+            self._waited(time.monotonic() - t0)
         with self._lock:
             self._blocks[key] = img
             while len(self._blocks) > MAX_BLOCKS:
@@ -273,16 +277,7 @@ class AerialGround:
         todo = [k for k in keys if (level, *k) not in self._blocks]
         if len(todo) < 2 or self.src.cache is None:
             return
-
-        def warm(k):
-            try:
-                px = self.block_px(level)
-                self.src.fetch(self._bbox(level, *k), px, px)
-            except AerialError:
-                pass
-
-        with ThreadPoolExecutor(self.threads) as ex:
-            list(ex.map(warm, todo))
+        self.prefetch_within([(xz, res)], PATIENCE_S)
 
     def prefetch_within(self, jobs: Sequence[tuple[np.ndarray, float]], budget_s: float,
                         tick: Callable[[int, int], None] | None = None) -> int:  # fmt: skip
@@ -299,11 +294,15 @@ class AerialGround:
                 box = self._bbox(level, *k)
                 if (level, *k) not in self._blocks and not self.src.have(box, px, px):
                     todo[box] = px
+        if not todo:
+            return 0
+        t0 = time.monotonic()
+        budget_s = min(budget_s, PATIENCE_S - self.waited)
         work: queue.SimpleQueue = queue.SimpleQueue()
         done: queue.SimpleQueue = queue.SimpleQueue()
         for job in todo.items():
             work.put(job)
-        end = time.monotonic() + budget_s
+        end = t0 + budget_s
 
         def run() -> None:
             while time.monotonic() < end:
@@ -323,12 +322,20 @@ class AerialGround:
         while got < len(todo):
             if tick is not None:
                 tick(got, len(todo))
-            try:
-                done.get(timeout=max(0.0, end - time.monotonic()))
+            try:  # short waits, so that a cancelled build stops here soon
+                done.get(timeout=min(1.0, max(0.0, end - time.monotonic())))
+                got += 1
             except queue.Empty:
-                break
-            got += 1
+                if time.monotonic() >= end:
+                    break
+        self._waited(time.monotonic() - t0)
         return len(todo) - got
+
+    def _waited(self, seconds: float) -> None:
+        """Photos may cost a build `PATIENCE_S` of waiting in all, then it goes on without."""
+        self.waited += seconds
+        if self.waited >= 0.999 * PATIENCE_S:
+            self.src.hold = "the aerial photo server is too slow today"
 
     def sample_at(self, xz: np.ndarray, res: float) -> np.ndarray:
         """(N, 4) float R, G, B, NIR (0-255) at XZ points from the blocks of the level for

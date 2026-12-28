@@ -5,10 +5,13 @@
 drift-maps didn't make), `build_track` into the app's output folder with progress reports,
 then copy the track into Assetto Corsa's `content/tracks` (replacing our own older copy).
 Failures become plain-English messages (`describe_error`); details go to the console.
+`JobQueue.cancel` stops a build until it starts writing the track: `BuildCancelled` is raised
+in the worker thread wherever it is. A download under way ends first; what came is cached.
 """
 
 from __future__ import annotations
 
+import ctypes
 import errno
 import itertools
 import logging
@@ -37,6 +40,7 @@ if TYPE_CHECKING:
     from driftmaps.geo.router import Route
 
 __all__ = [
+    "BuildCancelled",
     "BuildRequest",
     "BuildRunner",
     "Job",
@@ -57,6 +61,10 @@ NO_AC_MESSAGE = (
     "it), or turn off 'Install into Assetto Corsa' to just build the track."
 )
 NETWORK_MESSAGE = "Couldn't download the map or elevation data - check your internet and try again."
+
+
+class BuildCancelled(BaseException):
+    """Raised in a build to stop it. No `Exception`: nothing in the build may swallow it."""
 
 
 class JobError(RuntimeError):
@@ -133,12 +141,14 @@ class Job:
 
     id: str
     request: Any = field(repr=False)
-    state: str = "queued"  # queued | running | done | error
+    state: str = "queued"  # queued | running | done | error | cancelled
     step: str = "Waiting for another build to finish"
     progress: float = 0.0
     log: list[str] = field(default_factory=list)
     result: dict | None = None
     error: str | None = None
+    can_cancel: bool = True  # until the build writes its files (`commit`)
+    cancelling: bool = False
     created: float = field(default_factory=time.time)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -151,6 +161,11 @@ class Job:
                 self.progress = max(self.progress, min(1.0, max(0.0, float(progress))))
         if changed:
             self.add_log(step)
+
+    def commit(self) -> None:
+        """From here on the job can't be cancelled: it changes the track folders."""
+        with self._lock:
+            self.can_cancel = False
 
     def add_log(self, line: str) -> None:
         with self._lock:
@@ -169,6 +184,8 @@ class Job:
                 "log": list(self.log),
                 "result": dict(self.result) if self.result is not None else None,
                 "error": self.error,
+                "can_cancel": self.can_cancel and not self.cancelling,
+                "cancelling": self.cancelling,
             }
 
 
@@ -217,13 +234,30 @@ class JobQueue:
         with self._lock:
             return [j for j in self._jobs.values() if j.state in ("queued", "running")]
 
+    def cancel(self, job: Job) -> bool:
+        """Stop a queued or running job; False when it is too late (finished, or writing)."""
+        with job._lock:
+            if not job.can_cancel or job.state not in ("queued", "running"):
+                return False
+            if job.cancelling:
+                return True
+            job.cancelling = True
+            if job.state == "queued":  # `_run` skips it
+                job.state, job.step, job.can_cancel = "cancelled", "Cancelled", False
+            else:  # while the lock is held the job can't pass `commit`
+                ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                    ctypes.c_ulong(self._thread.ident), ctypes.py_object(BuildCancelled)
+                )
+        job.add_log("Cancelled")
+        return True
+
     def close(self, timeout: float | None = None) -> None:
         """Stop the worker after the jobs already queued."""
         self._queue.put(None)
         self._thread.join(timeout)
 
     def _prune(self) -> None:
-        done = [j for j in self._jobs.values() if j.state in ("done", "error")]
+        done = [j for j in self._jobs.values() if j.state in ("done", "error", "cancelled")]
         for j in sorted(done, key=lambda j: j.created)[: max(0, len(done) - MAX_KEPT_JOBS)]:
             del self._jobs[j.id]
 
@@ -232,10 +266,20 @@ class JobQueue:
             job = self._queue.get()
             if job is None:
                 return
-            self._run(job)
+            try:
+                self._run(job)
+            except BuildCancelled:  # it came just as the job ended with an error
+                self._cancelled(job)
+
+    @staticmethod
+    def _cancelled(job: Job) -> None:
+        with job._lock:
+            job.state, job.step, job.can_cancel = "cancelled", "Cancelled", False
 
     def _run(self, job: Job) -> None:
         with job._lock:
+            if job.state == "cancelled":
+                return
             job.state = "running"
             job.step = "Starting"
         handler = _JobLogHandler(job, threading.get_ident())
@@ -243,7 +287,11 @@ class JobQueue:
         pkg_log.addHandler(handler)
         try:
             result = self.runner(job)
+            job.commit()
+        except BuildCancelled:
+            self._cancelled(job)
         except Exception as exc:  # every failure must end the job with a message
+            job.commit()
             message = describe_error(exc)
             if not isinstance(exc, JobError):
                 log.error("build job %s failed:\n%s", job.id, traceback.format_exc())
@@ -295,6 +343,7 @@ class BuildRequest:
 
 
 BUILD_START, BUILD_END = 0.02, 0.94  # build_track's 0..1 maps onto this part of the bar
+WRITING = 0.86  # build_track writes the track's files from here on (its progress, 0..1)
 
 
 def _num(value: object, default: float = 0.0) -> float:
@@ -336,6 +385,8 @@ class BuildRunner:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         def progress(step: str, fraction: float) -> None:
+            if _num(fraction) >= WRITING:
+                job.commit()
             job.update(step, BUILD_START + (BUILD_END - BUILD_START) * _num(fraction))
 
         options = build_mod.BuildOptions(
@@ -384,6 +435,7 @@ class BuildRunner:
                 log.warning("could not write the build time: %s", exc)
         installed_to = None
         if ac_tracks is not None:
+            job.commit()
             job.update("Installing into Assetto Corsa", BUILD_END + 0.01)
             installed_to = str(install_track(result.track_dir, ac_tracks))
             job.add_log(f"Installed to {installed_to}")
