@@ -234,6 +234,19 @@ def test_measured_lamps_set_the_style_and_an_empty_dense_survey_stays_dark():
     assert all(it.position[2] < 50 for it in got)
 
 
+def test_a_long_hole_in_a_staggered_row_is_filled_on_alternate_sides():
+    at = [(10, 1), (50, -1), (90, 1), (210, -1), (250, 1), (290, -1)]  # 130 and 170 missed
+    ob = StreetObjects(lamps=[Lamp((float(x), 6.0 * g), (0.0, -float(g)), 9.5, 3.0, points=8,
+                                   post_seen=True) for x, g in at])  # fmt: skip
+    st = street(half=4.5, highway="tertiary")
+    plan = FurniturePlan()
+    plan_street_objects(plan, [st], surface(st), flat, objects=ob, covered=seen, dense=seen)
+    new = sorted((it.position[0], np.sign(it.position[2])) for it in lights(plan)
+                 if it.source == "rule")  # fmt: skip
+    assert len(new) == 2 and new[0][1] == -new[1][1]
+    assert abs(new[0][0] - 130) < 20 and abs(new[1][0] - 170) < 20
+
+
 def test_refs():
     assert parse_ref(lamp_ref("double", 11.04, 3.4)) == ("double", 11.0, 3.4)
     assert parse_ref("mly:123") is None and parse_ref("") is None

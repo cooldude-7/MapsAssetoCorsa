@@ -58,6 +58,8 @@ OVERHANG_HIGH_M = 2.2  # ... a taller one this far
 # vans and scraps of the tree next to it. In medians and beside signals few points are signals.
 LEAST_POINTS = (5, 8)  # up to `SAPLING_M` tall, taller
 SAPLING_M = 4.5
+# Drawn / measured radius by height: a small crown's outermost points are lone twigs.
+CROWN_SCALE = ((5.0, 0.82), (12.0, 1.0))
 MEDIAN_POINTS = 35
 SIGNAL_NEAR_M = 4.0
 RULE_SHARE = 0.6
@@ -278,7 +280,8 @@ def refine_trees(
         p = _aside(p0[take], ok)
         good = np.isfinite(p[:, 0])
         take, p = take[good], p[good]
-        h, r = crowns.height[take], np.clip(crowns.radius[take], 0.6, 6.5)
+        h = crowns.height[take]
+        r = np.clip(crowns.radius[take] * np.interp(h, *zip(*CROWN_SCALE, strict=True)), 0.6, 6.5)
         dist = surface.distance(p)
         qx, qz = _pos_keys(p)
         kind = _street_kinds(h, r, crowns.base[take], _u01(qx, qz, seed_i, _S + 4), dist > 4.0)

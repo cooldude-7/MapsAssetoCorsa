@@ -14,8 +14,8 @@ the survey sees every line. Outside it the plan's own poles stay.
 2. on a hydro pole, where the measured arm hangs on one;
 3. rule-made lamps on lit streets (`lit=yes`, sidewalks, curbs, or a town) where the survey is
    missing or sparse: one side on local streets, both sides on wide roads, double arms in the
-   median of divided roads. Where the survey is dense, only single holes in a measured row are
-   filled: a lamp that the survey does not show is not there.
+   median of divided roads. Where the survey is dense, only holes in a measured row are filled
+   (`HOLE`); a street without any measured lamp stays dark.
 
 Styles (`StreetItem.ref` = "lamp:<style>:<height>:<reach>", drawn by `street_lamps`): "cobra",
 "double", "lantern" (the black lantern on a short scrolled arm of newer Halton house streets) and
@@ -58,7 +58,8 @@ LOW_POLE_M = 11.0
 POLE_CLEAR_M = 0.6  # poles and lamp posts keep this off the drivable surface
 WALK_CLEAR_M = 0.15
 POLE_MOVE_M = 3.0  # and move at most this far for it, else they are dropped
-LAMP_MOVE_M = 2.8
+LAMP_MOVE_M = 5.5
+HOLE = (1.6, 7.0)  # a gap in a measured row, in lamp spacings, that is filled
 SPACING_M = {"motorway": 60.0, "trunk": 55.0, "primary": 50.0, "secondary": 50.0,
              "tertiary": 45.0}  # fmt: skip
 SPACING_LOCAL_M = 45.0
@@ -390,6 +391,10 @@ def _fill(
                 break
     if style is None or style[0] == "double":
         style = ("cobra", 8.6 if hw in _LOCAL else 10.0, 2.4 if hw in _LOCAL else 3.0)
+    signs = [float(np.sign(t[1])) for t in mine]
+    # Lamps on alternate sides: a new one goes opposite the one before it.
+    staggered = len(signs) >= 6 and min(signs.count(1.0), signs.count(-1.0)) >= 0.25 * len(signs)
+    row = list(zip(ms.tolist(), signs, strict=True))
     if side == 0.0:
         side = -1.0
         if pole_tree is not None:  # the hydro poles' side
@@ -419,7 +424,8 @@ def _fill(
             continue
         if sure[i]:
             before, after = ms[ms <= x], ms[ms > x]
-            hole = len(before) and len(after) and 1.6 * space < after[0] - before[-1] < 2.7 * space
+            hole = len(before) and len(after) and (
+                HOLE[0] * space < after[0] - before[-1] < HOLE[1] * space)
             if not hole:
                 x += 5.0
                 continue
@@ -442,6 +448,8 @@ def _fill(
             if done:
                 break
             sides = (1.0, -1.0) if half >= WIDE_HALF_M else (side,)
+            if staggered:
+                sides = (-max((r for r in row if r[0] < x), default=(0.0, -side))[1],)
             for sg in sides:
                 p, on = spot(x + dx, sg * (half + POST_LATS[0])), False
                 for w in POST_LATS:
@@ -465,6 +473,7 @@ def _fill(
                     add(p, -sg * left[i], "cobra", 8.2, 2.4, "rule", True)
                 else:
                     add(p, -sg * left[i], *style, "rule")
+                row.append((x, sg))
                 done = True
             if done:
                 break
