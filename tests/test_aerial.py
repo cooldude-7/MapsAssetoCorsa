@@ -111,9 +111,9 @@ def test_summer_colours_green_only_vegetation():
     )
     out = summer = ag.summer_colours(px).astype(int)
     g, r, b = summer[0, 1], summer[0, 0], summer[0, 2]
-    assert g > r + 20 and g > b + 40  # green now
+    assert g > r + 12 and g > b + 40  # green now
     lum = lambda c: 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]  # noqa: E731
-    assert abs(lum(out[0]) - 0.92 * lum(px[0].astype(int))) < 6  # luminance kept (darkened)
+    assert abs(lum(out[0]) - lum(px[0].astype(int))) < 8  # luminance kept
     for k in (1, 2, 3, 4):
         assert np.abs(out[k] - px[k, :3].astype(int)).max() <= 3, k  # untouched
     cls = ag.classify(px)

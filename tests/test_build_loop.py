@@ -179,7 +179,10 @@ def test_road_meshes_join_without_a_gap(kn5, built):
     road = meshes(kn5, r"1ROAD_c")
     pts = np.concatenate([r.positions.astype(np.float64) for r in road])
     # Asphalt vertices exist exactly on the cross-section at the join, from both chunks.
-    first, last = road[0].positions.astype(np.float64), road[-1].positions.astype(np.float64)
+    # (a chunk is one mesh per asphalt age).
+    names = sorted({r.name[:10] for r in road})
+    first, last = (np.concatenate([r.positions.astype(np.float64) for r in road
+                                   if r.name.startswith(n)]) for n in (names[0], names[-1]))
     hw = m.half_width[0]
     for side in (1.0, -1.0, 0.0):
         p = m.centre[0] + side * hw * m.left[0]

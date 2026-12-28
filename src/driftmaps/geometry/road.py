@@ -70,9 +70,10 @@ DOUBLE_YELLOW_GAP_M = 0.12  # between the two yellow lines (MUTCD 4-6 in; ASSUME
 CENTRE_LINE_DASH_M = 3.0
 CENTRE_LINE_GAP_M = 9.0
 
-ROAD_U_TILE_M = 4.0
-ROAD_V_TILE_M = 4.0
-GRAVEL_TILE_M = 2.0
+ROAD_U_TILE_M = 16.0  # ac.surface_textures: "asphalt", "shoulder" and "curb" layouts
+ROAD_V_TILE_M = 16.0
+GRAVEL_TILE_M = 4.0
+CURB_TILE_M = (1.0, 3.0)  # across, along
 
 
 # --------------------------------------------------------------------------------------------
@@ -762,7 +763,7 @@ def build_road_meshes(
         right_outer = np.where(urban_st[:, None], urb["right"][-1], right_outer)
     road_u = [(hw - f * hw) / ROAD_U_TILE_M for f in fracs]
     gravel_u_l = [np.zeros(len(model)), model.shoulder / GRAVEL_TILE_M]
-    gravel_u_r = gravel_u_l
+    gravel_u_r = gravel_u_l[::-1]  # u = distance from the outer (grass) edge on both sides
 
     # Painted lines: solid white edge lines; centre line where `centre_line` (dashed white, or
     # double yellow in North America).
@@ -873,21 +874,22 @@ def _urban_strips(
         base = urb["useg"] & keep_side
         walk, cut = urb[f"walk_{side}"], urb[f"cut_{side}"]
         bands = [
-            (0, 3, "curb", base, 1.0),
+            (0, 3, "curb", base, CURB_TILE_M),
             (3, 4, "boulevard", base & ~cut, 2.0),
             (3, 4, "apron", base & cut, 2.0),
             (4, 5, "sidewalk", base & walk, 1.5),
             (4, 5, "boulevard", base & ~walk, 2.0),
             (5, 6, "boulevard", base, 2.0),
         ]
-        for a, b, key, m, tile in bands:
+        for a, b, key, m, tiles in bands:
+            tile, tile_v = tiles if isinstance(tiles, tuple) else (tiles, tiles)
             if not m[i0:i1].any():
                 continue
             for k in range(a, b):
                 pair = [cols[k + 1], cols[k]] if side == "left" else [cols[k], cols[k + 1]]
                 u = [us[k + 1] / tile, us[k] / tile] if side == "left" else [
                     us[k] / tile, us[k + 1] / tile]  # fmt: skip
-                mesh = _strip(pair, model, i0, i1, u, tile, keep_quads=m)
+                mesh = _strip(pair, model, i0, i1, u, tile_v, keep_quads=m)
                 if mesh is not None:
                     parts[key].append(mesh)
     return parts

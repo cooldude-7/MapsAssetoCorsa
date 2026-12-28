@@ -544,7 +544,7 @@ class _Planner:
         )
         s = a.tags.get("surface", "")
         if s in ("asphalt", "concrete", "paved") and colour == "court_grey":
-            self.surface(poly, "asphalt", _planar(TILE_M["dm_pl_rubber"] * 2))
+            self.surface(poly, "asphalt", _planar(16.0))
         else:
             self.surface(poly, "atlas", _swatch(colour))
         if sport == "tennis" and rectish and f.L >= 23.0 and f.W >= 10.5:
@@ -720,7 +720,8 @@ class _Planner:
         g = self.free(poly)
         if g.is_empty:
             return
-        self.emit(self.drape.mesh(g, self.o.lift_m, _planar(8.0)), mat,
+        tile = 16.0 if mat == "asphalt" else 2.0
+        self.emit(self.drape.mesh(g, self.o.lift_m, _planar(tile)), mat,
                   "lot" if drivable else "surface")  # fmt: skip
         self.taken.append(poly)
         if mat == "asphalt":

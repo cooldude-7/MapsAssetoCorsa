@@ -40,7 +40,7 @@ only.
 
 **Colour fix** (`summer_colours`): the photos are leaf-off spring. Vegetation is found by the
 near-infrared band (NDVI = (NIR - R) / (NIR + R)): a weight rising from NDVI 0.08 to 0.30
-shifts the pixel's chroma towards summer grass at the same luminance (darkened 8 %). Pavement,
+shifts the pixel's chroma towards summer grass at the same luminance (4 % lighter). Pavement,
 roofs, water and bare fields have low NDVI and keep their colour. `colours="as_is"` skips it.
 
 **Roof colours** (`roof_styles`): each building's median photo colour inside its footprint
@@ -148,7 +148,8 @@ def _ndvi(rgbn: np.ndarray) -> np.ndarray:
     return (f[..., 3] - f[..., 0]) / (f[..., 3] + f[..., 0] + 1e-3)
 
 
-SUMMER = np.array([0.78, 1.12, 0.58], np.float32)
+# A lawn in street photos of the test routes beside the same road: (88, 106, 51).
+SUMMER = np.array([0.85, 1.03, 0.52], np.float32)
 SUMMER = SUMMER / float(SUMMER @ np.array([0.30, 0.59, 0.11], np.float32))  # unit luminance
 
 
@@ -158,7 +159,7 @@ def summer_colours(rgbn: np.ndarray, strength: float = 0.85) -> np.ndarray:
     f = rgbn[..., :3].astype(np.float32) / 255.0
     w = _smoothstep(0.08, 0.30, _ndvi(rgbn))[..., None] * strength
     lum = (f @ np.array([0.30, 0.59, 0.11], np.float32))[..., None]
-    target = lum * 0.92 * SUMMER
+    target = lum * 1.04 * SUMMER
     out = f * (1 - w) + target * w
     return np.clip(np.rint(out * 255.0), 0, 255).astype(np.uint8)
 
@@ -434,11 +435,15 @@ def plan_drape(
     route_outer: np.ndarray,
     route_s: np.ndarray | None = None,
     paved: object | None = None,
+    lawn: object | None = None,
 ) -> DrapePlan:
     """Band and tile every terrain triangle and fetch each tile's photo (module notes): near
     the road the tiles are rectangles along the route (`LEVELS` gives their length and the
     pixels of that length), the far band squares of the XZ grid. `paved` (shapely, XZ): the
-    built pavement; ghost roads beside it are erased (`erase_ghosts`)."""
+    built pavement; ghost roads beside it are erased (`erase_ghosts`). `lawn` (shapely, XZ):
+    curbside grass that will wear the photo too (`surface_look.lawn_fill`)."""
+    from driftmaps.geometry.surface_look import lawn_fill
+
     levels = LEVELS[ground.o.quality]
     route_xz = np.asarray(route_xz, float)
     if route_s is None:
@@ -488,6 +493,8 @@ def plan_drape(
             continue
         if paved is not None and t.band in ("A", "B"):
             img = erase_ghosts(img, t.rect, paved)
+        if lawn is not None and t.band in ("A", "B"):
+            img = lawn_fill(img, t.rect, lawn)
         t.raw = img
         t.rgb = summer_colours(img) if ground.o.colours == "summer" else img[..., :3].copy()
         if t.band in ("A", "B") and ground.o.detail:
@@ -608,10 +615,15 @@ def roof_styles(
             stats["no_photo"] += 1
             continue
         med = np.median(v, axis=0)
-        best = names[int(np.argmin(np.linalg.norm(cols - med, axis=1)))]
+        off = np.linalg.norm(cols - med, axis=1)
+        b = buildings[k]
+        if getattr(b, "town", False) and getattr(b, "category", "") in ("house", "townhouse"):
+            off = off + np.array([1e3 * n.startswith("metal") for n in names])  # shingles only
+        best = names[int(np.argmin(off))]
         stats["sampled"] += 1
         if best != buildings[k].roof_style:
             buildings[k].roof_style = best
+            buildings[k].mesh = None  # made for the byte budget with the old roof colour
             stats["changed"] += 1
     return stats
 

@@ -97,6 +97,7 @@ import shapely
 from PIL import Image, ImageDraw
 from scipy.spatial import cKDTree
 
+from driftmaps.ac import surface_textures
 from driftmaps.ac.ai_line import AiLine, build_ai_line
 from driftmaps.ac.building_textures import building_atlas_texture
 from driftmaps.ac.coords import WORLD_UP
@@ -125,10 +126,7 @@ from driftmaps.ac.scene import (
     write_ai_files,
 )
 from driftmaps.ac.textures import (
-    asphalt_texture,
     encode_dds,
-    grass_texture,
-    gravel_texture,
     kn5_texture,
     solid_texture,
 )
@@ -307,6 +305,7 @@ from driftmaps.geometry.streetscape import (
     sidewalk_width,
     walk_sides,
 )
+from driftmaps.geometry.surface_look import LawnDrape, Street, SurfaceLook
 from driftmaps.geometry.terrain import (
     Terrain,
     TerrainExtra,
@@ -1302,15 +1301,23 @@ def _ai_line(geo: TrackGeometry, options: BuildOptions) -> tuple[AiLine, slice]:
 
 
 def _dirt_texture(size: int = 256):
-    img = np.asarray(gravel_texture(size, seed=7, stones=size // 6), np.float32)
-    tint = np.array([1.08, 0.92, 0.72], np.float32)
+    img = np.asarray(surface_textures.crushed_stone(size), np.float32)
+    tint = np.array([1.0, 0.86, 0.68], np.float32)
     return Image.fromarray(np.clip(img * tint * 0.85, 0, 255).astype(np.uint8))
 
 
 _IMAGES = {
-    "asphalt": lambda: asphalt_texture(512),
-    "gravel": lambda: gravel_texture(256),
-    "grass": lambda: grass_texture(256),
+    # The ground (ac.surface_textures): asphalt by age, shoulders, curb and gutter, concrete.
+    "asphalt": lambda: surface_textures.asphalt("worn"),
+    "asphalt_new": lambda: surface_textures.asphalt("new"),
+    "asphalt_old": lambda: surface_textures.asphalt("old"),
+    "road_tar": lambda: solid_texture((97, 96, 93), 16),  # sealed cracks
+    "gravel": surface_textures.crushed_stone,
+    "shoulder": surface_textures.shoulder,
+    "curb": surface_textures.curb,
+    "walk": surface_textures.walk,
+    "concrete_flat": surface_textures.flat_concrete,
+    "grass": surface_textures.lawn,
     "dirt": _dirt_texture,
     "paint_white": lambda: solid_texture((235, 235, 230), 16),
     "paint_yellow": lambda: solid_texture((235, 180, 20), 16),
@@ -1386,10 +1393,10 @@ def _add_split(
 
 # The route's urban section meshes: (RoadMeshes.urban key, KN5 name prefix, material).
 _URBAN_MESHES = (
-    ("curb", "1KERB_c", "concrete"),
+    ("curb", "1KERB_c", "curb"),
     ("boulevard", "1GRASS_blvd_c", "grass"),
-    ("sidewalk", "1ROAD_walk_c", "concrete"),
-    ("apron", "1ROAD_apron_c", "concrete"),
+    ("sidewalk", "1ROAD_walk_c", "walk"),
+    ("apron", "1ROAD_apron_c", "concrete_flat"),
 )
 _NETWORK_PREFIXES = tuple(sorted({prefix for prefix, *_ in NETWORK_MATERIALS.values()}))
 
@@ -1443,7 +1450,8 @@ def _aerial_material(scene: Scene, name: str, tile, detail: bool) -> int:
 def _drape_meshes(scene: Scene, terrain: Terrain, drape: DrapePlan, mats: dict, counts: dict):
     """The terrain as aerial photo tiles: physical near bands keep their `1GRASS_t` /
     `1DIRT_t` names by slope (physics unchanged), the far band is visual only; a tile without
-    imagery keeps the painted grass or dirt."""
+    imagery keeps the painted grass or dirt. Returns tile number -> material index."""
+    used: dict[int, int] = {}
     for n, tile in enumerate(drape.tiles):
         far = tile.band == "C"
         flags = {"cast_shadows": False, "lod_out": FAR_LOD_OUT_M} if far else {}
@@ -1451,6 +1459,7 @@ def _drape_meshes(scene: Scene, terrain: Terrain, drape: DrapePlan, mats: dict, 
         mat = None
         if tile.rgb is not None:
             mat = _aerial_material(scene, f"dm_aer{tile.band}{n:03d}", tile, not far)
+            used[n] = mat
         for dirt in (False, True):
             sel = tile.triangles[terrain.dirt[tile.triangles] == dirt]
             if not len(sel):
@@ -1466,6 +1475,7 @@ def _drape_meshes(scene: Scene, terrain: Terrain, drape: DrapePlan, mats: dict, 
                 "1DIRT_t" if dirt else "1GRASS_t")  # fmt: skip
             m_id = mat if mat is not None else mats["dirt" if dirt else "grass"]
             _add_split(scene, data, f"{base}{tile.band}{n:03d}", m_id, counts, key, **flags)
+    return used
 
 
 def _assemble_kn5(
@@ -1493,15 +1503,27 @@ def _assemble_kn5(
             ("paint_yellow", "paint_yellow"),
             ("wall_hidden", "wall_hidden"),
             ("concrete", "concrete"),
+            ("shoulder", "shoulder"),
+            ("curb", "curb"),
+            ("walk", "walk"),
+            ("concrete_flat", "concrete_flat"),
         )
     }
+    look = scenery.look if scenery is not None else None
+    grass: list[tuple[str, MeshData | None, str]] = []  # curbside grass: after the photo tiles
     counts: dict[str, int] = {}
     for k, mesh in enumerate(roads.road):
-        _add_split(scene, mesh, f"1ROAD_c{k:03d}", mats["road"], counts, "road")
+        parts = look.road(mesh) if look is not None else [("road", "asphalt", "", mesh)]
+        for mat, tex, tag, part in parts:
+            mat_id = scene.material(mat, f"{tex}{ext}")
+            _add_split(scene, part, f"1ROAD_c{k:03d}{tag}", mat_id, counts, "road")
     for k, mesh in enumerate(roads.gravel):
-        _add_split(scene, mesh, f"1GRAVEL_c{k:03d}", mats["gravel"], counts, "gravel")
+        _add_split(scene, mesh, f"1GRAVEL_c{k:03d}", mats["shoulder"], counts, "gravel")
     for key, prefix, mat in _URBAN_MESHES:  # the urban section (geometry.streetscape)
         for k, mesh in enumerate(roads.urban.get(key, ())):
+            if mat == "grass" and look is not None:
+                grass.append((f"{prefix}{k:03d}", mesh, "urban"))
+                continue
             _add_split(scene, mesh, f"{prefix}{k:03d}", mats[mat], counts, "urban")
     for k, (w, y) in enumerate(zip(roads.paint_white, roads.paint_yellow, strict=True)):
         _add_split(
@@ -1529,9 +1551,10 @@ def _assemble_kn5(
         ),
     )
     drape = scenery.drape if scenery is not None else None
+    drape_mats: dict[int, int] = {}
     if drape is not None:
         groups = ()
-        _drape_meshes(scene, terrain, drape, mats, counts)
+        drape_mats = _drape_meshes(scene, terrain, drape, mats, counts)
     for prefix, select, mat, tile_m, flags in groups:
         key = "terrain_near" if prefix[0] == "1" else "terrain_far"
         for k, tris in enumerate(_tiles(terrain, select, tile_m)):
@@ -1552,7 +1575,13 @@ def _assemble_kn5(
         )
     extra: dict[str, object] = {"trees": TreeStats(), "buildings": BuildingStats()}
     if scenery is not None:
-        for piece in scenery.pieces:
+        pieces = scenery.pieces
+        if look is not None:
+            pieces = [q for p in pieces for q in look.pieces(p)]
+        for piece in pieces:
+            if piece.material == "grass" and look is not None:
+                grass.append((piece.name, piece.mesh, "network"))
+                continue
             if piece.name.startswith(_NETWORK_PREFIXES) or "_dw" in piece.name:
                 key = "network"
             elif piece.physical:
@@ -1563,6 +1592,12 @@ def _assemble_kn5(
                 key = "barriers"
             mat = scene.material(piece.material, f"{piece.texture}{ext}")
             _add_split(scene, piece.mesh, piece.name, mat, counts, key, **piece.flags)
+        for name, mesh, key in grass:
+            for tile, part in look.lawn.split(mesh) if look.lawn is not None else [(None, mesh)]:
+                photo = None if tile is None else drape_mats.get(tile)
+                mat = mats["grass"] if photo is None else photo
+                _add_split(scene, part, name + (f"_a{tile:03d}" if photo is not None else ""),
+                           mat, counts, key)  # fmt: skip
         if scenery.buildings:
             scene.textures.setdefault(BUILDING_ATLAS, _atlas(BUILDING_ATLAS))
             stats = building_scene(scene, scenery.buildings, texture_format="dds")
@@ -1644,6 +1679,7 @@ class _Scenery:
     aerial: dict[str, object] = field(default_factory=dict)  # its stats
     lidar: dict[str, object] = field(default_factory=dict)  # lidar detail stats
     places: PlacesBuild | None = field(default=None, repr=False)  # recognized places
+    look: SurfaceLook | None = field(default=None, repr=False)  # geometry.surface_look
 
 
 def _ground_fn(terrain: Terrain, road_height: Callable[[np.ndarray], np.ndarray]):
@@ -2000,6 +2036,74 @@ def _driveways(
     return roads
 
 
+def _streets(geo: TrackGeometry, net: RoadNetwork | None) -> list[Street]:
+    """Every built road as `surface_look.Street`s: the route by OSM way, then the side roads."""
+
+    def key(tags, way: int) -> str:
+        return tags.get("name") or f"way {way}"
+
+    m, out = geo.model, []
+    if len(geo.way_id) == len(m):
+        cuts = np.flatnonzero(np.diff(geo.way_id)) + 1
+        for a, b in zip([0, *cuts], [*cuts, len(m)], strict=True):
+            tags, idx = geo.route.ways.get(int(geo.way_id[a]), {}), slice(a, min(b + 1, len(m)))
+            if len(m.s[idx]) >= 2:
+                out.append(Street(key(tags, int(geo.way_id[a])), m.centre[idx][:, [0, 2]],
+                                  m.half_width[idx], tags.get("highway", ""),
+                                  urban=bool(len(geo.urban) and geo.urban[a])))  # fmt: skip
+    for sr in net.side_roads if net is not None else ():
+        if len(sr.xz) >= 2:
+            way = int(sr.way_ids[len(sr.way_ids) // 2]) if len(sr.way_ids) else sr.index
+            out.append(Street(key(sr.tags, way), np.asarray(sr.xz, np.float64),
+                              np.asarray(sr.model.half_width, np.float64), sr.highway, sr.paved,
+                              bool(sr.urban is not None and np.any(sr.urban))))  # fmt: skip
+    return out
+
+
+def _lawn_zone(geo: TrackGeometry, net: RoadNetwork | None) -> shapely.Geometry:
+    """Curbside grass and what lies between it and the lawns: boulevards, sidewalks, islands."""
+    m, parts = geo.model, []
+    if geo.section is not None and np.any(geo.section.urban):
+        urb = np.asarray(geo.section.urban, bool)
+        c, left = m.centre[:, [0, 2]], m.left[:, [0, 2]]
+        for sign in (1.0, -1.0):
+            a = c + sign * left * (m.half_width + 0.63)[:, None]
+            b = c + sign * left * m.outer[:, None]
+            quads = shapely.polygons(np.stack([a[:-1], a[1:], b[1:], b[:-1]], axis=1))
+            parts += list(shapely.make_valid(quads[urb[:-1] & urb[1:]]))
+    if net is not None:
+        parts += [net.urban_bands[k] for k in ("boulevard", "walk") if k in net.urban_bands]
+        parts += net.islands
+    return shapely.union_all(parts) if parts else shapely.Polygon()
+
+
+WEAR_NEAR_M = 90.0  # sealed cracks and patches only this close to the driven road
+
+
+def _surface_look(
+    geo: TrackGeometry, net: RoadNetwork | None, aerial: AerialGround | None, terrain: Terrain,
+    sc: _Scenery,
+) -> SurfaceLook:  # fmt: skip
+    """Asphalt ages, wear, edge textures and curbside grass (`geometry.surface_look`)."""
+    m = geo.model
+    route = corridor_polygon(m, m.outer)
+    empty = shapely.Polygon()
+    look = SurfaceLook.plan(
+        _streets(geo, net),
+        net.polygons.get("asphalt", empty) if net is not None else empty,
+        sample=aerial.sample if aerial is not None else None,
+        junctions=net.junction_xz if net is not None else None,
+        outer=shapely.union_all([route, net.paved, net.footprint]) if net is not None else None,
+        curb_base=net.urban_base if net is not None else None,
+        driveways=[(f"{d.mouth[0]:.0f} {d.mouth[1]:.0f}", d.polygon) for d in net.driveways]
+        if net is not None else (),
+        near=shapely.LineString(m.centre[:, [0, 2]]).buffer(WEAR_NEAR_M, quad_segs=3),
+    )  # fmt: skip
+    if sc.drape is not None:
+        look.lawn = LawnDrape(sc.drape, terrain.points, terrain.triangles)
+    return look
+
+
 DRIVEWAY_CATEGORIES = ("house", "townhouse", "garage")
 
 
@@ -2328,6 +2432,8 @@ def _buildings(
             corridor=corridor, canopy=c, seed=track_id, roads=roads, landcover=landcover,
             paved=paved, report=sc.building_report, areas=areas, local_roads=local,
             roof_fit=roof_fit,
+            streets=[(s.key, s.xz) for s in _streets(geo, sc.network)
+                     if s.highway in LOCAL_STREETS or s.highway in TOWN_STREETS],
         )  # fmt: skip
 
     try:
@@ -2341,6 +2447,7 @@ def _buildings(
 
 
 LOCAL_STREETS = ("residential", "living_street", "unclassified")
+TOWN_STREETS = ("tertiary", "secondary")  # houses face these too, where no local street is near
 
 
 def _local_route_runs(geo: TrackGeometry) -> list[np.ndarray]:
@@ -3084,7 +3191,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             if net is not None and not net.paved.is_empty:
                 paved = shapely.union(paved, net.paved)
             sc.drape = plan_drape(aerial, terrain.points, terrain.triangles, terrain.near,
-                                  m.centre[:, [0, 2]], m.outer, m.s, paved)  # fmt: skip
+                                  m.centre[:, [0, 2]], m.outer, m.s, paved,
+                                  _lawn_zone(geo, net))  # fmt: skip
             if sc.drape.failed == len(sc.drape.tiles):
                 warnings.warn("aerial photo unavailable for the terrain; the ground keeps its "
                               "painted look", stacklevel=1)  # fmt: skip
@@ -3132,6 +3240,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             roads = _driveways(net, m, ground, options, sc, roads, geo.paint, geo.section)
             street_items += net.street_items(item_ground)
             sc.pieces += net.urban_pieces  # sidewalks and curbs, with the driveways' curb cuts
+        sc.look = _surface_look(geo, net, aerial, terrain, sc)
         if options.furniture:
             progress("Adding signs, poles and lights", 0.62)
             _furniture(geo, item_ground, options, sc, street_items, feats)
