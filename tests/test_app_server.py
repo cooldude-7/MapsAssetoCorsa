@@ -10,6 +10,7 @@ from __future__ import annotations
 import http.client
 import json
 import shutil
+import socket
 import threading
 import time
 import zipfile
@@ -1311,3 +1312,16 @@ def test_tracks_built_at_from_marker(env, forks_route):
         assert when is not None and abs(when - time.time()) < 60
     tracks = env.client.get("/api/tracks")[1]
     assert tracks[0]["track_id"] == "dm_stamped"  # newest first
+
+
+def test_a_refused_request_is_read_to_its_end(env):
+    """An answer to a request whose body is still unread can be lost on Windows."""
+    with socket.create_connection(("127.0.0.1", env.client.srv.port), timeout=10) as sock:
+        sock.sendall(b"POST /api/install-gps HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                     b"Origin: http://evil.example\r\nContent-Length: 2\r\n\r\n{")  # fmt: skip
+        sock.settimeout(0.3)
+        with pytest.raises(TimeoutError):
+            sock.recv(1)  # no answer yet: one byte is still to come
+        sock.settimeout(10)
+        sock.sendall(b"}")
+        assert b" 403 " in sock.recv(64)

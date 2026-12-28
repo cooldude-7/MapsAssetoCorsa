@@ -1448,14 +1448,20 @@ class _Handler(BaseHTTPRequestHandler):
             and port == self.server.server_port
         )
 
-    def _body(self) -> dict:
+    def _read_body(self) -> None:
+        """Take in what was sent, also for a request that is refused or needs none of it:
+        closing the connection with some of it unread makes Windows abort the connection, and
+        the answer can be lost (WinError 10053)."""
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             raise ApiError(400, "Bad request.") from None
         if length > MAX_BODY_BYTES:
             raise ApiError(413, "Request too big.")
-        raw = self.rfile.read(length) if length > 0 else b""
+        self.raw = self.rfile.read(length) if length > 0 else b""
+
+    def _body(self) -> dict:
+        raw = self.raw
         if not raw.strip():
             return {}
         try:
@@ -1471,6 +1477,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _handle(self, method: str) -> None:
         path = urllib.parse.urlsplit(self.path).path
         try:
+            self._read_body()
             if not self._host_ok():
                 raise ApiError(403, "This app only answers on 127.0.0.1.")
             if method in ("POST", "DELETE") and not self._origin_ok():
