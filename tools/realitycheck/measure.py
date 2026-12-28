@@ -174,24 +174,6 @@ def paved(rgbn: np.ndarray) -> np.ndarray:
     return (ndvi < 0.06) & ((hi - lo) / np.maximum(hi, 1) < 0.2) & (hi > 60)
 
 
-def front_yards(building: np.ndarray, road: np.ndarray, hard: np.ndarray,
-                reach: int = 9) -> np.ndarray:  # fmt: skip
-    """Cells between a house and its street: near both, and on neither them nor a sidewalk."""
-    near_house = ndimage.distance_transform_edt(~building) <= reach
-    near_road = ndimage.distance_transform_edt(~road) <= reach + 4
-    return near_house & near_road & ~ndimage.binary_dilation(building) & ~road & ~hard
-
-
-def driveways(ours: np.ndarray, real: np.ndarray, yard: np.ndarray) -> dict:
-    return {
-        "yard_cells": int(yard.sum()),
-        "real_paved_share": ratio((real & yard).sum(), yard.sum()),
-        "our_paved_share": ratio((ours & yard).sum(), yard.sum()),
-        "real_paved_we_have": ratio((real & ours & yard).sum(), (real & yard).sum()),
-        "our_paved_that_is_real": ratio((real & ours & yard).sum(), (ours & yard).sum()),
-    }
-
-
 def brightness(rgb: np.ndarray, masks: dict[str, np.ndarray]) -> dict[str, float]:
     """Median grey level (0-255) under each mask."""
     grey = rgb[..., :3].astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)

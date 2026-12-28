@@ -119,37 +119,35 @@ def cmd_views(a) -> None:
     _save(out / "points.json", rows)
 
 
-def aerial_square(track: Track, xy, size_m: float, px: int) -> np.ndarray:
-    """(px, px, 4) R, G, B, NIR of the Ontario aerial photo around a local point, north up."""
-    from driftmaps.geo.aerial import AerialSource, to_mercator
+def _aerial(track: Track):
+    """The Ontario aerial photo through the build's own block reader, so blocks a build already
+    downloaded are reused (the server is slow and answers odd sizes with errors)."""
+    from driftmaps.geo.aerial import AerialSource
     from driftmaps.geo.overpass import default_cache_dir
+    from driftmaps.geometry.aerial_ground import AerialGround
 
-    lon, lat = track.proj.from_xy(np.array([xy]))[0]
-    mx, my = to_mercator(lon, lat)
-    half = size_m / 2 / np.cos(np.radians(lat))
-    box = (float(mx - half), float(my - half), float(mx + half), float(my + half))
-    return AerialSource(default_cache_dir()).fetch(box, px, px)
+    return AerialGround(AerialSource(default_cache_dir()), track.proj)
 
 
 def cmd_plans(a) -> None:
     import views
     from PIL import Image
 
-    from driftmaps.geo.aerial import AerialError
-
     track, work = Track(a.track), outside_git(a.work)
+    photo = _aerial(track)
     out = work / a.name
     out.mkdir(parents=True, exist_ok=True)
     s = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(track.xy, axis=0).T))])
-    at = (np.arange(a.count) + 0.5) / a.count * s[-1]
+    at = np.array(a.at) if a.at else (np.arange(a.count) + 0.5) / a.count * s[-1]
     centres = np.column_stack([np.interp(at, s, track.xy[:, k]) for k in (0, 1)])
     cams = [views.plan_view(x, -y, a.size, 800) for x, y in centres]
     for i, (ours, _) in enumerate(views.render(track.folder, cams)):
-        try:
-            real = Image.fromarray(aerial_square(track, centres[i], a.size, 800)[..., :3])
-        except AerialError as e:
-            print(f"  plan {i + 1}: {e}")
+        x, y = centres[i]
+        real = photo.square(x - a.size / 2, -y - a.size / 2, a.size, 800)
+        if real is None:
+            print(f"  plan {i + 1}: no aerial photo here")
             continue
+        real = Image.fromarray(real[..., :3])
         title = f"plan {i + 1:02d}   {at[i]:.0f} m along the line, {a.size:g} m across, north up"
         note = "REAL   Ontario GEO Imagery Data Service (Open Government Licence - Ontario)"
         views.side_by_side(real, ours, title, note, "OURS   " + a.label).save(
@@ -187,30 +185,19 @@ def _lidar(track: Track, grid, reach: float):
     return ground, building, roof, tall, f"Ontario lidar point cloud {years}"
 
 
-def _corridor_photo(track: Track, grid, band: np.ndarray, px: int = 512):
-    """The aerial photo on `grid` where `band` needs it, fetched in small tiles (the server
-    answers large ones with HTTP 500). Missing tiles stay black: (photo, how many)."""
-    from driftmaps.geo.aerial import AerialError
-
+def _corridor_photo(track: Track, grid, band: np.ndarray):
+    """The aerial photo on `grid` where `band` needs it: (photo, share of `band` without one)."""
+    r, c = np.nonzero(band)
+    xz = np.c_[grid.x0 + (c + 0.5) * grid.cell, -(grid.y1 - (r + 0.5) * grid.cell)]
+    got = _aerial(track).sample(xz)
+    ok = np.isfinite(got).all(1)
     photo = np.zeros((*grid.shape, 4), np.uint8)
-    missing = 0
-    for r in range(0, grid.shape[0], px):
-        for c in range(0, grid.shape[1], px):
-            part = band[r : r + px, c : c + px]
-            if not part.any():
-                continue
-            centre = (grid.x0 + (c + px / 2) * grid.cell, grid.y1 - (r + px / 2) * grid.cell)
-            try:
-                tile = aerial_square(track, centre, px * grid.cell, px)
-            except AerialError:
-                missing += 1
-                continue
-            photo[r : r + px, c : c + px] = tile[: part.shape[0], : part.shape[1]]
-    return photo, missing
+    photo[r[ok], c[ok]] = np.clip(np.rint(got[ok]), 1, 255).astype(np.uint8)
+    return photo, float(1.0 - ok.mean()) if len(ok) else 1.0
 
 
-def _our_brightness(track: Track) -> dict[str, float]:
-    """Median grey level of the road and concrete textures, as stored in the KN5."""
+def _road_texture_grey(track: Track) -> float | None:
+    """Median grey level (0-255) of the asphalt texture in the KN5."""
     import io
 
     from PIL import Image
@@ -219,14 +206,11 @@ def _our_brightness(track: Track) -> dict[str, float]:
 
     kn5 = read_kn5(track.kn5)
     images = {t.name: t.data for t in kn5.textures}
-    out = {}
-    for key, mat in (("road", "road"), ("sidewalk", "concrete")):
-        for m in kn5.materials:
-            tex = next((t.texture_name for t in m.textures if t.slot_name == "txDiffuse"), None)
-            if m.name == mat and tex in images:
-                img = Image.open(io.BytesIO(images[tex])).convert("L")
-                out[key] = float(np.median(np.asarray(img)))
-    return out
+    for m in kn5.materials:
+        name = next((t.texture_name for t in m.textures if t.slot_name == "txDiffuse"), None)
+        if m.name == "road" and name in images:
+            return float(np.median(np.asarray(Image.open(io.BytesIO(images[name])).convert("L"))))
+    return None
 
 
 def cmd_measure(a) -> None:
@@ -270,19 +254,13 @@ def cmd_measure(a) -> None:
     band = near < 45
     photo, missing = _corridor_photo(track, fine, band)
     have = photo.any(-1)
-    fm = {k: fine.triangles(ms.plan(tri[k]))
-          for k in ("road", "building", "driveway", "sidewalk", "kerb")}  # fmt: skip
+    fm = {k: fine.triangles(ms.plan(tri[k])) for k in ("road", "kerb")}
     hard = ms.paved(photo) & have
-    yard = ms.front_yards(fm["building"] & band, fm["road"], fm["sidewalk"] | fm["kerb"], 16)
     core = ndimage.binary_erosion(fm["road"], iterations=3) & band & have
-    walk = ndimage.binary_erosion(fm["sidewalk"]) & band & have
-    aerial = f"Ontario aerial photo, spring, read at 0.5 m; {missing} tiles missing"
-    result["driveways"] = {"source": aerial, "independence": "independent",
-                           **ms.driveways(fm["driveway"], hard, yard & band & have)}  # fmt: skip
-    result["brightness"] = {
-        "source": aerial, "independence": "independent for road and sidewalk",
-        "real": ms.brightness(photo, {"road": core, "sidewalk": walk}),
-        "ours": _our_brightness(track),
+    aerial = f"Ontario aerial photo, spring, read at 0.5 m; {100 * missing:.0f}% missing"
+    result["road_grey"] = {
+        "source": aerial, "independence": "independent (exposure of the photo unknown)",
+        **ms.brightness(photo, {"real_photo": core}), "our_texture": _road_texture_grey(track),
     }  # fmt: skip
     result["road_width"] = {
         "source": aerial, "independence": "same photo, measured separately",
@@ -412,6 +390,7 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--skip", nargs="*", default=[], help="photo ids to leave out")
         if name == "plans":
             s.add_argument("--count", type=int, default=8)
+            s.add_argument("--at", type=float, nargs="*", help="metres along the line instead")
             s.add_argument("--size", type=float, default=140.0, help="metres across")
         if name == "card":
             s.add_argument("--review", type=Path, help="default: review.json in the round")

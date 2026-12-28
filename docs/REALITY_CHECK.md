@@ -65,9 +65,7 @@ and says how far to trust it:
 | `footprint_overlap_iou` | shared area / total area, 1 = identical |
 | height `median_error_m` | our top minus the lidar's |
 | trees `real_cover` / `our_cover` | share of the ground under crowns taller than 3 m |
-| driveways `real_paved_we_have` | paved front yard in the photo that is paved in ours too |
-| driveways `our_paved_that_is_real` | the opposite: our paving that the photo confirms |
-| `brightness` | median grey (0-255); compare road divided by sidewalk, not the raw values |
+| `road_grey` | grey (0-255) of the real road in the aerial photo, and of our asphalt texture |
 | `road_width` | kerb to kerb at the same cross-sections, away from junctions |
 
 ## Limits
@@ -76,6 +74,9 @@ and says how far to trust it:
 - Photo coverage is patchy and often years old; many streets have none.
 - The width check reads "hard surface until grass", so parked cars, snow or a sidewalk against
   the kerb blur it. Use the median, not single values.
+- Driveways are not measured: from above, a real sidewalk or bike lane is easily counted as a
+  driveway where our road is narrower than the real one. Judge them on the `plans` pictures.
+- Sidewalks, lanes and lamps are counted by the reviewer; signs and parking lots are not scored.
 - The review is one person's (or agent's) judgement. Small differences mean nothing: look for
   changes of several views.
 

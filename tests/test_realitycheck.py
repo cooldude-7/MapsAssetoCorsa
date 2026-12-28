@@ -200,15 +200,9 @@ def test_paved_width_and_widths(rc):
     assert w["median_difference_m"] == -4.0 and w["over_2_m_too_narrow"] == 0.667
 
 
-def test_paved_and_driveways(rc):
-    m = rc.measure
+def test_paved_surface(rc):
     px = np.array([[[150, 150, 148, 120], [90, 110, 70, 200]]], np.uint8)
-    assert m.paved(px).tolist() == [[True, False]]
-    yard = np.ones((2, 4), bool)
-    real = np.array([[1, 1, 0, 0]] * 2, bool)
-    ours = np.array([[0, 1, 1, 0]] * 2, bool)
-    d = m.driveways(ours, real, yard)
-    assert d["real_paved_we_have"] == 0.5 and d["our_paved_that_is_real"] == 0.5
+    assert rc.measure.paved(px).tolist() == [[True, False]]
 
 
 def test_posts_counts_separate_tall_objects(rc):
