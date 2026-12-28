@@ -2830,6 +2830,7 @@ MIN_PIECE_M2 = 0.0005  # smaller polygons are not drawn (5 cm2)
 ISLAND_TUCK_M = 0.03  # the asphalt runs this far under an island's curb
 CORNER_ROAD_M = 6.0
 CORNER_REACH = 3.0  # a corner's fill reaches at most this many radii past the roads' width
+CORNER_AREA = 1.0  # and covers at most this many radii squared (0.2 at a right angle)
 
 
 def _corner_fill(
@@ -2838,7 +2839,8 @@ def _corner_fill(
     """The curb returns between `roads` meeting at `xz`: each concave corner filled with an arc
     of `radius`. `bounded`: two roads that run side by side after the corner (a window street,
     a crescent) would be filled in for as long as they stay within 2 radii; a corner that
-    reaches too far for its radius gets a tighter one, which leaves the island between them."""
+    reaches too far or covers too much for its radius gets a tighter one, which leaves the
+    island between them."""
     out: list[shapely.Geometry] = []
     where = None
     for k, r in enumerate((radius, 0.75 * radius, 0.5 * radius, 3.0) if bounded else (radius,)):
@@ -2849,7 +2851,8 @@ def _corner_fill(
         again = []
         for p in _polygons(fill, 0.0):
             far = float(np.max(np.linalg.norm(shapely.get_coordinates(p) - xz, axis=1)))
-            if bounded and k < 3 and far > CORNER_REACH * r + CORNER_ROAD_M:
+            wide = far > CORNER_REACH * r + CORNER_ROAD_M or p.area > CORNER_AREA * r * r
+            if bounded and k < 3 and wide:
                 again.append(p.buffer(0.01))
             else:
                 out.append(p)
@@ -3096,6 +3099,7 @@ DRIVEWAY_MIN_M = 3.0
 DRIVEWAY_LIFT_M = 0.06  # above the terrain (draped on a 3 m grid; the terrain has no hole)
 DRIVEWAY_SHOULDER_LIFT_M = 0.015  # above a road shoulder it lies on
 DRIVEWAY_JUNCTION_CLEAR_M = 15.0  # no inferred driveway mouth this close to a junction
+DRIVEWAY_BRIDGE_CLEAR_M = 2.0  # nor this close to a bridge of the route
 DRIVEWAY_SERVED_M = 12.0  # a house with a driveway this close already has one
 MAILBOX_SETBACK_M = 0.6  # beyond the shoulder (rural route mailbox on a post)
 MAILBOX_SIDE_M = 1.0  # beside the driveway edge
@@ -3245,6 +3249,17 @@ def build_driveways(
             return True
         return len(house_tree.query_ball_point(p, 60.0)) < SUBDIVISION_NEIGHBOURS
 
+    bridge = np.asarray(net.model.bridge, bool).reshape(-1)
+    known = len(bridge) == len(route_xz) and bridge.any()
+    bridge_tree = cKDTree(route_xz[bridge]) if known else None
+
+    def on_bridge(road: int, edge_pt: np.ndarray, width: float) -> bool:
+        """Nothing drives off a bridge: the house stands in the valley, or by another road."""
+        if road != -1 or bridge_tree is None:
+            return False
+        half = float(net.model.half_width.max())
+        return bridge_tree.query(edge_pt)[0] < half + width / 2 + DRIVEWAY_BRIDGE_CLEAR_M
+
     # OSM driveways: oriented from the end nearest a road.
     for way in net.driveway_ways:
         xz = np.asarray(way.xz, np.float64)
@@ -3263,6 +3278,9 @@ def build_driveways(
         w = parse_width(way.tags.get("width")) or (
             DRIVEWAY_RURAL_WIDTH_M if rural else DRIVEWAY_URBAN_WIDTH_M
         )
+        if on_bridge(road, edge_pt, w):
+            res.skipped["bridge"] = res.skipped.get("bridge", 0) + 1
+            continue
         drives.append(Driveway(shapely.LineString(path), path, "osm", rural, road, edge_pt, n))
         drives[-1].polygon = _driveway_polygon(path, w, rural, near, None)
 
@@ -3308,6 +3326,8 @@ def build_driveways(
             why = "faces_no_road"
         elif past_the_end(edge_pt, tan, n, to_road):
             why = "past_the_end"
+        elif on_bridge(road, edge_pt, width):
+            why = "bridge"
         elif junction_tree is not None and (
                 junction_tree.query(edge_pt)[0] < DRIVEWAY_TOWN_JUNCTION_M):  # fmt: skip
             why = "junction"
@@ -3370,6 +3390,9 @@ def build_driveways(
                 continue
             if past_the_end(edge_pt, tan, n, edge_pt - front):
                 res.skipped["past_the_end"] = res.skipped.get("past_the_end", 0) + 1
+                continue
+            if on_bridge(road, edge_pt, DRIVEWAY_RURAL_WIDTH_M):
+                res.skipped["bridge"] = res.skipped.get("bridge", 0) + 1
                 continue
             if (
                 junction_tree is not None

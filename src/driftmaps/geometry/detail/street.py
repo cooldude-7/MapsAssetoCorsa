@@ -23,6 +23,7 @@ import shapely
 
 from driftmaps.geometry.buildings import _u01
 from driftmaps.geometry.detail.kit import Frame, Kit
+from driftmaps.geometry.pole_lines import pair_wires
 
 __all__ = [
     "bin_cart",
@@ -153,22 +154,8 @@ def wire(kit: Kit, a, b, sag: float = 0.02, r: float = 0.014, n: int = 8) -> Non
 
 
 def wires(kit: Kit, a: Sequence[np.ndarray], b: Sequence[np.ndarray]) -> None:
-    """The wires between the attachment points of two poles: like to like where the poles are of
-    one kind, else each of the pole with fewer to the nearest free one of the other."""
-    if len(a) != len(b):
-        a, b = (a, b) if len(a) < len(b) else (b, a)
-        left = list(range(len(b)))
-        pairs = []
-        for p in a:
-            j = min(left, key=lambda n: float(np.linalg.norm(np.asarray(b[n]) - p)))
-            left.remove(j)
-            pairs.append((p, b[j]))
-    else:
-        across = [np.asarray(q[1] - q[0])[[0, 2]] for q in (a, b)]
-        if len(a) == 5 and np.dot(*across) < 0:
-            b = [b[1], b[0], *b[2:]]  # the arms face opposite ways
-        pairs = list(zip(a, b, strict=True))
-    for p, q in pairs:
+    """The wires between the attachment points of two poles (`geometry.pole_lines`)."""
+    for p, q in pair_wires(a, b):
         wire(kit, p, q)
 
 

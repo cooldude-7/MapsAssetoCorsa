@@ -40,6 +40,7 @@ from driftmaps.geometry.detail import houses as H
 from driftmaps.geometry.detail import others as O
 from driftmaps.geometry.detail import street as T
 from driftmaps.geometry.detail.kit import HOUSE, PARTS, Frame, Kit
+from driftmaps.geometry.pole_lines import line_directions
 from driftmaps.geometry.primitives import MeshData, merge
 from driftmaps.geometry.street_items import (
     HYDRANT,
@@ -419,6 +420,11 @@ class DetailScene:
         poles = [i for i in plan.items if i.kind == POLE_UTILITY]
         xz = np.array([[p.position[0], p.position[2]] for p in poles]).reshape(-1, 2)
         points: dict[int, list[np.ndarray]] = {}
+        spots = {(round(x, 2), round(z, 2)): k for k, (x, z) in enumerate(xz.tolist())}
+        ends = [[spots.get((round(float(e[0]), 2), round(float(e[2]), 2))) for e in w]
+                for w in plan.wires]  # fmt: skip
+        strung = [(i, j) for i, j in ends if i is not None and j is not None and i != j]
+        lines = line_directions(xz, strung)
         for k, p in enumerate(poles):
             d = np.hypot(*(xz - xz[k]).T)
             d[k] = np.inf
@@ -427,18 +433,15 @@ class DetailScene:
             if order and not p.ref.startswith("pole:"):  # a measured one knows its line
                 along = xz[order[0]] - (xz[order[1]] if len(order) == 2 and np.dot(
                     xz[order[0]] - xz[k], xz[order[1]] - xz[k]) < 0 else xz[k])  # fmt: skip
+            along = lines.get(k, along)
             kit = Kit()
             can = _u01(self.seed, "can", k) < 0.3
             points[k] = T.utility_pole(kit, p.position, along, pole_height(p, 11.0), can)
             near.append(((p.position[0], p.position[2]), "poles", kit))
             walls.append(((p.position[0], p.position[2]), _post(p.position, 0.2)))
             self.counts["hydro poles"] += 1
-        spots = {(round(x, 2), round(z, 2)): k for k, (x, z) in enumerate(xz.tolist())}
-        for a, b in plan.wires:
-            i = spots.get((round(float(a[0]), 2), round(float(a[2]), 2)))
-            j = spots.get((round(float(b[0]), 2), round(float(b[2]), 2)))
-            if i is None or j is None or i == j:
-                continue
+        for i, j in strung:
+            a, b = poles[i].position, poles[j].position
             kit = Kit()
             T.wires(kit, points[i], points[j])
             near.append(((float(a[0] + b[0]) / 2, float(a[2] + b[2]) / 2), "poles", kit))

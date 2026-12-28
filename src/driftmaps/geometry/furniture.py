@@ -89,6 +89,7 @@ from driftmaps.geo.barriers import _project
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geometry import street_lamps, street_plan
 from driftmaps.geometry.clearance import CLEARANCE_M, DrivableSurface, clear_items
+from driftmaps.geometry.pole_lines import line_directions, pair_wires
 from driftmaps.geometry.primitives import MeshData, merge, split
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.signals import (
@@ -2239,41 +2240,31 @@ def furniture_meshes(
     # Poles first: their wire attachment points depend on the line direction.
     poles = [it for it in items if it.kind == POLE_UTILITY]
     att: dict[int, list[np.ndarray]] = {}
+    strung: list[tuple[int, int]] = []
     if poles:
         pxz = np.array([(p.position[0], p.position[2]) for p in poles])
+        key = {(round(p.position[0], 2), round(p.position[2], 2)): k for k, p in enumerate(poles)}
+        for a, b in plan.wires:
+            ka = key.get((round(a[0], 2), round(a[2], 2)))
+            kb = key.get((round(b[0], 2), round(b[2], 2)))
+            if ka is not None and kb is not None:
+                strung.append((ka, kb))
+        lines = line_directions(pxz, strung)
         ptree = cKDTree(pxz)
         for k, p in enumerate(poles):
             d, nb = ptree.query(pxz[k], k=min(3, len(poles)))
             nb = [j for j in np.atleast_1d(nb).tolist() if j != k and j < len(poles)]
-            if nb and np.atleast_1d(d)[1] < 90.0:
+            if k in lines:
+                along = lines[k]
+            elif nb and np.atleast_1d(d)[1] < 90.0:
                 along = _unit2(pxz[nb[0]] - pxz[k])
             else:
                 st, _, _ = frame.project(pxz[k][None, :])
                 along = frame.at(float(st[0]))[1]
             att[k] = r.utility_pole(p, along)
-    # Wires connect attachment points of neighbouring poles (matched by position).
-    if poles and plan.wires:
-        key = {(round(p.position[0], 2), round(p.position[2], 2)): k for k, p in enumerate(poles)}
-        spans = []
-        for a, b in plan.wires:
-            ka = key.get((round(a[0], 2), round(a[2], 2)))
-            kb = key.get((round(b[0], 2), round(b[2], 2)))
-            if ka is None or kb is None:
-                continue
-            pa, pb = att[ka], att[kb]
-            if len(pb) < len(pa):  # a low pole (street_lamps) carries fewer wires
-                pa, pb = pb, pa
-            # pair each attachment with the nearer one on the other pole (crossarms may face
-            # either way)
-            used = set()
-            for q in pa:
-                d = [
-                    float(np.linalg.norm(q - w)) if j not in used else 1e9 for j, w in enumerate(pb)
-                ]
-                j = int(np.argmin(d))
-                used.add(j)
-                spans.append(np.stack([q, pb[j]]))
-        r.wires(spans)
+    # Wires connect attachment points of neighbouring poles.
+    if strung:
+        r.wires([np.stack(q) for a, b in strung for q in pair_wires(att[a], att[b])])
     # Signs: group plates sharing a post (same spot, same facing): main sign above its tabs.
     signs = [it for it in items if _is_sign(it.kind) and it.kind != SIGN_STREET_NAME]
     posts: list[list[StreetItem]] = []

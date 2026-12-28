@@ -4,6 +4,7 @@ the real run-up / run-off and the terrain and wall hooks."""
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import numpy as np
@@ -20,6 +21,7 @@ from driftmaps.geometry.network import (
     NetWay,
     NetworkOptions,
     PlaneZone,
+    _corner_fill,
     build_driveways,
     build_network,
     corner_radius,
@@ -347,6 +349,35 @@ def test_inferred_rural_driveway_with_mailbox(t_junction):
     # A house that already has a driveway gets no second one.
     again = build_driveways(net, [(house, "house"), (house.buffer(-2), "house")], flat, OPTS)
     assert again.stats["driveways_inferred"] == 1
+
+
+def test_no_driveway_opens_the_side_of_a_bridge(t_junction):
+    model, net = t_junction
+    xz = net.model.centre[:, [0, 2]]
+    house = shapely.Polygon([(60, -40), (75, -40), (75, -30), (60, -30)])
+    span = (xz[:, 0] > 40) & (xz[:, 0] < 100)
+    over = dataclasses.replace(net, model=dataclasses.replace(net.model, bridge=span))
+    res = build_driveways(over, [(house, "house")], flat, OPTS)
+    assert res.driveways == [] and res.skipped["bridge"] == 1
+    # Nor a mapped one: it passes below, or its end is a little off.
+    way = NetWay(9, (90, 91), np.array([[70.0, -4.0], [70.0, -40.0]]), {"highway": "service"})
+    for n, count in ((net, 1), (over, 0)):
+        with_way = dataclasses.replace(n, driveway_ways=[way])
+        assert len(build_driveways(with_way, [], flat, OPTS).driveways) == count
+
+
+def test_the_strip_beside_a_window_street_is_not_paved():
+    """A narrow street that leaves an intersection and runs on beside the main road."""
+    main = shapely.LineString([(-60, 0), (60, 0)]).buffer(5.9, cap_style="flat")
+    lane = shapely.LineString([(0, 0), (6, 14), (12, 18), (45, 18)]).buffer(2.2, cap_style="flat")
+    roads = main.union(lane)
+    fill = _corner_fill(roads, np.zeros(2), 12.0, True)
+    assert not fill.intersects(shapely.box(18, 9, 40, 13))  # the grass between them stays
+    assert fill.area < 60
+    # A plain crossroads keeps its full corner radius.
+    cross = main.union(shapely.LineString([(0, -60), (0, 60)]).buffer(4, cap_style="flat"))
+    fill = _corner_fill(cross, np.zeros(2), 12.0, True)
+    assert fill.area == pytest.approx(4 * (1 - math.pi / 4) * 144, rel=0.05)
 
 
 # --------------------------------------------------------------------------------------------
