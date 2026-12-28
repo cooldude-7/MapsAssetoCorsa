@@ -2587,6 +2587,9 @@ def _detail_street(geo: TrackGeometry, sc: _Scenery, roads: RoadMeshes) -> None:
         driveways=net.driveways if net is not None else (),
         stalls=sc.places.stall_rects if sc.places is not None else (),
         route_xz=m.centre[:, [0, 2]], areas=areas,
+        pavement=[p.mesh for p in sc.pieces if "_dw" in p.name]
+        + [p.mesh for p in (sc.places.meshes if sc.places is not None else ())
+           if p.name.startswith(("places_asphalt", "places_gravel", "1ROAD_places"))],
     )  # fmt: skip
 
 

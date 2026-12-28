@@ -57,6 +57,8 @@ def build_outbuilding(b: Building, seed: object) -> tuple[Kit, np.ndarray, np.nd
         wall = ("siding_white", "siding_cream", "siding_grey", "siding_tan")[int(u * 4)]
         roof = b.roof_style if b.roof_style.startswith("shingle") else "shingle_grey"
     eave = max(b.eave_h, 1.9)
+    if b.category == "shed":  # a tree over a small shed can make it measure like a tower
+        eave = min(eave, max(2.4, 2.2 * min(hx, hz)))
     pitch = 0.4 if flat else float(np.clip(b.roof.rise / hz, 0.18, 1.1))
     ends = "we" if flat or b.roof.shape == ROOF_GABLED else ""
     if flat:

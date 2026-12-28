@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -30,6 +31,7 @@ from driftmaps.geometry.detail import others as O
 from driftmaps.geometry.detail import street as T
 from driftmaps.geometry.detail.kit import Kit
 from driftmaps.geometry.detail.scene import DetailScene
+from driftmaps.geometry.primitives import MeshData
 
 STYLE = H.PALETTES["brick00"][0]
 SUR = H.Surroundings(flat_ground())
@@ -308,6 +310,17 @@ def test_nothing_stands_on_the_road_the_sidewalk_or_in_a_house(street):
         if m.name.startswith(("models_street", C.MESH_PREFIX)):
             inside = shapely.contains_xy(walls.buffer(-0.12), xz[:, 0], xz[:, 1])
             assert not inside.any(), m.name
+
+
+def test_cars_stand_on_the_pavement_not_in_it():
+    x, z = [0.0, 10.0, 10.0, 0.0], [0.0, 0.0, 10.0, 10.0]
+    slab = MeshData(np.array([x, [100.2, 100.2, 100.4, 100.4], z]).T, np.zeros((4, 3)),
+                    np.zeros((4, 2)), np.zeros((4, 3)), np.array([0, 2, 1, 0, 3, 2]))  # fmt: skip
+    deck = replace(slab, positions=slab.positions + [0.0, 5.0, 0.0])
+    on = C.pavement_height([slab, deck], flat_ground())
+    assert on(np.array([[5.0, 5.0], [2.0, 0.5], [20.0, 5.0]])) == pytest.approx(
+        [100.3, 100.21, 100.0])  # fmt: skip
+    assert C.pavement_height([], flat_ground())(np.array([1.0, 2.0])) == pytest.approx([100.0])
 
 
 def test_parked_json_matches_the_meshes(street):

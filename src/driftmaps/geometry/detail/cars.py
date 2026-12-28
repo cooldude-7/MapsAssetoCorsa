@@ -336,6 +336,35 @@ def room_polygon(xz: np.ndarray, heading_deg: float, kind: str) -> shapely.Polyg
                             for a, b in ((1, 1), (-1, 1), (-1, -1), (1, -1))])  # fmt: skip
 
 
+def pavement_height(meshes: Sequence[MeshData], ground: Callable[[np.ndarray], np.ndarray]
+                    ) -> Callable[[np.ndarray], np.ndarray]:  # fmt: skip
+    """`ground`, or the top of the pavement `meshes` where they cover a point: driveways and
+    lots lie several centimetres above the terrain, and a car stands on them."""
+    tris = [np.asarray(m.positions, np.float64)[np.asarray(m.triangles)] for m in meshes]
+    t = np.concatenate(tris) if tris else np.zeros((0, 3, 3))
+    tree = shapely.STRtree(shapely.polygons(t[:, :, [0, 2]])) if len(t) else None
+
+    def height(xz: np.ndarray) -> np.ndarray:
+        xz = np.atleast_2d(xz)
+        y = np.array(ground(xz), np.float64)
+        if tree is None:
+            return y
+        top = np.full(len(xz), -np.inf)
+        i, j = tree.query(shapely.points(xz), predicate="intersects")
+        a, u, v = t[j, 0], t[j, 1] - t[j, 0], t[j, 2] - t[j, 0]
+        det = u[:, 0] * v[:, 2] - v[:, 0] * u[:, 2]
+        ok = np.abs(det) > 1e-9
+        i, a, u, v, det = i[ok], a[ok], u[ok], v[ok], det[ok]
+        dx, dz = xz[i, 0] - a[:, 0], xz[i, 1] - a[:, 2]
+        s, r = (dx * v[:, 2] - dz * v[:, 0]) / det, (dz * u[:, 0] - dx * u[:, 2]) / det
+        h = a[:, 1] + s * u[:, 1] + r * v[:, 1]
+        ok = np.abs(h - y[i]) < 0.8  # not a deck or another level
+        np.maximum.at(top, i[ok], h[ok])
+        return np.where(np.isfinite(top), top, y)
+
+    return height
+
+
 def _settle(xz: np.ndarray, heading: float, kind: str, ground) -> tuple[float, float, float] | None:
     """(y, pitch, roll) of a car standing on the ground, or None on uneven ground."""
     h = math.radians(heading)
