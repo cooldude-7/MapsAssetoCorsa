@@ -534,3 +534,13 @@ def test_arrows_stand_between_the_painted_lines():
     assert three.lane_middles(20, True) == pytest.approx([3.2, -0.6, -3.8])
     three.lines = [PaintLine("white", np.full(n, 0.1), 0.1, np.ones(n - 1, bool), "lane")]
     assert np.isnan(three.lane_middles(20, True)[1])  # a line runs there: no arrow
+
+
+def test_no_line_down_the_middle_of_a_lane():
+    """A long clear mark that wanders from one lane line to the next is wear, not paint."""
+    drift = 1.6 - (np.arange(ROWS) - 200) / 200.0
+    out = _uncrossed([line(3.0, height=0.12), line(-0.6, style=2, height=0.12), line(-4.1),
+                      line(drift, 200, 330, height=0.13)])  # fmt: skip
+    assert len(out) == 3
+    # The two lines of a buffered bike lane beside a lane both stay.
+    assert len(_uncrossed([line(3.0), line(-0.4), line(-1.1)])) == 3
