@@ -26,7 +26,6 @@ from driftmaps.geometry import furniture as fu
 from driftmaps.geometry.clearance import CLEARANCE_M, DrivableSurface
 from driftmaps.geometry.network import Junction, SideRoad
 from driftmaps.geometry.road import RoadModel
-from driftmaps.geometry.signals import SignalApproach, _lane_sign_offsets
 from driftmaps.geometry.street_items import (
     SIGN_ADVISORY,
     SIGN_DO_NOT_ENTER,
@@ -38,7 +37,6 @@ from driftmaps.geometry.street_items import (
     SIGN_STREET_NAME,
     StreetItem,
     approach_stops,
-    lane_code,
 )
 
 ROUTE = FakeRoute(
@@ -259,17 +257,6 @@ def test_keep_right_on_both_noses_of_a_median():
             assert x < 305.0 and it.facing[0] < -0.9  # west nose faces the drivers from the west
         else:
             assert x > 415.0 and it.facing[0] > 0.9
-
-
-def test_lane_signs_over_the_turn_lanes_at_signals():
-    tags = {"highway": "primary", "oneway": "yes", "lanes": "3",
-            "turn:lanes": "left|through|through;right"}  # fmt: skip
-    leg = SignalApproach(np.array([-1.0, 0.0]), 5.5, tags, True, oneway=-1)
-    signs = _lane_sign_offsets(leg)
-    assert [c for _, c in signs] == ["left", "through_right"]
-    assert signs[0][0] < signs[1][0]  # the left lane first (offsets right of the axis)
-    assert lane_code("through;left") == "through_left" and lane_code("none") is None
-    assert lane_code("slight_right") == "right" and lane_code("left;right") == "left_right"
 
 
 def test_one_lane_sign_for_two_side_roads_along_one_turn_lane():

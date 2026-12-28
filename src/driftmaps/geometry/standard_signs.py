@@ -10,8 +10,7 @@ drivable surface).
 Placed elsewhere: stop, ALL WAY tab, stop ahead, yield at roundabouts and where mapped, speed
 limits, rural chevrons, keep right at roundabouts (`geometry.furniture`, `geometry.network`,
 `geometry.roundabouts`); yield at ramps and channelized turning roadways is
-`street_items.approach_stops`; overhead lane designation signs on signal mast arms are drawn
-with the arms (`geometry.signals`). Here (`standard_signs`):
+`street_items.approach_stops`. Here (`standard_signs`):
 
 1. **Street name blades** at every intersection of two or more named public streets (not
    driveways, service roads or ramps): one blade per street, both on one post (Ontario
