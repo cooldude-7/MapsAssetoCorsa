@@ -47,6 +47,7 @@ __all__ = [
     "MARKER_FILE",
     "MARKER_TEXT",
     "marker_built_at",
+    "marker_value",
     "stamp_marker",
     "Scene",
     "TrackFolderError",
@@ -214,13 +215,26 @@ MARKER_TEXT = "Made by drift-maps. drift-maps build/install may replace this fol
 _BUILT_AT = "built_at: "
 
 
-def stamp_marker(folder: Path, when: float | None = None) -> Path:
+def stamp_marker(folder: Path, when: float | None = None, **facts: str) -> Path:
     """Write the marker with the build time (`built_at: <unix seconds>`): zips carry a fixed
-    date (`_ZIP_DATE`), so file times can't say when a track was built."""
+    date (`_ZIP_DATE`), so file times can't say when a track was built. `facts`: more lines
+    (`detail`, `app_version`), read back with `marker_value`."""
     path = Path(folder) / MARKER_FILE
     when = time.time() if when is None else float(when)
-    path.write_text(f"{MARKER_TEXT}{_BUILT_AT}{when:.0f}\n", encoding="utf-8", newline="\n")
+    more = "".join(f"{k}: {v}\n" for k, v in sorted(facts.items()))
+    text = f"{MARKER_TEXT}{_BUILT_AT}{when:.0f}\n{more}"
+    path.write_text(text, encoding="utf-8", newline="\n")
     return path
+
+
+def marker_value(folder: Path, key: str) -> str | None:
+    """A fact written by `stamp_marker`, or None."""
+    try:
+        text = (Path(folder) / MARKER_FILE).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    lines = (line.partition(": ") for line in text.splitlines())
+    return next((v.strip() for k, _, v in lines if k == key and v.strip()), None)
 
 
 def marker_built_at(folder: Path) -> float | None:

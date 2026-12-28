@@ -24,6 +24,8 @@ const API = {
   openFolder: "/api/open-folder",
   installTouge: "/api/install-touge",
   installGps: "/api/install-gps",
+  installMonitor: "/api/install-monitor",
+  monitor: "/api/monitor",
   offline: "/api/offline",
   update: "/api/update",
   updateCheck: "/api/update/check",
@@ -3880,6 +3882,124 @@ async function installGps() {
 }
 
 /* ------------------------------------------------------------------------------------------
+ * Detail: what this PC has, how the last drive ran, and the level that suits it
+ * ---------------------------------------------------------------------------------------- */
+
+const DETAIL_NAMES = { normal: "Normal", high: "High", max: "Max" };
+
+const gigabytes = (mb) => `${(mb / 1024).toFixed(1)} GB`;
+
+/** Install the in-game monitor (a CSP Lua app) into the Assetto Corsa folder. */
+async function installMonitor() {
+  const btn = $("btn-monitor");
+  const msg = $("pc-msg");
+  btn.disabled = true;
+  msg.hidden = true;
+  try {
+    await api(API.installMonitor, { method: "POST", body: {} });
+    msg.textContent =
+      "Installed. Keep this app open, drive one of your maps for at least two minutes, then come back here.";
+    msg.className = "hint small-hint ok-text";
+  } catch (err) {
+    msg.textContent = err.message;
+    msg.className = "error-text";
+  }
+  msg.hidden = false;
+  btn.disabled = false;
+}
+
+async function loadMonitor() {
+  try {
+    state.pc = await api(API.monitor);
+  } catch {
+    return; // an older app or no connection: the default texts stay
+  }
+  renderMonitor();
+}
+
+function renderDetailHint() {
+  const s = state.pc && state.pc.suggested;
+  if (!s) return;
+  const auto = $("opt-detail").value === "auto";
+  $("detail-hint").textContent = auto
+    ? `${DETAIL_NAMES[s.level]} for this PC. ${s.why}`
+    : `Suggested for this PC: ${DETAIL_NAMES[s.level]}. More detail takes longer to make and load.`;
+}
+
+function pcSpecsText(pc) {
+  const x = pc.specs;
+  const parts = [];
+  if (x.gpu) parts.push(x.vram_mb ? `${x.gpu} (${Math.round(x.vram_mb / 1024)} GB)` : x.gpu);
+  if (x.ram_mb) parts.push(`${Math.round(x.ram_mb / 1024)} GB memory`);
+  if (x.cpu) parts.push(x.cpu);
+  return parts.join(" · ");
+}
+
+function meter(name, percent, text) {
+  $(`pc-${name}`).hidden = false;
+  $(`pc-${name}-text`).textContent = text;
+  $(`pc-${name}-bar`).style.width = `${Math.min(100, Math.max(0, percent))}%`;
+}
+
+function renderMonitor() {
+  const pc = state.pc;
+  const d = pc.drive;
+  renderDetailHint();
+  $("pc-specs").textContent = pcSpecsText(pc) || "This PC's graphics card could not be read.";
+  $("pc-drive").hidden = !d;
+  $("pc-none").hidden = !!d;
+  $("btn-pc-copy").hidden = !d;
+  if (!d) return;
+  const rows = [
+    ["Last drive", `${d.track}, ${DETAIL_NAMES[d.level] || d.level} detail`],
+    ["Usual", `${Math.round(d.fps_usual)} FPS`],
+    ["Slowest moments", `${Math.round(d.fps_low)} FPS`],
+  ];
+  $("pc-numbers").replaceChildren(...rows.flatMap(([k, v]) => {
+    const dt = document.createElement("dt");
+    const dd = document.createElement("dd");
+    dt.textContent = k;
+    dd.textContent = v;
+    return [dt, dd];
+  }));
+  $("pc-memory").hidden = $("pc-gpu").hidden = true;
+  if (d.vram_total_mb && d.spare_mb != null) {
+    meter("memory", (100 * d.vram_used_mb) / d.vram_total_mb,
+      `Graphics memory: ${gigabytes(d.spare_mb)} left of ${gigabytes(d.vram_total_mb)}`);
+  }
+  if (d.gpu_busy != null) {
+    meter("gpu", d.gpu_busy, `Graphics card: ${Math.round(100 - d.gpu_busy)}% left`);
+  }
+}
+
+/** The report as text, for sending by hand. It names the track, the PC's parts and the numbers. */
+function pcReport(pc) {
+  const d = pc.drive;
+  const lines = [pcSpecsText(pc), `Suggested: ${pc.suggested.level}. ${pc.suggested.why}`];
+  if (d) {
+    lines.push(`Track ${d.track}, detail ${d.level}, ${Math.round(d.seconds)} s`,
+      `FPS usual ${d.fps_usual}, slowest 1% ${d.fps_low}`,
+      `Screen ${d.width || "?"} x ${d.height || "?"}`,
+      `Graphics card busy ${d.gpu_busy ?? "?"}%, memory ${d.vram_used_mb ?? "?"} of ${d.vram_total_mb ?? "?"} MB`,
+      ...(d.slow || []).map((c) => `Slow place x ${c.x} z ${c.z}: ${c.fps} FPS`));
+  }
+  return lines.join("\n");
+}
+
+async function copyPcReport() {
+  const msg = $("pc-msg");
+  try {
+    await navigator.clipboard.writeText(pcReport(state.pc));
+    msg.textContent = "Copied. Paste it in a message to share it.";
+    msg.className = "hint small-hint ok-text";
+  } catch {
+    msg.textContent = "The browser didn't allow copying.";
+    msg.className = "error-text";
+  }
+  msg.hidden = false;
+}
+
+/* ------------------------------------------------------------------------------------------
  * Offline roads: download a region's roads once (GET/POST /api/offline)
  * ---------------------------------------------------------------------------------------- */
 
@@ -3999,13 +4119,14 @@ function loadOptions() {
     const d = Number(saved.density);
     if (Number.isFinite(d)) $("opt-density").value = String(clamp(d, 0, 2));
     if (GUARDRAIL_MODES.includes(saved.guardrails)) $("opt-guardrails").value = saved.guardrails;
-    else if (saved["opt-guardrails"] === false) $("opt-guardrails").value = "off"; // the old on/off switch
+    if (saved.detail === "auto" || saved.detail in DETAIL_NAMES) $("opt-detail").value = saved.detail;
+    if (saved["opt-guardrails"] === false && !saved.guardrails) $("opt-guardrails").value = "off"; // the old on/off switch
   }
   renderDensity();
 }
 
 function saveOptions() {
-  const out = { density: Number($("opt-density").value), guardrails: $("opt-guardrails").value };
+  const out = { density: Number($("opt-density").value), guardrails: $("opt-guardrails").value, detail: $("opt-detail").value };
   for (const id of OPTION_IDS) out[id] = $(id).checked;
   store.set(STORE_KEYS.options, out);
 }
@@ -4028,6 +4149,7 @@ function buildOptions() {
     scenery_density: Number($("opt-density").value),
     aerial: $("opt-aerial").value,
     graphics: $("opt-graphics").value,
+    detail: $("opt-detail").value,
     aerial_colours: $("opt-aerial-summer").checked ? "summer" : "as_is",
     lidar: $("opt-lidar").checked,
     places: $("opt-places").checked,
@@ -4461,6 +4583,15 @@ function bindUi() {
   $("ac-cancel").addEventListener("click", closeAcPanel);
   $("btn-touge").addEventListener("click", installTouge);
   $("btn-gps").addEventListener("click", installGps);
+  $("btn-monitor").addEventListener("click", installMonitor);
+  $("btn-pc-refresh").addEventListener("click", loadMonitor);
+  $("btn-pc-copy").addEventListener("click", copyPcReport);
+  $("pc-box").addEventListener("toggle", () => $("pc-box").open && loadMonitor());
+  $("opt-detail").addEventListener("change", () => {
+    renderDetailHint();
+    saveOptions();
+  });
+  window.addEventListener("focus", loadMonitor);
   $("btn-offline-download").addEventListener("click", () => offlineAction("download"));
   $("btn-offline-update").addEventListener("click", () => offlineAction("download"));
   $("btn-job-cancel").addEventListener("click", cancelJob);
@@ -4564,6 +4695,7 @@ function boot() {
   loadStatus().then(loadUpdate);
   loadOffline();
   loadTracks();
+  loadMonitor();
   resumeJob();
 }
 

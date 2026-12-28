@@ -395,6 +395,11 @@ def build(
         help="Houses and street objects: simple (painted boxes) or detailed (modelled porches, "
         "garages, windows and poles; a bigger track).",
     ),
+    detail: str = typer.Option(
+        "normal",
+        help="How many houses, and how sharp their walls and the ground photo are: normal, high "
+        "or max (a bigger track).",
+    ),
     parked_cars: bool = typer.Option(
         True,
         help="Plain parked cars on driveways, in parking lots and at some kerbs.",
@@ -499,6 +504,10 @@ def build(
         r = _route(_pins(start, end, via), cache_dir, osm_json, buffer_m, offline, refresh, loop)
     if reverse:
         r = r.reverse()
+    from driftmaps.detail import LEVELS, aerial_quality
+
+    if detail not in LEVELS:
+        raise typer.BadParameter("must be normal, high or max", param_hint="--detail")
     options = BuildOptions(
         name=name,
         track_id=track_id,
@@ -520,7 +529,10 @@ def build(
         guardrails_file=guardrails_file,
         route_reversed=reverse,
         offline=offline,
-        aerial=AerialOptions(quality=aerial, colours=aerial_colours.replace("-", "_")),
+        aerial=AerialOptions(
+            quality=aerial_quality(detail, aerial), colours=aerial_colours.replace("-", "_")
+        ),
+        detail=detail,
         lidar=LidarOptions(on=lidar),
         places=places,
         roadside=roadside,

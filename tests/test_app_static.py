@@ -45,6 +45,8 @@ API_PATHS = (
     "/api/open-folder",
     "/api/install-touge",
     "/api/install-gps",
+    "/api/install-monitor",
+    "/api/monitor",
 )
 
 NODE = shutil.which("node")
@@ -148,7 +150,7 @@ def test_script_follows_the_api_contract_and_map_sources():
         "route_id", "track_id", "install", "scenery_density", "reverse", "loop", "ac_root",
         "alternatives", "snapped", "far_pin", "tiles", "path", "start_t", "end_t",
         "auto_guardrails", "build", "zip_path", "size_mb", "aerial", "aerial_colours", "lidar",
-        "places", "models", "graphics",
+        "places", "models", "graphics", "detail",
     ):  # fmt: skip
         assert re.search(rf"\b{field}\b", js), f"app.js never sends/reads {field}"
 

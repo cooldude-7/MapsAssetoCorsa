@@ -1003,3 +1003,14 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* -- How it runs on this PC ------------------------------------------------------------------ */
+.pc-box { margin: 8px 0 12px; }
+.pc-box > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.pc-numbers { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 8px 0; font-size: 13px; }
+.pc-numbers dt { color: var(--muted); }
+.pc-numbers dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.pc-meter { margin: 8px 0; font-size: 13px; }
+.pc-meter .progress { margin-top: 4px; }
+.pc-actions { flex-wrap: wrap; margin-top: 8px; }
+.pc-box .ok-text { color: var(--ok); }

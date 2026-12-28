@@ -99,6 +99,7 @@ import shapely
 from PIL import Image, ImageDraw
 from scipy.spatial import cKDTree
 
+from driftmaps import detail as detail_levels
 from driftmaps.ac import surface_textures
 from driftmaps.ac.ai_line import AiLine, build_ai_line
 from driftmaps.ac.building_textures import building_atlas_texture
@@ -593,6 +594,9 @@ class BuildOptions:
     # Buildings, street objects and parked cars (geometry.detail): "simple" (painted boxes) or
     # "detailed" (modelled houses, poles and cars; a bigger track).
     models: Literal["simple", "detailed"] = "simple"
+    # How much of it all ("normal" | "high" | "max", driftmaps.detail): how many houses and how
+    # sharp their walls and the ground photo are.
+    detail: Literal["normal", "high", "max"] = "normal"
     # Parked cars (geometry.parked_cars) on driveways, in parking lots and at some kerbs, with
     # either kind of models.
     parked_cars: bool = True
@@ -1475,8 +1479,10 @@ BUILDING_ATLAS = "dm_buildings.dds"
 
 
 @functools.cache
-def _atlas(name: str) -> Texture:
-    return tree_atlas_texture(name) if name == TREE_ATLAS else building_atlas_texture(name)
+def _atlas(name: str, wall_px: int = 1024) -> Texture:
+    if name == TREE_ATLAS:
+        return tree_atlas_texture(name)
+    return building_atlas_texture(name, wall_px)
 
 
 FURNITURE_ATLAS = "dm_furniture.dds"  # signs, poles, lights (BC1; street names drawn per track)
@@ -1766,7 +1772,7 @@ def _assemble_kn5(
                 _add_split(scene, part, name + (f"_a{tile:03d}" if photo is not None else ""),
                            mat, counts, key)  # fmt: skip
         if scenery.buildings:
-            scene.textures.setdefault(BUILDING_ATLAS, _atlas(BUILDING_ATLAS))
+            scene.textures.setdefault(BUILDING_ATLAS, _atlas(BUILDING_ATLAS, scenery.wall_px))
             plain = scenery.buildings
             if scenery.details is not None:  # detailed models (geometry.detail)
                 plain = scenery.details.plain_buildings(plain)
@@ -1875,6 +1881,7 @@ class _Scenery:
     places: PlacesBuild | None = field(default=None, repr=False)  # recognized places
     look: SurfaceLook | None = field(default=None, repr=False)  # geometry.surface_look
     details: DetailScene | None = field(default=None, repr=False)  # detailed models
+    wall_px: int = 1024  # the houses' texture (driftmaps.detail)
     parked: parked_cars.ParkedCars | None = field(default=None, repr=False)
     roadside: RoadsideStage | None = field(default=None, repr=False)  # geometry.roadside
 
@@ -2740,12 +2747,15 @@ def _buildings(
     landcover = _landcover_fn(geo, options)
     paved = sc.network.paved if sc.network is not None else None
 
+    sc.wall_px = detail_levels.wall_texture_px(options.detail)
+
     def place(c: CanopyFn | None) -> list[Building]:
         return place_buildings(
             res.footprints, geo.projection, geo.near_model, ground,
             corridor=corridor, canopy=c, seed=track_id, roads=roads, landcover=landcover,
             paved=paved, report=sc.building_report, areas=areas, local_roads=local,
-            roof_fit=roof_fit, options=geo.area.building_options() if geo.area else None,
+            roof_fit=roof_fit, options=detail_levels.building_options(
+                options.detail, geo.area.building_options() if geo.area else None),
             streets=[(s.key, s.xz) for s in _streets(geo, sc.network)
                      if s.highway in LOCAL_STREETS or s.highway in TOWN_STREETS],
         )  # fmt: skip

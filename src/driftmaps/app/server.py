@@ -38,6 +38,8 @@ Binds 127.0.0.1 only. Endpoints (all JSON; errors are `{"error": "<plain English
   player's own traffic cars in their places, `driftmaps.traffic_cars`; default false),
   `graphics` ("off" | "normal" | "high": Custom
   Shaders Patch effects, `driftmaps.graphics`; default off);
+  `detail` ("auto" | "normal" | "high" | "max", `driftmaps.detail`; "auto": what suits this
+  PC);
   `GET /api/jobs/<job_id>`: one build at a time, the rest queued (see `jobs.py`);
   `POST /api/jobs/<job_id>/cancel` stops it (409 once its files are being written). A loop route
   builds a circuit; `loop` is optional and, if sent, must match the route.
@@ -73,6 +75,9 @@ Binds 127.0.0.1 only. Endpoints (all JSON; errors are `{"error": "<plain English
   `<AC>/extension/lua/new-modes/acmg-touge/` (only that folder, and only over our own copy).
 - `POST /api/install-gps`: installs the in-game GPS, a CSP Lua app (`driftmaps.csp_apps`), into
   `<AC>/apps/lua/acmg-gps/`, under the same rules.
+- `POST /api/install-monitor`: the same for the in-game monitor, `<AC>/apps/lua/acmg-monitor/`.
+- `GET /api/monitor`: this PC's specs, the last measured drive and the detail level they suggest
+  (`driftmaps.app.monitor`).
 
 Requests must come from this machine's own page: the Host header must name 127.0.0.1 or
 localhost (DNS-rebinding guard) and a POST/DELETE with an Origin header must come from it too
@@ -645,6 +650,7 @@ class App:
         self._lock = threading.Lock()
         self._share_lock = threading.Lock()
         self._tiles: TileStore | None = None
+        from driftmaps.app.monitor import Monitor
         from driftmaps.app.offline import OfflineManager
         from driftmaps.geo import offline as region_db
 
@@ -656,6 +662,7 @@ class App:
             build_info()["version"],
             enabled=lambda: self.settings.check_updates,
         )
+        self.monitor = Monitor(self.settings.data_dir, self.settings.tracks_dir)
         # Set by AppServer: its port and a way to stop serving (the updater closes the app).
         self.port: int | None = None
         self.shutdown_hook: Callable[[], None] | None = None
@@ -674,6 +681,7 @@ class App:
     def close(self) -> None:
         self.jobs.close(timeout=0)
         self.offline.cancel()
+        self.monitor.close()
 
     # -- offline road data ---------------------------------------------------------------------
 
@@ -1094,6 +1102,11 @@ class App:
         graphics = opts.get("graphics", "off")
         if graphics not in ("off", "normal", "high"):
             raise ApiError(400, "graphics must be off, normal or high.")
+        detail = opts.get("detail", "normal")
+        if detail == "auto":
+            detail = self.monitor.suggestion().level
+        if detail not in ("normal", "high", "max"):
+            raise ApiError(400, "detail must be auto, normal, high or max.")
 
         folders = [self.settings.output_dir]
         if install:
@@ -1120,6 +1133,7 @@ class App:
                 aerial=aerial,
                 aerial_colours=colours,
                 graphics=graphics,
+                detail=detail,
                 lidar=bool(opts.get("lidar", True)),
                 places=bool(opts.get("places", True)),
                 area=area,
@@ -1301,8 +1315,18 @@ class App:
         return {"ok": True, "mode_id": csp_modes.TOUGE_MODE_ID, "folder": str(folders[0])}
 
     def install_gps(self) -> dict:
-        """Install the in-game GPS; writes only `<AC>/apps/lua/acmg-gps/` (via a temporary
-        sibling folder), and never over a folder that isn't ours."""
+        from driftmaps import csp_apps
+
+        return self._install_app(csp_apps.GPS_APP_ID, "GPS")
+
+    def install_monitor(self) -> dict:
+        from driftmaps import csp_apps
+
+        return self._install_app(csp_apps.MONITOR_APP_ID, "monitor")
+
+    def _install_app(self, app_id: str, label: str) -> dict:
+        """Install one of our in-game apps; writes only `<AC>/apps/lua/<app_id>/` (via a
+        temporary sibling folder), and never over a folder that isn't ours."""
         from driftmaps import csp_apps, csp_modes
 
         ac = self.settings.ac_root()
@@ -1316,24 +1340,24 @@ class App:
                 "Custom Shaders Patch isn't installed in this Assetto Corsa. Install CSP 0.2.11 "
                 "or newer first (Content Manager: Settings, then Custom Shaders Patch).",
             )
-        dest = csp_apps.gps_dir(ac)
+        dest = csp_apps.app_dir(ac, app_id)
         if _skip_link(dest) or (dest.exists() and not csp_modes.is_ours(dest)):
             raise ApiError(
                 409, f"{dest} is already there and wasn't put there by this app, so it was left."
             )
         try:
-            folder = csp_apps.install_gps(ac)
+            folder = csp_apps.install_app(ac, app_id)
         except csp_apps.ModeInstallError as exc:
-            raise ApiError(500, f"Couldn't install the GPS: {exc}") from None
+            raise ApiError(500, f"Couldn't install the {label}: {exc}") from None
         except OSError as exc:
-            log.warning("could not install the GPS: %s", exc)
+            log.warning("could not install the %s: %s", label, exc)
             raise ApiError(
                 500,
-                f"Couldn't install the GPS ({exc}). Close Assetto Corsa and Content Manager and "
-                "try again.",
+                f"Couldn't install the {label} ({exc}). Close Assetto Corsa and Content Manager "
+                "and try again.",
             ) from None
-        log.info("installed the GPS in %s", folder)
-        return {"ok": True, "app_id": csp_apps.GPS_APP_ID, "folder": str(folder)}
+        log.info("installed the %s in %s", label, folder)
+        return {"ok": True, "app_id": app_id, "folder": str(folder)}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1502,6 +1526,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, app.install_touge())
         elif key == ("POST", "install-gps", 1):
             self._json(200, app.install_gps())
+        elif key == ("POST", "install-monitor", 1):
+            self._json(200, app.install_monitor())
+        elif key == ("GET", "monitor", 1):
+            self._json(200, app.monitor.status())
         elif key == ("GET", "update", 1):
             self._json(200, app.update_state())
         elif key == ("POST", "update", 2) and segs[1] == "check":
@@ -1526,6 +1554,8 @@ class _Handler(BaseHTTPRequestHandler):
                 "open-folder",
                 "install-touge",
                 "install-gps",
+                "install-monitor",
+                "monitor",
                 "offline",
                 "update",
             }
@@ -1590,6 +1620,7 @@ class AppServer:
         self._thread: threading.Thread | None = None
         self.app.port = self.port
         self.app.shutdown_hook = self.request_stop
+        self.app.monitor.start()
 
     def _bind(self, port: int | None) -> AppHTTPServer:
         if port is not None:

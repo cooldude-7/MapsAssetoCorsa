@@ -216,6 +216,39 @@
         </div>
         <label class="field-label" for="track-name">Track name</label>
         <input id="track-name" type="text" maxlength="60" placeholder="Snake Road" autocomplete="off">
+        <label class="field-label" for="opt-detail">Detail</label>
+        <select id="opt-detail" class="select" aria-describedby="detail-hint">
+          <option value="auto" selected>Automatic (fits this PC)</option>
+          <option value="normal">Normal</option>
+          <option value="high">High (sharper, more houses)</option>
+          <option value="max">Max (most houses)</option>
+        </select>
+        <p id="detail-hint" class="hint small-hint">More detail means more houses, and sharper walls and ground.
+          Maps take longer to make and load.</p>
+        <details id="pc-box" class="pc-box">
+          <summary>How it runs on this PC</summary>
+          <p id="pc-specs" class="hint small-hint"></p>
+          <div id="pc-drive" hidden>
+            <dl id="pc-numbers" class="pc-numbers"></dl>
+            <div id="pc-memory" class="pc-meter" hidden>
+              <span id="pc-memory-text" class="pc-meter-text"></span>
+              <div class="progress"><div id="pc-memory-bar" class="progress-bar"></div></div>
+            </div>
+            <div id="pc-gpu" class="pc-meter" hidden>
+              <span id="pc-gpu-text" class="pc-meter-text"></span>
+              <div class="progress"><div id="pc-gpu-bar" class="progress-bar"></div></div>
+            </div>
+          </div>
+          <p id="pc-none" class="hint small-hint">Not measured yet. Install the monitor, keep this app open and
+            drive one of your maps for at least two minutes. Needs Custom Shaders Patch.</p>
+          <div class="row pc-actions">
+            <button id="btn-monitor" class="btn small" type="button"
+                    title="Copies the monitor into apps\lua\acmg-monitor">Install monitor</button>
+            <button id="btn-pc-refresh" class="btn small ghost" type="button">Refresh</button>
+            <button id="btn-pc-copy" class="btn small ghost" type="button" hidden>Copy report</button>
+          </div>
+          <p id="pc-msg" class="hint small-hint" role="status" hidden></p>
+        </details>
         <button id="btn-build" class="btn primary block" type="button" disabled>Create map</button>
         <p id="build-hint" class="hint">Click your points on the map first.</p>
 

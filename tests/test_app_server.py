@@ -780,6 +780,16 @@ def test_install_gps(env):
     assert env.client.call("POST", "/api/install-gps", {}, headers=origin)[0] == 403
 
 
+def test_install_monitor_and_automatic_detail(env):
+    (env.ac / "extension").mkdir()
+    status, body = env.client.call("POST", "/api/install-monitor", {})[:2]
+    assert status == 200 and body["app_id"] == "acmg-monitor"
+    assert (env.ac / "apps" / "lua" / "acmg-monitor" / "src" / "meter.lua").is_file()
+    status, body = env.client.call("GET", "/api/monitor")[:2]
+    assert status == 200 and body["suggested"]["level"] in ("normal", "high", "max")
+    assert set(body["specs"]) == {"gpu", "vram_mb", "ram_mb", "cpu", "cores"}
+
+
 def test_install_touge(env, tmp_path):
     from driftmaps import csp_modes
 

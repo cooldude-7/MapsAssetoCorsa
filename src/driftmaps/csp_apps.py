@@ -1,9 +1,10 @@
-"""Install the in-game GPS, a CSP Lua app, into Assetto Corsa.
+"""Install our CSP Lua apps, the in-game GPS and the monitor, into Assetto Corsa.
 
 A CSP Lua app is a folder `<AC>/apps/lua/<id>/` with `manifest.ini` and `<id>.lua`. Ours is
 `acmg-gps` in the repo's `csp/apps/` (a frozen app looks in `<bundle>/csp/apps`, or in the folder
 named by `DRIFTMAPS_CSP_APPS`). It reads the `data/acmg_nav.json` of the current track, written by
-`driftmaps.nav_export`; docs/GPS.md is the player's guide.
+`driftmaps.nav_export`; docs/GPS.md is the player's guide. `acmg-monitor` measures how smoothly a
+track runs (`driftmaps.app.monitor`; docs/MONITOR.md).
 
 It works like the Touge Battle mode (`driftmaps.csp_modes`): `install_gps(ac_root)` copies the
 app over, replacing only a folder this tool installed before (its manifest names us as AUTHOR)
@@ -26,12 +27,16 @@ __all__ = [
     "ModeInstallError",
     "apps_source_dir",
     "gps_dir",
+    "MONITOR_APP_ID",
+    "app_dir",
+    "install_app",
     "install_gps",
     "uninstall_gps",
     "write_gps_zip",
 ]
 
 GPS_APP_ID = "acmg-gps"
+MONITOR_APP_ID = "acmg-monitor"
 ENV_APPS_DIR = "DRIFTMAPS_CSP_APPS"
 
 
@@ -55,20 +60,30 @@ def apps_source_dir(env: dict[str, str] | None = None) -> Path:
     )
 
 
-def _source(source_dir: Path | None) -> Path:
-    source = (source_dir or apps_source_dir()) / GPS_APP_ID
-    if not (source / f"{GPS_APP_ID}.lua").is_file():
-        raise ModeInstallError(f"{source} has no {GPS_APP_ID}.lua")
+def _source(source_dir: Path | None, app_id: str = GPS_APP_ID) -> Path:
+    source = (source_dir or apps_source_dir()) / app_id
+    if not (source / f"{app_id}.lua").is_file():
+        raise ModeInstallError(f"{source} has no {app_id}.lua")
     return source
 
 
+def app_dir(ac_root: Path, app_id: str) -> Path:
+    """`<ac_root>/apps/lua/<app_id>`, where CSP looks for it."""
+    return Path(ac_root) / "apps" / "lua" / app_id
+
+
 def gps_dir(ac_root: Path) -> Path:
-    """`<ac_root>/apps/lua/acmg-gps`, where CSP looks for it."""
-    return Path(ac_root) / "apps" / "lua" / GPS_APP_ID
+    return app_dir(ac_root, GPS_APP_ID)
 
 
 def install_gps(ac_root: Path, *, force: bool = False, source_dir: Path | None = None) -> Path:
-    """Copy the GPS app into `<ac_root>/apps/lua/` and return its folder.
+    return install_app(ac_root, GPS_APP_ID, force=force, source_dir=source_dir)
+
+
+def install_app(
+    ac_root: Path, app_id: str, *, force: bool = False, source_dir: Path | None = None
+) -> Path:
+    """Copy one of our apps into `<ac_root>/apps/lua/` and return its folder.
 
     Raises `ModeInstallError` if CSP isn't installed or the folder exists and this tool didn't
     install it (both unless `force`)."""
@@ -78,8 +93,8 @@ def install_gps(ac_root: Path, *, force: bool = False, source_dir: Path | None =
             f"Custom Shaders Patch is not installed in {ac_root} (no extension folder); "
             "install CSP 0.2.11 or newer first (Content Manager: Settings > Custom Shaders Patch)"
         )
-    source = _source(source_dir)
-    dest = gps_dir(ac_root)
+    source = _source(source_dir, app_id)
+    dest = app_dir(ac_root, app_id)
     dest.parent.mkdir(parents=True, exist_ok=True)
     return _copy_mode(source, dest, force=force)
 

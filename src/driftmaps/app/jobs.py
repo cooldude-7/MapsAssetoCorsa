@@ -337,6 +337,7 @@ class BuildRequest:
     lidar: bool = True  # lidar point clouds: measured roofs, trees, near ground (Ontario)
     places: bool = True  # fields, tracks, parking lots, bus stops, ponds (geometry.places)
     area: Any = None  # free roam: a geo.area.AreaSpec instead of the route (then None)
+    detail: str = "normal"  # "normal" | "high" | "max" (driftmaps.detail)
     models: str = "simple"  # "simple" | "detailed": houses, poles (geometry.detail)
     parked_cars: bool = True  # plain parked cars (geometry.parked_cars)
     traffic_cars: bool = False  # test version: the player's own traffic cars (traffic_cars)
@@ -366,6 +367,8 @@ class BuildRunner:
 
     def __call__(self, job: Job) -> dict:
         from driftmaps import build as build_mod
+        from driftmaps.app.server import build_info
+        from driftmaps.detail import aerial_quality
         from driftmaps.geometry.aerial_ground import AerialOptions
         from driftmaps.geometry.lidar_detail import LidarOptions
 
@@ -406,7 +409,10 @@ class BuildRunner:
             guardrails=req.guardrails,
             auto_guardrails=req.auto_guardrails,
             scenery_density=req.scenery_density,
-            aerial=AerialOptions(quality=req.aerial, colours=req.aerial_colours),
+            aerial=AerialOptions(
+                quality=aerial_quality(req.detail, req.aerial), colours=req.aerial_colours
+            ),
+            detail=req.detail,
             graphics=req.graphics,
             lidar=LidarOptions(on=req.lidar),
             places=req.places,
@@ -430,7 +436,8 @@ class BuildRunner:
         track_dir = getattr(result, "track_dir", None)
         if track_dir is not None and (Path(track_dir) / MARKER_FILE).is_file():
             try:  # "My tracks" shows this date (file times can come from a zip)
-                stamp_marker(Path(track_dir))
+                stamp_marker(Path(track_dir), detail=req.detail,
+                             app_version=build_info()["version"])  # fmt: skip
             except OSError as exc:
                 log.warning("could not write the build time: %s", exc)
         installed_to = None
