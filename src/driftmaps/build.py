@@ -274,6 +274,7 @@ from driftmaps.geometry.clearance import DrivableSurface
 from driftmaps.geometry.detail.palettes import palette_fn
 from driftmaps.geometry.detail.scene import DetailScene, models_summary  # detailed models
 from driftmaps.geometry.divided import MedianRoom
+from driftmaps.geometry.drive_photo import find_drives
 from driftmaps.geometry.driveway_clearance import (
     ALONG_M,
     STOP_ALONG_M,
@@ -306,6 +307,7 @@ from driftmaps.geometry.lidar_objects import StreetObjects
 from driftmaps.geometry.lidar_signals import SignalArms
 from driftmaps.geometry.network import (
     CURB_CUT_TRANSITION_M,
+    DRIVEWAY_DOOR_MARGIN_M,
     Batcher,
     ControlFix,
     NetNode,
@@ -2392,7 +2394,10 @@ def _driveways(
 ) -> RoadMeshes:
     """OSM and inferred driveways (they need the placed buildings) with their mailboxes; the
     route meshes are rebuilt when driveway mouths cut its edge lines or shoulders."""
-    footprints = [(b.polygon, b.kind, _garage_fronts(b)) for b in sc.buildings]
+    footprints = [
+        (b.polygon, "lawn" if b.drives is not None and not b.drives.strips else b.kind,
+         _garage_fronts(b)) for b in sc.buildings
+    ]  # fmt: skip
     res = build_driveways(net, footprints, ground, options.network_options)
     net.driveways = res.driveways
     net.planned_items = _off_driveways(net.planned_items, net, res.mouths) + res.items
@@ -2485,6 +2490,7 @@ def _street_palette(b: Building) -> object | None:
 HOUSE_PALETTE_OF: Callable[[Building], object | None] | None = _street_palette
 
 DRIVEWAY_CATEGORIES = ("house", "townhouse", "garage")
+PHOTO_DRIVE_M = 6.6  # a driveway from the photo is at most this wide
 
 
 def _garage_fronts(b: Building) -> tuple[tuple[np.ndarray, np.ndarray, float], ...]:
@@ -2493,6 +2499,8 @@ def _garage_fronts(b: Building) -> tuple[tuple[np.ndarray, np.ndarray, float], .
     a single-car width at the end of its front wall. Empty for other buildings."""
     if b.category not in DRIVEWAY_CATEGORIES or b.front_normal is None:
         return ()
+    if b.drives is not None and not b.drives.strips:
+        return ()  # the photo shows a lawn
     out = []
     for d in b.doors:
         if d.style.startswith("garage"):
@@ -2501,6 +2509,8 @@ def _garage_fronts(b: Building) -> tuple[tuple[np.ndarray, np.ndarray, float], .
             if w > 1e-6:
                 nrm = np.array([-along[1], along[0]]) / w
                 out.append((d.centre + nrm * 0.05, nrm, w))
+    if b.drives is not None and len(out) <= 1 and b.category == "house":
+        return _photo_front(b, out)
     if out or b.category != "house":
         return tuple(out)
     i = b.front_edge
@@ -2510,6 +2520,52 @@ def _garage_fronts(b: Building) -> tuple[tuple[np.ndarray, np.ndarray, float], .
         return ()
     t = (c - a) / length
     return ((a + t * min(2.3, 0.5 * length) + b.front_normal * 0.05, b.front_normal, 2.4),)
+
+
+def _photo_front(b: Building, door: list) -> tuple[tuple[np.ndarray, np.ndarray, float], ...]:
+    """`_garage_fronts` of a house whose driveway the photo shows: as wide as it is there, round
+    its garage door if it has one."""
+    n, t = b.drives.out, b.drives.along
+    ring = b.ring @ t
+    if door:
+        mid, w = float(door[0][0] @ t), door[0][2]
+        depth = float(door[0][0] @ n)
+        near = [q for q in b.drives.strips if q[0] - 1.0 < mid < q[1] + 1.0]
+        if not near:
+            return tuple(door)
+        lo, hi = near[0]
+    else:
+        lo, hi = max(b.drives.strips, key=lambda q: q[1] - q[0])
+        mid, w = 0.5 * (lo + hi), 2.4
+        depth = float(shapely.shortest_line(
+            shapely.Point(t * mid + n * (float((b.ring @ n).max()) + 0.05)), b.polygon,
+        ).coords[1] @ n) + 0.05  # fmt: skip
+    lo, hi = max(lo, float(ring.min()) - 0.5), min(hi, float(ring.max()) + 0.5)
+    lo = min(max(lo, mid - PHOTO_DRIVE_M / 2), mid - w / 2)
+    hi = max(min(hi, mid + PHOTO_DRIVE_M / 2), mid + w / 2)
+    wide = hi - lo - DRIVEWAY_DOOR_MARGIN_M
+    return ((t * 0.5 * (lo + hi) + n * depth, n, wide),)
+
+
+def _house_drives(sc: _Scenery, geo: TrackGeometry, aerial):
+    """A `buildings.place_buildings(drives=...)` callback, or None without a photo."""
+    if aerial is None:
+        return None
+    streets = [(geo.near_model.centre[:, [0, 2]], float(np.median(geo.near_model.half_width)))]
+    if sc.network is not None:
+        streets += [(np.asarray(sr.xz, np.float64), float(np.median(sr.model.half_width)))
+                    for sr in sc.network.side_roads if len(sr.xz) >= 2]  # fmt: skip
+
+    def drives(buildings: Sequence[Building]) -> dict:
+        fronts = [b.front_normal if b.town and b.category in ("house", "townhouse") else None
+                  for b in buildings]  # fmt: skip
+        try:
+            return dict(find_drives([b.ring for b in buildings], fronts, streets, aerial.sample))
+        except _DATA_ERRORS as e:
+            warnings.warn(f"no driveways from the aerial photo ({_short(e)})", stacklevel=2)
+            return {}
+
+    return drives
 
 
 def _terrain_extra(net: RoadNetwork | None) -> TerrainExtra | None:
@@ -2779,6 +2835,7 @@ def _buildings(
     track_id: str,
     sc: _Scenery,
     roof_fit: Callable[..., object] | None = None,
+    aerial=None,
 ) -> None:
     osm_base = None
     if options.building_footprints is not None:
@@ -2832,6 +2889,7 @@ def _buildings(
                 options.detail, geo.area.building_options() if geo.area else None),
             streets=[(s.key, s.xz) for s in _streets(geo, sc.network)
                      if s.highway in LOCAL_STREETS or s.highway in TOWN_STREETS],
+            drives=_house_drives(sc, geo, aerial),
         )  # fmt: skip
 
     try:
@@ -3913,7 +3971,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if options.buildings:
             progress("Placing buildings", 0.55)
             _buildings(geo, ground, corridor, canopy, options, track_id, sc,
-                       roof_fit=lidar.roof_fit() if lidar is not None else None)
+                       roof_fit=lidar.roof_fit() if lidar is not None else None,
+                       aerial=aerial)
             if aerial is not None and options.aerial.roofs and sc.buildings:
                 t_part = time.perf_counter()
                 sc.aerial["roofs"] = roof_styles(sc.buildings, aerial, _roof_palette())

@@ -593,7 +593,8 @@ def plan_house(b: Building, style: HouseStyle, sur: Surroundings, seed: object =
     if rects is None:
         return None
     front = _local_front(b, ax, ring)
-    front = _row_front(b, o, front, lambda p: origin + p[0] * ax + p[1] * sx, sur)
+    if b.drives is None or not b.drives.strips:
+        front = _row_front(b, o, front, lambda p: origin + p[0] * ax + p[1] * sx, sur)
     eave, rise = house_heights(b)
     right = (front[1], -front[0])
     lats = [p[0] * right[0] + p[1] * right[1] for p in o.ring]
@@ -684,7 +685,13 @@ def _plan_unit(plan: HousePlan, lat: tuple[float, float], k: int, sur: Surroundi
     if plan.units > 1:
         share = 0.92
     garage: tuple[_Span, float, float, str] | None = None
-    if _u01(seed, b.id, "garage") < share:
+    spot, known = None, b.drives is not None
+    if known:  # the photo shows where the driveway is, or that there is none
+        r = (plan.front[1], -plan.front[0])
+        axis = plan.world(r) - plan.world((0.0, 0.0))
+        spot = b.drives.spot(plan.origin, axis, *lat)
+        known = plan.units == 1 or not b.drives.strips  # the units of a row are alike
+    if spot is not None or (not known and _u01(seed, b.id, "garage") < share):
         best = -1e9
         for s in spans:
             if s is tower:
@@ -697,13 +704,20 @@ def _plan_unit(plan: HousePlan, lat: tuple[float, float], k: int, sur: Surroundi
                     places = [0.5 * (s.x0 + s.x1)]
                 else:
                     places = [s.x0 + 0.55 + gw / 2, s.x1 - 0.55 - gw / 2]
+                if spot is not None and spot[1] < width - 1.5:
+                    places = [float(np.clip(spot[0] - s.e.lat, s.x0 + 0.2 + gw / 2,
+                                            s.x1 - 0.2 - gw / 2))]  # fmt: skip
                 for n, c in enumerate(places):
                     score = 1.0 if size == "double" else 0.0
                     score += 0.35 * min(3.0, 3.0 + s.e.depth - far)
                     if len(places) == 2:
                         want = mirrored if plan.units > 1 else _u01(seed, b.id, "gside") < 0.5
                         score += 0.3 * ((n == 1) == want)
-                    if sur.paved_look is not None:
+                    if spot is not None:
+                        off = abs(s.e.lat + c - spot[0])
+                        score += 3.0 * max(0.0, 1.0 - off / 3.0)
+                        score -= 1.0 if size == "double" and spot[1] < 4.4 else 0.0
+                    elif sur.paved_look is not None:
                         p0 = s.e.frame.at(c, 0.0, 1.0)
                         p1 = s.e.frame.at(c, 0.0, 6.5)
                         score += 2.5 * sur.paved_look(

@@ -10,18 +10,16 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 
 ## What's new in this version
 
-- **Real medians and turn lanes.** The app now reads the aerial photo to see how wide each median is
-  and where it narrows for a left-turn lane, and paints the lane, its arrows and its lines there.
-- **Concrete corners.** Beside the crosswalks at traffic lights the corner is solid concrete from the
-  curb to the sidewalk, not a strip of grass.
-- **Bike paths.** Where Oakville or Burlington lists an asphalt path along the road, you get dark
-  asphalt next to the lighter concrete sidewalk, about as far from the road as it really is.
-- **More traffic lights in the right place.** Lights that the map data misses are found in laser scans
-  of the area. Is one still wrong? Click **Fix traffic lights** on the map, then the intersection, and say what is there;
-  the app remembers it for your next maps.
-- **Street lights** on the road you drive stand in the grass by the curb, and none stand in a house.
-- **Fixed:** signs on the road at median tips, crosswalks that ran through each other, stop lines that ended before the turn
-  lane, and a rare error that stopped a build.
+- **Driveways where they really are.** The app now looks at the aerial photo in front of each house in town.
+  The driveway and the garage door go where the photo shows pavement, on the correct side of the house
+  and, for a corner house, on the correct street. Where the photo shows only lawn, there is no driveway.
+- **No fences in front yards.** Back-yard fences stay behind the house, and fewer short pieces of fence
+  stand on their own.
+
+Make your map again to get these; maps you already have do not change.
+
+**From 0.9.0:** real medians and turn lanes, concrete corners at crosswalks, asphalt bike paths beside the
+sidewalk, more traffic lights in the right place, and the **Fix traffic lights** button for the ones that are still wrong.
 
 ---
 

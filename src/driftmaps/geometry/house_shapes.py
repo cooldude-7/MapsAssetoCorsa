@@ -440,9 +440,18 @@ def plan_shape(b: Building, ground: Callable[[np.ndarray], np.ndarray] | None = 
         g = np.zeros(2 * units + 1)
     for u in range(units):
         u0, u1 = walls[u], walls[u + 1]
+        right, spot = side ^ (u % 2 == 1), None
+        if b.drives is not None:  # the photo shows where the driveway is, or that there is none
+            spot = b.drives.spot(o, A, u0, u1)
+            if units == 1 or not b.drives.strips:  # the units of a row are alike
+                garage = spot is not None
+            if spot is not None and spot[1] < u1 - u0 - 1.5:
+                right = spot[0] > 0.5 * (u0 + u1)
+            else:
+                spot = None  # pavement all along the front
         gy = float(np.clip(g[2 * u + 1], b.base_y - b.ground_y + 0.2, eave - 2.6))
-        _plan_unit(s, b, front, u, u0, u1, gy, floor, garage, side ^ (u % 2 == 1), gables, colour,
-                   door, black, heights, key)  # fmt: skip
+        _plan_unit(s, b, front, u, u0, u1, gy, floor, garage, right, gables, colour,
+                   door, black, heights, key, spot)  # fmt: skip
     if units > 1 and s.level < 2 and max(p[2] for p in back) - min(p[2] for p in back) < 0.6:
         # The long back of a row: every unit has a wall that stands out under a small gable.
         s.back = b_wall + 0.6
@@ -495,9 +504,11 @@ def _block_roof(s: Shape, bl: Block, k: float) -> None:
 
 def _plan_unit(s: Shape, b: Building, front: Sky, u: int, u0: float, u1: float, gy: float,
                floor: float, garage: bool, right: bool, gables: bool, colour: str, door: str,
-               black: bool, heights: HeightsFn | None, key: tuple) -> None:  # fmt: skip
+               black: bool, heights: HeightsFn | None, key: tuple,
+               spot: tuple[float, float] | None = None) -> None:  # fmt: skip
     """One house, or one unit of a row, between `u0` and `u1`: what stands forward, the garage,
-    the door and the windows. `right`: the garage goes to the right-hand end."""
+    the door and the windows. `right`: the garage goes to the right-hand end; `spot`: the
+    middle and width of its driveway, where known."""
     from driftmaps.geometry.buildings import _u01
 
     segs = _between(front, u0, u1)
@@ -533,7 +544,7 @@ def _plan_unit(s: Shape, b: Building, front: Sky, u: int, u0: float, u1: float, 
         _block_roof(s, bl, min(k, 0.4) if bl.eave < s.eave - 0.5 else k)
         s.blocks.append(bl)
     _fill_front(s, b, made, rest, u0, u1, gy, floor, garage, right, colour, door, black,
-                _u01(*key, "rich"), _u01(*key, "porch"))  # fmt: skip
+                _u01(*key, "rich"), _u01(*key, "porch"), spot)  # fmt: skip
 
 
 def _floor_y(s: Shape, k: int) -> float:
@@ -572,7 +583,8 @@ def _windows(s: Shape, a0: float, a1: float, k: int, d: float, black: bool, rich
 
 def _fill_front(s: Shape, b: Building, blocks: list[Block], rest: Sky, u0: float, u1: float,
                 gy: float, floor: float, garage: bool, right: bool, colour: str, door: str,
-                black: bool, rich: float, porch: float) -> None:  # fmt: skip
+                black: bool, rich: float, porch: float,
+                spot: tuple[float, float] | None = None) -> None:  # fmt: skip
     """Garage door, front door, porch and windows of one unit."""
     wall = [(bl.a0, bl.a1, bl.d, bl) for bl in blocks]
     wall += [(p0, p1, s.front, None) for p0, p1, _ in rest]
@@ -585,8 +597,14 @@ def _fill_front(s: Shape, b: Building, blocks: list[Block], rest: Sky, u0: float
         if fits:
             q = max(fits, key=lambda v: (min(v[1] - v[0], 6.0) + (1.5 if v[3] else 0.0),
                                          v[0] if right else -v[0]))  # fmt: skip
+            if spot is not None:  # the wall its driveway runs up to
+                p0, p1 = spot[0] - spot[1] / 2, spot[0] + spot[1] / 2
+                q = max(fits, key=lambda v: min(v[1], p1) - max(v[0], p0))
             gw = 5.0 if q[1] - q[0] >= 5.7 and (u1 - u0) >= 8.8 else 2.7
-            if q[1] - q[0] < gw + 1.8:
+            if spot is not None:
+                gw = 2.7 if spot[1] < 4.4 else gw
+                c = float(np.clip(spot[0], q[0] + 0.3 + gw / 2, q[1] - 0.3 - gw / 2))
+            elif q[1] - q[0] < gw + 1.8:
                 c = 0.5 * (q[0] + q[1])
             else:
                 c = q[1] - 0.5 - gw / 2 if right else q[0] + 0.5 + gw / 2

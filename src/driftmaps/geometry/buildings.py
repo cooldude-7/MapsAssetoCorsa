@@ -127,6 +127,7 @@ from driftmaps.geometry.building_colours import (
     large_use,
     large_wall,
 )
+from driftmaps.geometry.drive_photo import Drives
 from driftmaps.geometry.house_shapes import plan_shape, row_front, shape_doors, shape_mesh
 from driftmaps.geometry.primitives import (
     MeshData,
@@ -751,6 +752,7 @@ class Building:
     parapet_m: float = 0.0
     landmark: bool = False  # placed whatever the budget (`_landmark`)
     palette: object | None = None  # a house's `building_colours.HousePalette`, by its street
+    drives: Drives | None = None  # its driveway in the aerial photo (`drive_photo`)
     shape: object | None = None  # a house with its garage, gables and units (`house_shapes`)
     levels: tuple[Building, ...] = ()  # higher parts on a large flat roof (`roof_levels`)
     mesh: MeshData | None = field(default=None, repr=False, compare=False)
@@ -1286,6 +1288,8 @@ def _door_spans(
     if cat == "house":
         garage = None
         share = o.town_garage_share if b.town else o.attached_garage_share
+        if b.drives is not None:  # as the photo shows
+            u = 0.0 if b.drives.strips else 1.0
         if b.town and 4.2 <= length < 10.0 and b.area_m2 >= 90.0 and u < share:
             # A subdivision house whose front wall is broken up: the garage is the wall that
             # faces the street (often a bump-out), one door filling it.
@@ -1300,6 +1304,10 @@ def _door_spans(
                 "white" if _u01(seed, b.id, "gcol") < 0.75 else "almond")  # fmt: skip
             d = DOORS[gs]
             left = _u01(seed, b.id, "gside") < 0.5
+            if b.drives is not None and b.front_edge is not None:
+                p, q = b.ring[b.front_edge], b.ring[(b.front_edge + 1) % len(b.ring)]
+                spot = b.drives.spot(p, (q - p) / length, 0.0, length)
+                left = left if spot is None else spot[0] < 0.5 * length
             c = 0.8 + 0.5 * d.width_m if left else length - 0.8 - 0.5 * d.width_m
             garage = (gs, c, d.width_m, d.height_m)
             out.append(garage)
@@ -1327,6 +1335,8 @@ def _door_spans(
         # Most GTA freehold rows have a garage per unit, even 4.5 m wide ones (the front door
         # then sits beside it only when there is room); a fifth are rear-lane rows.
         garages = unit >= gd.width_m + 1.0 and _u01(seed, b.id, "rowgarage") < 0.8
+        if b.drives is not None:
+            garages = unit >= gd.width_m + 1.0 and bool(b.drives.strips)
         room = unit >= gd.width_m + dw + 1.4
         for k in range(n):
             x0 = k * unit
@@ -1451,6 +1461,7 @@ def place_buildings(
     local_roads: Sequence[np.ndarray] | None = None,
     roof_fit: Callable[..., object] | None = None,
     streets: Sequence[tuple[str, np.ndarray]] | None = None,
+    drives: Callable[[Sequence[Building]], Mapping[int, Drives]] | None = None,
 ) -> list[Building]:
     """Turn footprints into `Building`s (module docstring, steps 1-7), sorted by id.
 
@@ -1723,6 +1734,10 @@ def place_buildings(
     if streets is not None:  # a street is one family (geometry.building_colours)
         colour_houses(out, streets)
     _match_outbuildings(out, seed)
+    for i, found in (drives(out) if drives is not None else {}).items():
+        out[i].drives = found
+        if found.strips:  # it may be on the other street of a corner house
+            out[i].front_edge = _front_edge(out[i].ring, found.out)
     for b in out:
         b.wall_u0 = _wall_starts(b, seed)
     if o.doors:
