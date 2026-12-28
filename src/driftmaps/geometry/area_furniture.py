@@ -26,6 +26,7 @@ from driftmaps.geometry.area_network import Piece, street_strokes
 from driftmaps.geometry.clearance import DrivableSurface, clear_items
 from driftmaps.geometry.network import RoadNetwork
 from driftmaps.geometry.road import RoadModel
+from driftmaps.geometry.road_fit import apply_layout, join_fits
 from driftmaps.geometry.street_items import StreetItem
 
 __all__ = ["StrokeRoute", "area_furniture", "network_strokes", "stroke_route"]
@@ -89,6 +90,7 @@ def stroke_route(
         return -made
 
     mine = {k for k, _ in run}
+    fits: list = []  # what the aerial photo shows of each piece (geometry.road_fit)
     for k, rev in run:
         sr = net.side_roads[k]
         m = sr.model
@@ -116,6 +118,7 @@ def stroke_route(
         wid.append(w[skip:])
         u = sr.urban if sr.urban is not None else np.zeros(n, bool)
         urban.append(np.asarray(u)[step][skip:])
+        fits.append(((sr.fit if not rev or sr.fit is None else sr.fit.flipped()), skip, n))
         ow.append(np.full(n - skip, -sr.oneway if rev else sr.oneway))
         along.append(np.full(n - skip, fw))
     c = np.concatenate(centre)
@@ -142,6 +145,7 @@ def stroke_route(
             cache[key] = wl
         lanes.append(cache[key])
     layout = lanes_mod.road_lanes(model.half_width, lanes, right_hand=right_hand)
+    layout = apply_layout(layout, join_fits(fits, keep))
     inner = set(path)
     stubs = []
     for j in net.junctions:

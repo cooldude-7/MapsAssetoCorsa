@@ -608,6 +608,7 @@ class AreaNetwork:
             piece = dataclasses.replace(
                 sr, model=part, tags=tags, oneway=(ow if sr.along else -ow),
                 urban=None if sr.urban is None else sr.urban[a : b + 1],
+                fit=None if sr.fit is None else sr.fit.part(a, b),
             )  # fmt: skip
             netmod._side_lines(
                 piece, carriage[sr.index], local, block, side_cut, height, batch, right_hand
@@ -624,7 +625,8 @@ def _centre_line(tags: Mapping[str, str], oneway: int, m: RoadModel) -> bool:
 
 
 _LANE_KEYS = ("lanes", "lanes:forward", "lanes:backward", "lanes:both_ways", "turn:lanes",
-              "turn:lanes:forward", "turn:lanes:backward", "oneway", "highway")  # fmt: skip
+              "turn:lanes:forward", "turn:lanes:backward", "oneway", "highway", "cycleway",
+              "cycleway:left", "cycleway:right", "cycleway:both")  # fmt: skip
 
 
 def _spans(sr: SideRoad, graph) -> list[tuple[int, int, Mapping[str, str]]]:

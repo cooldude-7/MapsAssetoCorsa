@@ -39,6 +39,7 @@ from scipy.spatial import cKDTree
 from driftmaps.ac.coords import WORLD_UP
 from driftmaps.ac.model import MAX_MESH_VERTICES
 from driftmaps.geometry.primitives import MeshData, split
+from driftmaps.geometry.street_corner import OVER_M, round_corners
 
 __all__ = [
     "CENTRE_LINE_DASH_M",
@@ -567,9 +568,14 @@ def road_columns(model: RoadModel, offsets: npt.ArrayLike) -> np.ndarray:
     with np.errstate(divide="ignore"):
         lim_left = np.where(k_left > 0, INSIDE_RADIUS_FRACTION / k_left, np.inf)
         lim_right = np.where(k_right > 0, INSIDE_RADIUS_FRACTION / k_right, np.inf)
+    full = off
     off = np.clip(off, -lim_right, lim_left)
     raw = model.centre + off[:, None] * model.left
     if not closed:
+        if np.any(np.abs(full - off) > OVER_M):  # the route turns at an intersection
+            raw = round_corners(
+                raw, model.centre + full[:, None] * model.left, full, off, model.half_width
+            )
         return fix_foldover(raw, model.forward)
     # A loop: fix fold-over on the ring with stations from across the join on both sides, so
     # the start and the end see the same neighbours, then close it exactly.
@@ -621,6 +627,7 @@ class RoadMeshes:
     # The urban section per chunk (`geometry.streetscape`): "curb" (gutter, curb face and
     # top), "boulevard" (grass), "sidewalk" (concrete), "apron" (driveway curb cuts).
     urban: dict[str, list[MeshData | None]] = field(default_factory=dict)
+    paint_green: list[MeshData | None] = field(default_factory=list)  # bike lanes at signals
 
     @property
     def vertex_counts(self) -> dict[str, int]:
@@ -630,7 +637,8 @@ class RoadMeshes:
         out = {
             "road": total(self.road),
             "gravel": total(self.gravel),
-            "paint": total(self.paint_white) + total(self.paint_yellow),
+            "paint": total(self.paint_white) + total(self.paint_yellow)
+            + total(self.paint_green),
         }
         if self.urban:
             out["urban"] = sum(total(v) for v in self.urban.values())
@@ -785,6 +793,7 @@ def build_road_meshes(
 
     ranges = chunk_ranges(model.s, chunk_m)
     road, gravel, white, yellow = [], [], [], []
+    green: list[MeshData | None] = []
     urban_out: dict[str, list[MeshData | None]] = {}
     if urban_st is not None:
         urban_out = {k: [] for k in ("curb", "boulevard", "sidewalk", "apron")}
@@ -809,14 +818,17 @@ def build_road_meshes(
         w_parts: list[MeshData] = []
         if lines is not None:
             y_parts: list[MeshData] = []
+            g_parts: list[MeshData] = []
             for ln in lines:
                 if ln.role == "edge":
                     side = keep_el if float(np.mean(ln.offset)) > 0 else keep_er
                 else:
                     side = keep_c
                 part = _lines(model, [ln.offset], ln.width, i0, i1, ln.keep & side)
-                (w_parts if ln.colour == "white" else y_parts).extend(part)
+                by_colour = {"white": w_parts, "green": g_parts}
+                by_colour.get(ln.colour, y_parts).extend(part)
             white.append(_merge(w_parts))
+            green.append(_merge(g_parts))
             yellow.append(_merge(y_parts))
             continue
         if edge_lines:
@@ -840,7 +852,8 @@ def build_road_meshes(
                 m is not None and m.vertex_count > MAX_MESH_VERTICES
             ):
                 raise ValueError(f"{name} chunk is empty or too large; use a smaller chunk_m")
-    return RoadMeshes(road, gravel, white, yellow, ranges, left_outer, right_outer, urban_out)
+    return RoadMeshes(road, gravel, white, yellow, ranges, left_outer, right_outer, urban_out,
+                      green)  # fmt: skip
 
 
 def _urban_columns(model: RoadModel, section, keep) -> dict:

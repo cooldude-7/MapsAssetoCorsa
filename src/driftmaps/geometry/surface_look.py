@@ -332,10 +332,12 @@ def wear(
 
 
 def _regions(
-    streets: Sequence[Street], ages: dict[str, str], asphalt: shapely.Geometry
-) -> dict[str, shapely.Geometry]:
+    streets: Sequence[Street], ages: dict[str, str], asphalt: shapely.Geometry,
+    middles: Sequence[shapely.Geometry] = (),
+) -> dict[str, shapely.Geometry]:  # fmt: skip
     """Age -> its area. The bigger road goes through a junction; the corners between two roads
-    go to the smaller one."""
+    go to the smaller one. `middles` (of intersections, cut square to each arm) are one piece
+    of the biggest road there, so two ages meet square to a road, not along its curve."""
     taken: shapely.Geometry = shapely.Polygon()
     parts: dict[str, list] = {a: [] for a in AGES}
     order = sorted(range(len(streets)), key=lambda i: (streets[i].rank, streets[i].key, i))
@@ -361,8 +363,44 @@ def _regions(
             if len(near):
                 k = max((keys[int(i)] for i in near), key=lambda q: q[0])
                 parts[ages.get(k[1], "worn")].append(p.buffer(0.02))
+    whole: list = []
+    for mid in middles:
+        near = [(k, a) for k, p in polys.items() if (a := p.intersection(mid).area) > 1.0]
+        if len({ages.get(k[1], "worn") for k, _ in near}) < 2:
+            continue
+        best = min(k[0] for k, _ in near)
+        key = max((q for q in near if q[0][0] == best), key=lambda q: q[1])[0]
+        mid = mid.intersection(shapely.union_all([taken, asphalt]))
+        mid = mid.difference(shapely.union_all(whole)) if whole else mid
+        for a in parts:
+            parts[a] = [p.difference(mid) for p in parts[a]]
+        parts[ages.get(key[1], "worn")].append(mid)
+        whole.append(mid)
     return {a: shapely.union_all(v).simplify(0.03) if v else shapely.Polygon()
             for a, v in parts.items()}  # fmt: skip
+
+
+def intersection_middles(intersections: Sequence) -> list[shapely.Geometry]:
+    """Per `intersections.Intersection` with three arms or more: the area between its arms,
+    each cut square to its road where the crossing road has been cleared."""
+    out = []
+    for x in intersections:
+        arms = [a for a in x.arms if a.axis is not None and a.clear_t > 0]
+        if len(arms) < 3:
+            continue
+        o = np.asarray(arms[0].origin, float)
+        r = max(a.clear_t for a in arms) + 3.0
+        area = shapely.Point(o).buffer(1.5 * r)
+        for a in arms:
+            u, v = a.axis, np.array([-a.axis[1], a.axis[0]])
+            t = o + u * (a.clear_t + 0.3)
+            far = [t + v * 60, t + v * 60 + u * 90, t - v * 60 + u * 90, t - v * 60]
+            # Only this arm's side: a sharp angle's plane would cut into its neighbour.
+            area = area.difference(shapely.Polygon(far).intersection(
+                shapely.LineString([o, o + u * 200]).buffer(25.0, cap_style="flat")))  # fmt: skip
+        parts = [p for p in shapely.get_parts(area) if p.distance(shapely.Point(o)) < 1.0]
+        out += parts[:1]
+    return out
 
 
 # --------------------------------------------------------------------------------------------
@@ -575,7 +613,7 @@ class SurfaceLook:
         sample: Callable | None = None, junctions: np.ndarray | None = None,
         outer: shapely.Geometry | None = None, curb_base: shapely.Geometry | None = None,
         driveways: Sequence[tuple[str, shapely.Geometry]] = (),
-        near: shapely.Geometry | None = None,
+        near: shapely.Geometry | None = None, middles: Sequence[shapely.Geometry] = (),
     ) -> SurfaceLook:  # fmt: skip
         """`asphalt`: the network's asphalt; `outer`: everything built up to the shoulders'
         outer edge; `curb_base`: the curbed asphalt; `driveways`: (id, polygon); cracks and
@@ -583,7 +621,7 @@ class SurfaceLook:
         look = cls()
         if streets:
             look.ages = street_ages(streets, sample)
-            area = _regions(streets, look.ages, asphalt)
+            area = _regions(streets, look.ages, asphalt, middles)
             jx = junctions if junctions is not None else np.zeros((0, 2))
             cracks, patches = wear(streets, look.ages, jx)
             if near is not None:

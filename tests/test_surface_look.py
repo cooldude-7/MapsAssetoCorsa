@@ -1,5 +1,7 @@
 """Ground surfaces: cutting road meshes by asphalt age, section UVs, curbside grass."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import shapely
@@ -13,7 +15,9 @@ from driftmaps.geometry.surface_look import (
     LawnDrape,
     Street,
     SurfaceLook,
+    _regions,
     cut_mesh,
+    intersection_middles,
     lawn_fill,
     street_ages,
     wear,
@@ -233,3 +237,27 @@ def test_a_wide_blur_from_a_smaller_copy_is_the_same_blur():
     layers[:, 120:, 0] = 0.0
     fast = _wide_blur(layers, 24.0)
     assert np.abs(fast - gaussian_filter(layers, (24.0, 24.0, 0))).max() < 0.02
+
+
+def test_two_ages_meet_square_to_the_road_at_an_intersection():
+    """The through street bends off at the junction: without the intersection's middle its
+    asphalt would end along the bend, across the other road."""
+    t = np.linspace(0, np.pi / 2, 30)
+    bend = np.stack([20 * np.sin(t) - 20, 20 * np.cos(t) - 20], axis=1)
+    big = np.concatenate([[[-80.0, 0.0]], bend, [[0.0, -80.0]]])
+    streets = [
+        Street("A", big, np.full(len(big), 5.0), "secondary"),
+        Street("B", np.array([[-20.0, 0.0], [80.0, 0.0]]), np.full(2, 5.0), "tertiary"),
+    ]
+    asphalt = shapely.union_all([s.polygon() for s in streets] + [shapely.box(-14, -14, 5, 5)])
+    arms = [
+        SimpleNamespace(axis=np.array(u, float), origin=np.zeros(2), clear_t=c)
+        for u, c in (((-1, 0), 12.0), ((1, 0), 10.0), ((0, -1), 14.0))
+    ]
+    middles = intersection_middles([SimpleNamespace(arms=arms), SimpleNamespace(arms=arms[:2])])
+    assert len(middles) == 1
+    got = _regions(streets, {"A": "new", "B": "old"}, asphalt, middles)
+    assert got["new"].intersection(got["old"]).area < 0.5
+    old = got["old"].intersection(shapely.box(0, -5, 79, 5))
+    assert old.bounds[0] == pytest.approx(10.3, abs=0.1)  # one straight cut across road B
+    assert old.area == pytest.approx((79 - 10.3) * 10, rel=0.02)

@@ -51,10 +51,18 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import shapely
 from scipy.spatial import cKDTree
+from shapely.affinity import translate
 
 from driftmaps.ac.scene import DECAL_FLAGS
 from driftmaps.elevation import road_profile
-from driftmaps.geo.attributes import is_oneway, lane_width, parse_width, surface_class
+from driftmaps.geo.attributes import (
+    BIKE_LANE_M,
+    bike_lanes,
+    is_oneway,
+    lane_width,
+    parse_width,
+    surface_class,
+)
 from driftmaps.geometry import intersections as ix
 from driftmaps.geometry.barriers import ScenePiece
 from driftmaps.geometry.divided import carriageway_key
@@ -70,6 +78,7 @@ from driftmaps.geometry.road import (
     simplify,
     smooth_centreline,
 )
+from driftmaps.geometry.road_fit import PhotoRoads, RoadFit, apply_layout, merge_lines
 from driftmaps.geometry.seams import drape_paint
 from driftmaps.geometry.street_items import (
     MAILBOX,
@@ -219,14 +228,14 @@ def side_road_width(tags: Mapping[str, str]) -> float:
     hw = tags.get("highway", "")
     raw = tags.get("lanes", "").split(";")[0].strip()
     if raw.isdigit() and int(raw) > 0:
-        w = int(raw) * lane_width(hw, "na")
+        w = int(raw) * lane_width(hw, "na") + BIKE_LANE_M * sum(bike_lanes(tags))
         if int(raw) == 1:
             w += 1.0  # a single lane has some edge to spare
         return float(np.clip(w, MIN_SIDE_WIDTH_M, 20.0))
     if is_oneway(tags) and hw not in ("motorway", "trunk"):
         return ONEWAY_WIDTH_M
     cls = "link" if hw.endswith("_link") else hw
-    return ONTARIO_WIDTH_M.get(cls, 6.0)
+    return ONTARIO_WIDTH_M.get(cls, 6.0) + BIKE_LANE_M * sum(bike_lanes(tags))
 
 
 def corner_radius(highway_a: str, highway_b: str) -> float:
@@ -652,6 +661,7 @@ MATERIALS: dict[str, tuple[str, str, str, dict]] = {
     "gravel": ("1GRAVEL_net", "gravel", "gravel", {}),
     "paint_white": ("paint_white_net", "paint_white", "paint_white", dict(DECAL_FLAGS)),
     "paint_yellow": ("paint_yellow_net", "paint_yellow", "paint_yellow", dict(DECAL_FLAGS)),
+    "paint_green": ("paint_green_net", "paint_green", "paint_green", dict(DECAL_FLAGS)),
     "curb": ("1KERB_curb", "concrete", "concrete", {}),
     # The urban section around curbed side roads (geometry.streetscape).
     "kerb": ("1KERB_net", "concrete", "concrete", {}),
@@ -778,6 +788,7 @@ class SideRoad:
     along: bool = True  # s runs along its OSM way's direction
     start_nb: int = -1  # the OSM node next to the start / end node
     end_nb: int = -1
+    fit: RoadFit | None = None  # what the aerial photo shows (`geometry.road_fit`)
 
     @property
     def highway(self) -> str:
@@ -1164,6 +1175,7 @@ def build_network(
     width_fix: Callable | None = None,
     signs_seen: Sequence[SignSeen] = (),
     route_lanes: object | None = None,
+    photo_roads: PhotoRoads | None = None,
 ) -> RoadNetwork:
     """Build the network around the route `model` (see the module docstring).
 
@@ -1269,6 +1281,7 @@ def build_network(
                     end_nb=chain_nodes[-2],
                     chain=ci,
                     span=(i0, i1),
+                    deck=(i0 > 0 and bool(deck[i0 - 1]), i1 < len(st) - 1 and bool(deck[i1 + 1])),
                 )
             )
 
@@ -1295,6 +1308,9 @@ def build_network(
             r["start"], r["end"] = r["end"], r["start"]
             r["start_node"], r["end_node"] = r["end_node"], r["start_node"]
             r["start_nb"], r["end_nb"] = r["end_nb"], r["start_nb"]
+            r["deck"] = r["deck"][::-1]
+    if photo_roads is not None:  # their width, place and lines from the aerial photo
+        photo_roads.fit_sides(raw, graph, route_tree, urban)
 
     # Profile order: outward from the route (roads attached to built ones come after them).
     order = sorted(
@@ -1310,6 +1326,8 @@ def build_network(
         xz = r["xz"]
         tags = [graph.ways[w].tags for w in r["ways"].tolist()]
         width = _box(np.array([side_road_width(t) for t in tags]), 15)
+        if r.get("fit") is not None:
+            width = 2.0 * r["fit"].half
         s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(xz, axis=0), axis=1))])
         centre = np.stack([xz[:, 0], np.zeros(len(xz)), xz[:, 1]], axis=1)
         m0 = RoadModel(
@@ -1384,6 +1402,8 @@ def build_network(
         half = m0.half_width
         if width_fix is not None and paved:
             half = width_fix(xz, half, shoulder, shoulder == 0.0 and urban_flags is not None)
+            if r.get("fit") is not None:
+                half = np.where(r["fit"].measured, m0.half_width, half)
         m = RoadModel(
             s=m0.s,
             centre=np.stack([xz[:, 0], y, xz[:, 1]], axis=1),
@@ -1408,6 +1428,7 @@ def build_network(
             end_nb=r["end_nb"],
         )
         sr.urban = urban_flags
+        sr.fit = r.get("fit")
         sr.along = along
         built[i] = sr.index
         sides.append(sr)
@@ -1592,9 +1613,14 @@ def build_network(
         islands=_union([*(isl for p in rb_parts for isl, _ in p.islands), *loop_islands]),
         connectors=connectors,
     )  # fmt: skip
+    if photo_roads is not None:  # concrete or grass, as the aerial photo shows
+        medians = [part for p, kind in medians for part in photo_roads.median_parts(p, kind)]
+    painted = _union([p for p, kind in medians if kind == "paved"]).buffer(0.06)
+    medians = [(p, kind) for p, kind in medians if kind != "paved"]
     net.intersections = _plan_intersections(
-        junctions, here, graph, connectors, nodes, signs_seen, route_urban
-    )
+        junctions, here, graph, connectors, nodes, signs_seen, route_urban,
+        photo_roads.crosswalk if photo_roads is not None else None,
+    )  # fmt: skip
     medians, nose_fill = _cut_noses(medians, net.intersections)
     raised = [(p, k) for p, k in medians if k != "grass"]
 
@@ -1604,7 +1630,7 @@ def build_network(
     islands_all = _union(islands)
     # The middle of a divided road's junction box, between its connectors: asphalt too.
     box_fill = _box_fill(sides, carriage, junctions, connectors, asphalt_q[~hidden_seg])
-    box_fill = _union([box_fill, nose_fill])
+    box_fill = _union([box_fill, nose_fill, painted])
     paved_raw = _union(
         [*carriage, *(j.fillets for j in junctions), *(p.pavement for p in rb_parts), box_fill]
     )
@@ -1816,7 +1842,10 @@ def build_network(
         if j.node in stopped:
             continue
         legs = _legs(j, here)
-        line, style = _crossing_line(j, legs, sides, model, others_for_lines, centre_off)
+        line, style = _crossing_line(
+            j, legs, sides, model, others_for_lines, centre_off,
+            photo_roads.route_fit if photo_roads is not None else None,
+        )  # fmt: skip
         if line is not None:
             g = CENTRE_GAP_M / 2 + CENTRE_LINE_WIDTH_M / 2
             for off in (g, -g) if style == CENTRE_DOUBLE else (0.0,):
@@ -1849,7 +1878,7 @@ def build_network(
                     driving_side == "right")  # fmt: skip
 
     if hard:
-        batch.drape(("paint_white", "paint_yellow"), np.concatenate(hard))
+        batch.drape(("paint_white", "paint_yellow", "paint_green"), np.concatenate(hard))
 
     for d in net.decks:  # the other carriageway's bridge: its own surface, over the ground
         own = HeightField(None, [CentreLine(d.xz, d.model.centre[:, 1], d.model.outer)])
@@ -1978,7 +2007,7 @@ def _decks(
         same = a[1] == "end"
         road = replace(
             sr, index=-1, model=m, way_ids=np.asarray(ways[i0 - 1 : i1 + 2]),
-            oneway=sr.oneway if same else -sr.oneway, along=sr.along == same,
+            oneway=sr.oneway if same else -sr.oneway, along=sr.along == same, fit=None,
             shoulder=shoulder, start=("cut", -1), end=("cut", -1), start_node=-1, end_node=-1,
             urban=None if sr.urban is None else np.full(len(s), float(np.mean(sr.urban)) > 0.5),
         )  # fmt: skip
@@ -2275,10 +2304,11 @@ def _side_lanes(sr: SideRoad, right_hand: bool = True):
     """The lane layout of a side road along its own stations (`geometry.lanes`)."""
     from driftmaps.geometry import lanes as lanes_mod
 
-    wl = lanes_mod.way_lanes(sr.tags)
+    wl = lanes_mod.way_lanes(sr.tags, sr.along)
     if sr.oneway < 0:  # traffic runs against s: its lanes are the "backward" ones
-        wl = lanes_mod.WayLanes(0, wl.forward, (), wl.turn_forward, 0, wl.tagged)
-    return lanes_mod.road_lanes(sr.model.half_width, [wl] * len(sr.model), right_hand=right_hand)
+        wl = lanes_mod.WayLanes(0, wl.forward, (), wl.turn_forward, 0, wl.tagged, wl.bike)
+    rule = lanes_mod.road_lanes(sr.model.half_width, [wl] * len(sr.model), right_hand=right_hand)
+    return apply_layout(rule, sr.fit)
 
 
 @dataclass
@@ -2532,6 +2562,7 @@ def _plan_intersections(
     nodes: Sequence[NetNode],
     seen: Sequence[SignSeen],
     route_urban: np.ndarray | None,
+    crosswalk_seen=None,
 ) -> list[Intersection]:
     """Every intersection (`geometry.intersections`): its arms, its control and where its
     crosswalks and stop lines go. Fills each junction's `road_legs` and `controls`."""
@@ -2579,7 +2610,7 @@ def _plan_intersections(
         x.kind = ix.decide_control(
             arms, node_ev, urban=urban, infer_signals=signals_mapped < SIGNALS_MAPPED_MIN
         )
-        ix.lay_out(x, crossed_roads(arms, inner), crossings)
+        ix.lay_out(x, crossed_roads(arms, inner), crossings, crosswalk_seen)
         out.append(x)
     for j in junctions:
         j.controls = [(lg.kind, lg.highway, lg.ctrl) for lg in j.road_legs]
@@ -2874,6 +2905,7 @@ def _crossing_line(
     model: RoadModel,
     block: shapely.Geometry,
     centre_off: list[tuple[float, float]],
+    route_fit: RoadFit | None = None,
 ) -> tuple[np.ndarray | None, int]:
     """Where a side road is the through road (the route is the stem, crosses it or turns
     onto it), its centre line across the junction: a curve (K, 2) joining where its two legs'
@@ -2904,18 +2936,21 @@ def _crossing_line(
             free = ~shapely.contains_xy(block, pts[:, 0], pts[:, 1])
             if not free.any():
                 return None, CENTRE_NONE
-            ends.append(pts[int(np.argmax(free))])
+            seen = None if sr.fit is None else sr.fit.centre_at(0 if lg.end == "start" else -1)
+            k = int(np.argmax(free))
+            ends.append(pts[k] + _aside(m, float(ss[k]), seen))
         else:
             if j.route_s is None or not model.centre_line[i]:
                 return None, CENTRE_NONE
             s_end = j.route_s + (reach if lg.kind == "route_out" else -reach)
             s_end = float(np.clip(s_end, model.s[0], model.s[-1]))
-            ends.append(np.asarray(model.at(s_end)[0])[[0, 2]])
+            seen = None if route_fit is None else route_fit.centre_at(model.index_at(s_end))
+            ends.append(np.asarray(model.at(s_end)[0])[[0, 2]] + _aside(model, s_end, seen))
             centre_off.append((min(s_end, j.route_s), max(s_end, j.route_s)))
     if j.route_s is not None:  # the route's own line also stops short of the through road
         centre_off.append((j.route_s - reach, j.route_s + reach))
     p0, p1 = ends
-    if np.linalg.norm(p1 - p0) < 1.0 or styles[0] == CENTRE_NONE:
+    if np.linalg.norm(p1 - p0) < 3.0 or styles[0] == CENTRE_NONE:
         return None, CENTRE_NONE
     # A quadratic curve through the junction node's side of the chord: straight for a
     # straight road, bending with it otherwise.
@@ -2925,10 +2960,21 @@ def _crossing_line(
     return (1 - t) ** 2 * p0 + 2 * (1 - t) * t * ctrl + t**2 * p1, styles[0]
 
 
+def _aside(m: RoadModel, s: float, seen: tuple[int, float] | None) -> np.ndarray:
+    """From the road's middle to the centre line the aerial photo shows there."""
+    if seen is None:
+        return np.zeros(2)
+    left = np.asarray(m.left[m.index_at(s)])[[0, 2]]
+    return left / max(float(np.linalg.norm(left)), 1e-9) * seen[1]
+
+
 def _side_style(sr: SideRoad, end: str) -> int:
     """The style of a side road's centre line at its "start" or "end"."""
     from driftmaps.geometry import lanes as lanes_mod
 
+    seen = None if sr.fit is None else sr.fit.centre_at(0 if end == "start" else -1)
+    if seen is not None:  # as the aerial photo shows it
+        return {0: CENTRE_NONE, 2: CENTRE_DOUBLE}.get(seen[0], lanes_mod.CENTRE_SINGLE)
     n = len(sr.model)
     styles = lanes_mod.centre_styles(
         _side_lanes(sr), urban=np.zeros(n, bool) if sr.urban is None else sr.urban,
@@ -3001,6 +3047,7 @@ def _side_lines(
         centre_width=CENTRE_LINE_WIDTH_M,
         centre_gap=CENTRE_GAP_M, edge_width=EDGE_LINE_WIDTH_M, edge_inset=EDGE_LINE_INSET_M,
     )  # fmt: skip
+    plines = merge_lines(plines, sr.fit)
     if not plines:
         return
     other_roads = _union([c for k, c in enumerate(carriage) if k != sr.index])
@@ -3379,6 +3426,8 @@ def build_driveways(
     cut = _union(
         [
             carriage,
+            # (the route's own edge: its width changes along a driveway's mouth)
+            footprint_polygon(route_left, route_right, ~net.masks.hidden),
             net.paved.difference(_union(net.islands)) if net.islands else net.paved,
             urban_strip,
         ]
@@ -3535,7 +3584,8 @@ def _driveway_polygon(
         )
         r = DRIVEWAY_FLARE_M
         flared = body.union(road).buffer(r, quad_segs=6).buffer(-r, quad_segs=6)
-        body = flared.difference(road).intersection(
+        # A little under the road: its real edge cuts the mouth (`build_driveways`).
+        body = flared.difference(translate(road, *(-0.6 * n))).intersection(
             shapely.Point(edge_pt).buffer(width / 2 + r + 1.0).union(body)
         )
     if house is not None:

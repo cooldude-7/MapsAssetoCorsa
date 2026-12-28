@@ -220,6 +220,8 @@ def test_side_road_width_one_correction_per_piece():
     assert np.allclose(out, 4.5, atol=0.25) and fix.side_fixed == 1
     out = ag.side_width_fn(FakeGround(_road(3.1)), fix)(xz, np.full(100, 3.0), 0.5, False)
     assert np.allclose(out, 3.0)
+    # A stub shorter than two junction mouths is as wide as its rule says.
+    assert np.allclose(fn(xz[:26], np.full(26, 3.0), 0.5, False), 3.0)
 
 
 def test_roof_colour_from_the_photo():

@@ -33,6 +33,8 @@ __all__ = [
     "MAX_WIDTH_M",
     "MIN_DRIVE_WIDTH_M",
     "ROUTE_TAG_KEYS",
+    "BIKE_LANE_M",
+    "bike_lanes",
     "driving_side",
     "is_bridge",
     "is_oneway",
@@ -140,7 +142,8 @@ ROUTE_TAG_KEYS = frozenset(
     "tunnel covered layer level cutting embankment maxspeed sidewalk shoulder barrier access "
     "lane_markings motor_vehicle area incline man_made lit".split()
 )
-ROUTE_TAG_PREFIXES = ("lanes:", "width:", "shoulder:", "bridge:", "maxspeed:", "turn:lanes")
+ROUTE_TAG_PREFIXES = ("cycleway", "parking:", "lanes:", "width:", "shoulder:", "bridge:",
+                      "maxspeed:", "turn:lanes")  # fmt: skip
 
 
 def route_tags(tags: Mapping[str, str]) -> dict[str, str]:
@@ -251,9 +254,29 @@ def road_width(
         raw = tags.get("lanes", "").split(";")[0].strip()
         if raw.isdigit() and int(raw) > 0:
             width = int(raw) * lane_width(tags.get("highway"), region)
+        if width is not None:
+            width += BIKE_LANE_M * sum(bike_lanes(tags))
     if width is None:
         width = DEFAULT_WIDTH_M.get(road_class(tags.get("highway")), _FALLBACK_WIDTH_M)
+        width += BIKE_LANE_M * sum(bike_lanes(tags))
     return float(min(max(width, min_width), max_width))
+
+
+BIKE_LANE_M = 1.6  # OTM Book 18: 1.5 m and its line
+
+
+def bike_lanes(tags: Mapping[str, str]) -> tuple[bool, bool]:
+    """(left, right) painted bike lanes along the way's direction (`cycleway=lane`; right-hand
+    traffic: on a one-way road a plain `cycleway` lies on the right)."""
+
+    def lane(key: str) -> bool:
+        return tags.get(key, "") in ("lane", "exclusive", "buffered_lane")
+
+    both = lane("cycleway:both") or lane("cycleway")
+    left, right = lane("cycleway:left") or both, lane("cycleway:right") or both
+    if is_oneway(tags) != 0 and not lane("cycleway:left"):
+        left = False
+    return left, right
 
 
 def surface_class(tags: Mapping[str, str]) -> str:

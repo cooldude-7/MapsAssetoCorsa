@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from driftmaps.geo.attributes import is_oneway
+from driftmaps.geo.attributes import BIKE_LANE_M, bike_lanes, is_oneway
 from driftmaps.geometry.street_items import highway_rank
 from driftmaps.geometry.streetscape import _speed
 
@@ -87,6 +87,7 @@ class WayLanes:
     turn_backward: tuple[str, ...] = ()
     centre_turn: int = 0  # a two-way left-turn lane in the middle (lanes:both_ways)
     tagged: bool = False
+    bike: tuple[bool, bool] = (False, False)  # painted bike lanes (left, right) as driven
 
     @property
     def total(self) -> int:
@@ -98,10 +99,11 @@ def way_lanes(tags: Mapping[str, str], along: bool = True) -> WayLanes:
     ow = is_oneway(tags)
     total = _int(tags.get("lanes"))
     hw = tags.get("highway", "")
+    bike = bike_lanes(tags) if along else bike_lanes(tags)[::-1]
     if ow != 0:
         n = total or _int(tags.get("lanes:forward")) or (2 if hw in ("motorway", "trunk") else 1)
         turns = _turns(tags.get("turn:lanes") or tags.get("turn:lanes:forward"), n)
-        return WayLanes(n, 0, turns, (), 0, total is not None)
+        return WayLanes(n, 0, turns, (), 0, total is not None, bike)
     f, b = _int(tags.get("lanes:forward")), _int(tags.get("lanes:backward"))
     both = _int(tags.get("lanes:both_ways")) or 0
     tagged = total is not None or f is not None or b is not None
@@ -118,7 +120,7 @@ def way_lanes(tags: Mapping[str, str], along: bool = True) -> WayLanes:
     tb = _turns(tags.get("turn:lanes:backward"), b)
     if not along:
         f, b, tf, tb = b, f, tb, tf
-    return WayLanes(f, b, tf, tb, both, tagged)
+    return WayLanes(f, b, tf, tb, both, tagged, bike)
 
 
 @dataclass
@@ -136,6 +138,12 @@ class RoadLanes:
     turn_bwd: list[tuple[str, ...]]
     tagged: np.ndarray
     right_hand: bool = True
+    # The travelled way without bike and parking lanes, and the centre line's right and left
+    # sides (a two-way left-turn lane lies between), + left; None: the whole pavement.
+    lo: np.ndarray | None = None
+    hi: np.ndarray | None = None
+    c_lo: np.ndarray | None = None
+    c_hi: np.ndarray | None = None
 
     def __len__(self) -> int:
         return len(self.n_fwd)
@@ -148,7 +156,15 @@ class RoadLanes:
         if n <= 0:
             return None
         right_side = forward == self.right_hand  # these lanes are right of the centre line
-        return (-hw, c) if right_side else (c, hw)
+        lo = -hw if self.lo is None else float(self.lo[i])
+        hi = hw if self.hi is None else float(self.hi[i])
+        if self.c_lo is None or self.c_hi is None:
+            c_lo = c_hi = c
+        else:
+            c_lo, c_hi = float(self.c_lo[i]), float(self.c_hi[i])
+        if self.n_fwd[i] <= 0 or self.n_bwd[i] <= 0:  # one-way: the whole travelled way
+            return (lo, hi) if self.lo is not None else ((-hw, c) if right_side else (c, hw))
+        return (lo, c_lo) if right_side else (c_hi, hi)
 
     def lane_centres(self, i: int, forward: bool) -> list[float]:
         """Lateral offsets of the lanes in one direction, left to right as their drivers see
@@ -174,14 +190,18 @@ def road_lanes(
     nb = np.array([w.backward for w in ways], np.int64)
     ct = np.array([w.centre_turn for w in ways], np.int64)
     total = np.maximum(nf + nb + ct, 1)
-    lw = 2.0 * hw / total
+    bike = np.array([w.bike for w in ways], float).reshape(-1, 2) * BIKE_LANE_M
+    bike[2.0 * hw - bike.sum(axis=1) < 2.5 * total] = 0.0  # no room for them
+    lo, hi = -hw + bike[:, 1], hw - bike[:, 0]
+    lw = (hi - lo) / total
     # The line between the directions: forward lanes from the right edge (right-hand traffic);
     # a centre turn lane sits on it (the yellow lines are drawn either side, ASSUMED one line).
-    centre = -hw + (nf + 0.5 * ct) * lw if right_hand else hw - (nf + 0.5 * ct) * lw
+    centre = lo + (nf + 0.5 * ct) * lw if right_hand else hi - (nf + 0.5 * ct) * lw
     return RoadLanes(
         nf, nb, lw, centre, hw,
         [w.turn_forward for w in ways], [w.turn_backward for w in ways],
         np.array([w.tagged for w in ways], bool), right_hand,
+        *((lo, hi) if bike.any() else ()),
     )  # fmt: skip
 
 
@@ -283,6 +303,8 @@ def paint_lines(
         lanes, urban=urban, highway=highway, centre_ok=centre_ok, oneway=oneway, lined=lined
     )
     c = lanes.centre
+    lo = -hw if lanes.lo is None else lanes.lo
+    hi = hw if lanes.hi is None else lanes.hi
     g = centre_gap / 2 + centre_width / 2
     double, single = _seg(style == CENTRE_DOUBLE), _seg(style == CENTRE_SINGLE)
     if double.any():
@@ -302,10 +324,10 @@ def paint_lines(
             off = np.zeros(n)
             # Boundary k counted from the centre line (or a one-way's left edge) outwards.
             if right_side:
-                start = np.where(two_way, c, hw)
+                start = np.where(two_way, c, hi)
                 off = start - k * lanes.lane_w
             else:
-                start = np.where(two_way, c, -hw)
+                start = np.where(two_way, c, lo)
                 off = start + k * lanes.lane_w
             # Solid where exactly one of the two lanes is turn-only (OTM Book 11: lane-use
             # lines are solid over a turn lane's storage length).
@@ -324,6 +346,12 @@ def paint_lines(
             keep = seg & (dashes | _seg(solid))
             if keep.any():
                 out.append(PaintLine("white", off, LANE_LINE_WIDTH_M, keep, "lane"))
+
+    # The white line of a bike lane (OTM Book 18).
+    for side, room in ((lo, lo + hw), (hi, hw - hi)):
+        lane = _seg(room > 1.0)
+        if lane.any():
+            out.append(PaintLine("white", side.copy(), LANE_LINE_WIDTH_M, lane, "lane"))
 
     # Edge lines on uncurbed roads.
     main = (rank >= highway_rank("secondary")) | (lanes.n_fwd + lanes.n_bwd >= 3)

@@ -872,7 +872,8 @@ def side_width_fn(ground: AerialGround, fix: EdgeFix) -> Callable:
     side road piece from the photo (module notes); the hook `geometry.network` calls."""
 
     def fn(xz: np.ndarray, half: np.ndarray, shoulder: float, curbed: bool) -> np.ndarray:
-        if len(xz) < 12:
+        length = float(np.sum(np.linalg.norm(np.diff(xz, axis=0), axis=1)))
+        if len(xz) < 12 or length < 30.0:  # (a short piece is all junction mouth)
             return half
         t = np.gradient(xz, axis=0)
         t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-9)

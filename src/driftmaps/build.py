@@ -332,6 +332,7 @@ from driftmaps.geometry.road import (
     simplify,
     smooth_centreline,
 )
+from driftmaps.geometry.road_fit import PhotoRoads, RoadFit, apply_layout, merge_lines
 from driftmaps.geometry.roadside import add_roadside
 from driftmaps.geometry.roadside_items import small_items
 from driftmaps.geometry.roadside_plan import (
@@ -354,7 +355,12 @@ from driftmaps.geometry.streetscape import (
     sidewalk_width,
     walk_sides,
 )
-from driftmaps.geometry.surface_look import LawnDrape, Street, SurfaceLook
+from driftmaps.geometry.surface_look import (
+    LawnDrape,
+    Street,
+    SurfaceLook,
+    intersection_middles,
+)
 from driftmaps.geometry.terrain import (
     Terrain,
     TerrainExtra,
@@ -928,6 +934,8 @@ class TrackGeometry:
     urban: np.ndarray = field(default_factory=lambda: np.zeros(0, bool))
     lane_layout: RoadLanes | None = None
     paint: list[PaintLine] | None = None
+    photo_fit: RoadFit | None = None  # width and lines from the photo (geometry.road_fit)
+    query_centre: np.ndarray | None = None  # the centre line map data is asked along
     section: RouteSection | None = None  # the urban section's sidewalks (geometry.streetscape)
     area: AreaBuild | None = None  # free roam (`BuildOptions.area`)
 
@@ -1194,6 +1202,17 @@ def lane_offset(geo: TrackGeometry) -> np.ndarray:
     m = geo.model
     sign = -1.0 if geo.driving_side == "right" else 1.0
     raw = np.where(m.centre_line, sign * m.half_width / 2.0, 0.0)
+    lay = geo.lane_layout
+    if lay is not None and lay.lo is not None and len(lay) == len(m):
+        # Bike, parking and turn lanes painted: the middle of the lanes that are driven.
+        two = (lay.n_fwd > 0) & (lay.n_bwd > 0)
+        right = geo.driving_side == "right"
+        a, b = (lay.lo, lay.c_lo) if right else (lay.c_hi, lay.hi)
+        c = lay.centre
+        a = c if a is None else a
+        b = c if b is None else b
+        raw = np.where(two & m.centre_line, 0.5 * (a + b), 0.5 * (lay.lo + lay.hi))
+        raw = np.where(~two & (np.asarray(geo.oneway) == 0) & ~m.centre_line, 0.0, raw)
     return _box_smooth(raw, int(WIDTH_RAMP_M), m.closed)
 
 
@@ -1425,6 +1444,7 @@ _IMAGES = {
     "dirt": _dirt_texture,
     "paint_white": lambda: solid_texture((235, 235, 230), 16),
     "paint_yellow": lambda: solid_texture((235, 180, 20), 16),
+    "paint_green": lambda: solid_texture((96, 160, 104), 16),
     "wall_hidden": lambda: solid_texture((255, 0, 255), 16),
     "concrete": concrete_texture,  # bridges, parapets, jersey barriers, walls
     "steel": steel_texture,  # W-beam guardrails, steel bridge rails
@@ -1675,6 +1695,10 @@ def _assemble_kn5(
         _add_split(
             scene, y, f"paint_yellow_c{k:03d}", mats["paint_yellow"], counts, "paint", **DECAL_FLAGS
         )
+    for k, mesh in enumerate(roads.paint_green):
+        if mesh is not None:
+            mat_id = scene.material("paint_green", _texture_name("paint_green", ext))
+            _add_split(scene, mesh, f"paint_green_c{k:03d}", mat_id, counts, "paint", **DECAL_FLAGS)
     groups = (
         ("1GRASS_t", terrain.near & ~terrain.dirt, "grass", 200.0, {}),
         ("1DIRT_t", terrain.near & terrain.dirt, "dirt", 200.0, {}),
@@ -1872,7 +1896,7 @@ def _route_lonlat(geo: TrackGeometry, step: int = 5, wide: bool = False) -> np.n
     """The built centreline (with run-up and run-off) as (N, 2) lon/lat, every `step` m."""
     if geo.area is not None:  # free roam: a line sweeping the whole area
         return geo.area.lonlat(wide)
-    c = geo.model.centre[::step]
+    c = (geo.model.centre if geo.query_centre is None else geo.query_centre)[::step]
     lon, lat = geo.projection.to_lonlat(c[:, 0], -c[:, 2])
     return np.stack([np.asarray(lon), np.asarray(lat)], axis=1)
 
@@ -1985,12 +2009,14 @@ def _route_lanes(geo: TrackGeometry, ctx: UrbanContext) -> None:
             cache[key] = wl
         ways.append(cache[key])
     geo.lane_layout = road_lanes(m.half_width, ways, right_hand=geo.driving_side == "right")
+    geo.lane_layout = apply_layout(geo.lane_layout, geo.photo_fit)
     n = len(m)
     geo.paint = paint_lines(
         m.s, geo.lane_layout, urban=geo.urban, highway=[t.get("highway", "") for t in tags],
         centre_ok=m.centre_line, edge_ok=np.ones(n, bool), oneway=np.asarray(geo.oneway),
         lined=np.array([line_tag(t) for t in tags]),
     )  # fmt: skip
+    geo.paint = merge_lines(geo.paint, geo.photo_fit)
 
 
 def _sidewalk_lines(
@@ -2094,6 +2120,8 @@ def _median_room(geo: TrackGeometry, osm: NetworkData) -> MedianRoom:
     ow = np.asarray(geo.oneway) if geo.oneway is not None else np.zeros(len(m))
     half = np.where((ow != 0) & ~m.bridge, room.fit(m.centre[:, [0, 2]], m.half_width),
                     m.half_width)  # fmt: skip
+    if geo.photo_fit is not None:
+        half = np.where(geo.photo_fit.measured, m.half_width, half)
     if np.any(half < m.half_width):
         geo.model = dataclasses.replace(m, half_width=half)
     return room
@@ -2117,6 +2145,34 @@ def _route_edges(geo: TrackGeometry, aerial: AerialGround, fix: EdgeFix) -> None
     geo.model = RoadModel(s=m.s, centre=centre, half_width=new, shoulder=m.shoulder,
                           centre_line=m.centre_line, bridge=m.bridge,
                           double_yellow=m.double_yellow, closed=m.closed)  # fmt: skip
+
+
+def _photo_roads(geo: TrackGeometry, aerial: AerialGround, osm: NetworkData | None,
+                 centre0: np.ndarray) -> PhotoRoads:  # fmt: skip
+    """The roads as the aerial photo shows them (`geometry.road_fit`), the route done;
+    `centre0`: its stations before the photo moved them."""
+    m, route = geo.model, geo.route
+    photo = PhotoRoads(aerial)
+    if geo.region == "na" and len(geo.way_id) == len(m):
+        xz = m.centre[:, [0, 2]]
+        pts = [route.nodes[nd] for nd in {int(k) for k, _, _ in route.stubs} if nd in route.nodes]
+        tree = cKDTree(xz)
+        if pts:
+            photo.route_nodes_s = m.s[tree.query(_xz(geo.projection, np.array(pts)))[1]]
+        out = np.full(len(m), np.inf)
+        if np.any(m.bridge):
+            out = np.abs(m.s[:, None] - m.s[np.asarray(m.bridge, bool)][None, :]).min(axis=1)
+        rings = [_xz(geo.projection, w.lonlat) for w in (osm.ways if osm else ())
+                 if w.tags.get("junction") in ("roundabout", "circular")]  # fmt: skip
+        if rings:
+            out = np.minimum(out, cKDTree(np.concatenate(rings)).query(xz)[0] - 25.0)
+        tags = [route.ways.get(int(w), {}) for w in geo.way_id.tolist()]
+        photo.fit_route(geo, geo.urban, tags, [t.get("highway", "") for t in tags],
+                        np.asarray(geo.oneway), out)  # fmt: skip
+        geo.photo_fit = photo.route_fit
+    photo.route_left = m.left[:, [0, 2]]
+    photo.route_move = (geo.model.centre - centre0)[:, [0, 2]]
+    return photo
 
 
 _ROOF_PALETTE: dict[str, np.ndarray] = {}
@@ -2147,6 +2203,7 @@ def _network(
     width_fix: Callable | None = None,
     crossings: Sequence[OsmNode] = (),
     seen: Sequence[SignSeen] = (),
+    photo_roads: PhotoRoads | None = None,
 ) -> RoadNetwork:
     """Side roads, junctions and roundabouts around the route (`geometry.network`)."""
     proj = geo.projection
@@ -2213,6 +2270,7 @@ def _network(
         width_fix=width_fix,
         signs_seen=seen,
         route_lanes=geo.lane_layout,
+        photo_roads=photo_roads,
     )
 
 
@@ -2328,6 +2386,7 @@ def _surface_look(
         curb_base=net.urban_base if net is not None else None,
         driveways=[(f"{d.mouth[0]:.0f} {d.mouth[1]:.0f}", d.polygon) for d in net.driveways]
         if net is not None else (),
+        middles=intersection_middles(net.intersections) if net is not None else (),
         near=shapely.LineString(m.centre[:, [0, 2]]).buffer(WEAR_NEAR_M, quad_segs=3)
         if geo.area is None else None,  # free roam: every street is driven
     )  # fmt: skip
@@ -3599,10 +3658,14 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         aerial = _aerial(geo, options)
         if aerial is not None and options.progress is not None:
             aerial.src.notify = photo_came
+        photo_roads: PhotoRoads | None = None
         edge_fix = EdgeFix() if aerial is not None and options.aerial.edges else None
         if edge_fix is not None:
             progress("Reading the aerial photo", 0.2)
+            centre0 = geo.model.centre
             _route_edges(geo, aerial, edge_fix)
+            geo.query_centre = geo.model.centre  # (downloads stay cached as the fit improves)
+            photo_roads = _photo_roads(geo, aerial, osm_net, centre0)
             _route_lanes(geo, urban_ctx)
             _route_section(geo, walk_index)
         t_aerial = time.perf_counter() - t_aerial
@@ -3641,6 +3704,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 geo, osm_net, ends, options, urban_ctx, walk_index, width_fix,
                 crossings=_crossing_nodes(feats) if options.furniture else (),
                 seen=signs_seen(mly[0], geo.projection) if mly is not None else (),
+                photo_roads=photo_roads,
             )  # fmt: skip
             geo.model = net.model  # heights moved onto roundabout planes
         m = geo.model
@@ -4272,9 +4336,10 @@ def _draw_network(dr, px, a: np.ndarray, b: np.ndarray, net: RoadNetwork) -> Non
                 for hole in poly.interiors:
                     dr.polygon(px(np.asarray(hole.coords)), fill=(150, 150, 150))
     for piece in net.pieces:
-        if piece.material not in ("paint_white", "paint_yellow"):
+        if piece.material not in ("paint_white", "paint_yellow", "paint_green"):
             continue
-        colour = (250, 250, 250) if piece.material == "paint_white" else (250, 200, 30)
+        colour = {"paint_white": (250, 250, 250), "paint_green": (96, 160, 104)}.get(
+            piece.material, (250, 200, 30))  # fmt: skip
         pos = piece.mesh.positions
         inside = np.all((pos[:, [0, 2]] >= a - 5) & (pos[:, [0, 2]] <= b + 5), axis=1)
         if not inside.any():

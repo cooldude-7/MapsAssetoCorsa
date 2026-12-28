@@ -22,7 +22,7 @@ Values: docs/research/intersections.md (OTM Books 5, 11 and 12).
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -595,18 +595,21 @@ def lay_out(
     x: Intersection,
     obstacles: Mapping[int, shapely.Geometry],
     crossings: Sequence[tuple[int, np.ndarray, str]] = (),
+    seen: Callable[[Arm], tuple[str, float] | None] | None = None,
 ) -> None:
     """Place every arm's crosswalk and stop line. `obstacles[k]`: the roads arm k crosses;
     `crossings`: mapped crosswalks (node id, XZ, "zebra" / "lines"): one on an arm near the
     intersection is painted at the arm's standard place, or where it is mapped when that is
-    farther out (a big corner radius). At signals every arm has one.
+    farther out (a big corner radius). At signals every arm has one. `seen(arm)`: the crosswalk
+    the aerial photo shows (kind, distance along the axis), at signals and all-way stops.
 
     The paint is square to the arm's axis, at one distance for both carriageways of a divided
     road: the farther of their two clear points."""
     gap = 6.0 if len(x.nodes) == 1 else 35.0
     for k, arm in enumerate(x.arms):
         ds = [_clear(lg, obstacles[k], gap) for lg in arm.legs]
-        tang = [lg.at(d + 2.0)[1] for lg, d in zip(arm.legs, ds, strict=True)]
+        # (as the road runs where the paint goes: a route that turns here still bends before)
+        tang = [lg.at(min(d + 4.0, lg.length))[1] for lg, d in zip(arm.legs, ds, strict=True)]
         axis = np.sum(tang, axis=0)
         axis /= max(float(np.linalg.norm(axis)), 1e-9)
         side = np.array([-axis[1], axis[0]])  # right of the axis (X east, Z south)
@@ -629,10 +632,17 @@ def lay_out(
                     at.append(float((p - o) @ axis))
                     x.crossings.add(nid)
         kind = "ladder" if x.kind == "signal" and not arm.link else mapped
+        photo = None
+        if seen is not None and x.kind in ("signal", "all_way") and arm.public and not arm.link:
+            photo = seen(arm)
+            if photo is not None:
+                kind = photo[0]
         t_stop = arm.clear_t + STOP_BAR_SETBACK_M
         if kind is not None:
             t_std = arm.clear_t + CROSSWALK_EDGE_M + CROSSWALK_LEN_M / 2
             t_far = max(t_std, float(np.median(at))) if at else t_std
+            if photo is not None:
+                t_far = float(np.clip(photo[1], t_std - 1.0, t_std + 9.0))
             # Where it is mapped, unless the arm is too short for that (it splits just there).
             for t_cw in (t_far, t_std):
                 d_cw = [_station_at(lg, o, axis, t_cw) for lg in arm.legs]
@@ -657,7 +667,11 @@ def lay_out(
             if not lg.approach or arm.ctrl is None:
                 continue
             d = _station_at(lg, o, axis, t_stop)
-            if d is None or d + STOP_BAR_WIDTH_M > lg.length:
+            over = 0.0 if d is None else d + STOP_BAR_WIDTH_M - lg.length
+            if arm.crosswalk is None and 0.0 < over < 1.0 and len(arm.legs) == 1:
+                d, t_stop = d - over, t_stop - over  # a short street: a little nearer
+                over = 0.0
+            if d is None or over > 0.0:
                 continue
             arm.stop_t = t_stop
             lg.stop_s = lg.s0 + lg.sgn * d
