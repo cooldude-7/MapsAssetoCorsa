@@ -1,7 +1,7 @@
 """Detailed street objects and what stands around houses.
 
 Each function adds one object to a `Kit` in world space (`base`: XYZ on the ground, directions
-as unit XZ vectors). `StreetScene` decides where they go:
+as unit XZ vectors). `scene.DetailScene` decides where they go:
 
 - *Measured or mapped* items come from the furniture plan (hydro poles and their wires, street
   lights, hydrants, rural mailboxes): the same places as in the simple setting, better models.

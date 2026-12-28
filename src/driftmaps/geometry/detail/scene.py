@@ -3,8 +3,8 @@
 `DetailScene` runs in three steps, called from `build.py`:
 
 1. `plan_houses` once the buildings are placed and their roofs coloured. It designs a house for
-   every house and townhouse within `HOUSE_M` of the road and gives the building the garage
-   doors of that design, so the driveways made next start at the right doors.
+   every house within `HOUSE_M` of the road, and every row within `ROW_M`, and gives the
+   building the garage doors of that design, so the driveways made next start at the right doors.
 2. `plan_street` once driveways, street furniture and places exist: parked cars and the street
    objects that stand in relation to them.
 3. `add` writes the meshes. `plain_buildings` gives `building_scene` the same buildings with an
@@ -15,7 +15,7 @@ far (roof, side walls, porches) are one mesh drawn out to `FAR_M`; the front wal
 with their openings set into the wall up to `NEAR_M` and with flat windows beyond. All meshes of
 a cell share one bounding sphere, so the two swap at the same moment. Houses farther than
 `FULL_M` from the road never come close enough and have only the flat fronts. Buildings beyond
-`HOUSE_M`, and any the planner declines, keep the plain model.
+those distances, and any the planner declines, keep the plain model.
 """
 
 from __future__ import annotations
@@ -51,8 +51,9 @@ from driftmaps.geometry.street_items import (
 
 __all__ = ["DetailScene", "cell_meshes", "models_summary"]
 
-HOUSE_M = 90.0  # houses this close to the road get a detailed model
-FULL_M = 45.0  # and this close their openings, sills, soffits and gutters
+HOUSE_M = 75.0  # houses this close to the road get a detailed model
+ROW_M = 130.0  # and rows of attached houses this close: one plain row is a long bare slab
+FULL_M = 38.0  # and this close their openings, sills, soffits and gutters
 CELL_M = 130.0
 NEAR_M = 190.0  # from the middle of the cell
 FAR_M = 1200.0
@@ -60,9 +61,9 @@ STREET_M = 260.0  # fences, bins, shrubs, boxes: drawn this near
 POLE_M = 900.0  # hydro poles, wires and lights
 CAR_M = 320.0
 CAR_CELL_M = 150.0
-FENCE_M = 45.0  # houses this close to the road get fences, shrubs and bins
+FENCE_M = 40.0  # houses this close to the road get fences, shrubs and bins
 LOT_M = 90.0  # cars only in stalls this close to a road
-MAX_CARS = 260
+MAX_CARS = 200
 SIDEWALK_GAP_M = 0.25
 TAKEN = (POLE_UTILITY, LIGHT_STREET, HYDRANT, MAILBOX)  # furniture kinds drawn here instead
 MATERIALS = {HOUSE: "dm_house", PARTS: "dm_parts"}
@@ -82,6 +83,12 @@ class DetailMesh:
     material: str  # HOUSE, PARTS or "hidden"
     mesh: MeshData
     flags: dict
+
+
+def _longest(b: Building) -> float:
+    """The longer side of the box around a building, along its own axis (metres)."""
+    ax = b.roof.long_axis
+    return max(float(np.ptp(b.ring @ ax)), float(np.ptp(b.ring @ np.array([-ax[1], ax[0]]))))
 
 
 class _Neighbours:
@@ -214,13 +221,17 @@ class DetailScene:
             if b.category not in ("house", "townhouse"):
                 self._other(b)
                 continue
-            if b.road_distance_m > HOUSE_M:
+            far = b.road_distance_m > HOUSE_M
+            if b.road_distance_m > ROW_M or (far and _longest(b) < H.LONG_FRONT_M):
                 self.counts["houses too far"] += 1
                 continue
             sur = around.surroundings(k, self.ground, look)
             plan = H.plan_house(b, styles[b.id], sur, self.seed)
             if plan is None:
                 self.counts["houses plain"] += 1
+                continue
+            if far and plan.units < 2:
+                self.counts["houses too far"] += 1
                 continue
             self.houses[b.id] = plan
             self.distance[b.id] = b.road_distance_m

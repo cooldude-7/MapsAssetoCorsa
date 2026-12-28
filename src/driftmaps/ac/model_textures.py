@@ -4,7 +4,7 @@ Everything is painted here with numpy and Pillow from seeded noise: no photograp
 downloaded art, and the same code always gives the same bytes.
 
 **`dm_house.dds`** (2048 x 4096, BC1): horizontal bands that repeat along u, like the plain
-building atlas but four times as sharp: `BAND_U_M` (24 m) across, 85 px a metre. A band holds
+building atlas but four times as sharp: `BAND_U_M` (12 m) across, 85 px a metre. A band holds
 `MODULE_M` (3 m) of wall height or roof slope; meshes cut their walls and roofs at 3 m lines so
 that v never leaves a band. No windows are painted: they are geometry.
 
@@ -44,8 +44,8 @@ __all__ = [
 HOUSE_TEXTURE = "dm_house.dds"
 PARTS_TEXTURE = "dm_parts.dds"
 SEED = 20261228
-HOUSE_W, HOUSE_H = 2048, 4096
-BAND_U_M = 24.0
+HOUSE_W, HOUSE_H = 1024, 4096
+BAND_U_M = 12.0
 MODULE_M = 3.0
 PX_M = HOUSE_W / BAND_U_M
 PARTS = 2048

@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import shapely
 
-from driftmaps.ac.model_textures import DOOR_SIZE, GARAGE_SIZES, WINDOW_SIZES
+from driftmaps.ac.model_textures import BAND_U_M, DOOR_SIZE, GARAGE_SIZES, WINDOW_SIZES
 from driftmaps.geometry.buildings import (
     ROOF_FLAT,
     ROOF_GABLED,
@@ -1380,7 +1380,7 @@ def build_house(plan: HousePlan) -> HouseKits:
     base, near = out.base, out.near
     st, roof = plan.style, plan.roof
     drop = 0.5 * roof.thick
-    u_seed = 24.0 * _u01(plan.b.id, "brick")
+    u_seed = BAND_U_M * _u01(plan.b.id, "brick")
     for e in plan.edges:
         if e.length < 0.05:
             continue

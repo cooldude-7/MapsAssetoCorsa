@@ -276,8 +276,7 @@ class RoofShape:
              street: P2 | None = None, under: Kit | None = None) -> None:  # fmt: skip
         """Add the shingles, fascia and soffit (and gutters along the eaves) to a kit; the
         soffit and gutters to `near` instead, when given. `under` takes the soffit.
-        Gutters only on the eaves that face
-        `street`, when that direction is given."""
+        Gutters only on the eaves that face `street`, when that direction is given."""
         t = self.thick
         near = near or kit
         under = under or near
