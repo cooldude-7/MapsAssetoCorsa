@@ -3080,6 +3080,7 @@ class DrivewayResult:
     driveways: list[Driveway] = field(default_factory=list)
     pieces: list[ScenePiece] = field(default_factory=list)
     items: list[PlannedItem] = field(default_factory=list)
+    mouths: list[shapely.Geometry] = field(default_factory=list)  # side roads' curb cuts, aprons
     masks_changed: bool = False
     skipped: dict[str, int] = field(default_factory=dict)  # garage doors without one, by why
 
@@ -3476,6 +3477,7 @@ def build_driveways(
                     MAILBOX, (float(pos[0]), float(pos[1])), face, ref=f"driveway:{d.source}"
                 )
             )
+    res.mouths = mouths
     res.pieces = batch.pieces()
     for p in res.pieces:  # their own names: they come after the network's pieces
         p.name = p.name.replace("_net", "_dw")

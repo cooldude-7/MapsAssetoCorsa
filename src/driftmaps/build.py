@@ -2164,9 +2164,12 @@ def _network(
     )
 
 
-def _off_driveways(items: Sequence[PlannedItem], net: RoadNetwork) -> list[PlannedItem]:
-    """The planned signs, those a driveway was laid under moved along their road beside it."""
-    lanes = shapely.union_all([d.polygon for d in net.driveways])
+def _off_driveways(
+    items: Sequence[PlannedItem], net: RoadNetwork, mouths: Sequence[shapely.Geometry]
+) -> list[PlannedItem]:
+    """The planned signs, those a driveway or its apron (`mouths`) was laid under moved along
+    their road beside it."""
+    lanes = shapely.union_all([*(d.polygon for d in net.driveways), *mouths])
     if lanes.is_empty:
         return list(items)
     road = shapely.union_all([net.urban_base, net.polygons.get("asphalt")])
@@ -2174,8 +2177,8 @@ def _off_driveways(items: Sequence[PlannedItem], net: RoadNetwork) -> list[Plann
     shapely.prepare(road)
     out = []
     for it in items:
-        if it.kind.startswith("sign:") and lanes.dwithin(shapely.Point(it.xz), 0.3):
-            for t in sorted(np.arange(-4.0, 4.1, 0.5), key=abs):
+        if it.kind.startswith("sign:") and lanes.dwithin(shapely.Point(it.xz), 0.4):
+            for t in sorted(np.arange(-6.0, 6.1, 0.5), key=abs):
                 xz = np.asarray(it.xz) + t * np.asarray(it.facing)
                 p = shapely.Point(xz)
                 if lanes.distance(p) >= 0.5 and road.distance(p) >= 0.7:
@@ -2200,7 +2203,7 @@ def _driveways(
     footprints = [(b.polygon, b.kind, _garage_fronts(b)) for b in sc.buildings]
     res = build_driveways(net, footprints, ground, options.network_options)
     net.driveways = res.driveways
-    net.planned_items = _off_driveways(net.planned_items, net) + res.items
+    net.planned_items = _off_driveways(net.planned_items, net, res.mouths) + res.items
     net.stats.update(res.stats)
     sc.pieces += res.pieces
     if res.masks_changed:

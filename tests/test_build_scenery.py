@@ -606,5 +606,7 @@ def test_a_sign_on_a_driveway_moves_beside_it():
                           urban_base=shapely.box(-50, -4, 50, 4), polygons={})  # fmt: skip
     signs = [PlannedItem("sign:stop", (2.5, 5.5), (1.0, 0.0)),
              PlannedItem("sign:stop", (9.0, 5.5), (1.0, 0.0))]  # fmt: skip
-    a, b = _off_driveways(signs, net)
+    a, b = _off_driveways(signs, net, [])
     assert a.xz == (3.5, 5.5) and b is signs[1]
+    a, _ = _off_driveways(signs, net, [shapely.box(-1, 4, 4, 8)])  # a wider apron
+    assert a.xz == (4.5, 5.5)
