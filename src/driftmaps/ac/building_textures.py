@@ -1130,7 +1130,7 @@ def _paint_band(s: BuildingStyle, shape: tuple[int, int], rng: np.random.Generat
     if n == "ribbon_brown":
         return _ribbon_brick(shape, rng, _rgb(104, 78, 64), px_per_m, panels=0.12)
     if n == "ribbon_buff":
-        return _ribbon_brick(shape, rng, _rgb(206, 192, 164), px_per_m, panels=0.45)
+        return _ribbon_brick(shape, rng, _rgb(214, 202, 178), px_per_m, panels=0.45)
     if n == "apartment_light":
         base = _precast_base(shape, rng, _rgb(204, 198, 186), px_per_m)
         return _apartment(shape, rng, base, px_per_m)

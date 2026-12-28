@@ -798,13 +798,14 @@ def _body_roof(m: _Mesh, sk: _Skin, s: Shape) -> None:
         l0 - (e if s.hips[0] else r), l1 + (e if s.hips[1] else r))  # fmt: skip
     g0 = l0 + run if s.hips[0] else x0
     g1 = l1 - run if s.hips[1] else x1
-    trim = s.level < 2
+    trim = s.level == 0
+    front = s.level == 1  # farther away only what faces the street
     h = FASCIA_M
     for sg in (1.0, -1.0):
         c = mid + sg * (half + e)
         _slope(m, sk, [at(x0, low, c), at(x1, low, c), at(g1, top, mid), at(g0, top, mid)],
                way(0.0, sg), low, top)  # fmt: skip
-        if trim:
+        if trim or (front and s.along and sg > 0):
             w = way(0.0, sg)
             _plain(m, sk, [at(x0, low - h, c), at(x1, low - h, c), at(x1, low, c), at(x0, low, c)],
                    (w[0], 0.0, w[1]))  # fmt: skip
@@ -813,10 +814,10 @@ def _body_roof(m: _Mesh, sk: _Skin, s: Shape) -> None:
         c0, c1 = mid - half - e, mid + half + e
         if hip:
             _slope(m, sk, [at(x, low, c0), at(x, low, c1), at(g, top, mid)], w, low, top)
-            if trim:
+            if trim or (front and not s.along and sg > 0):
                 _plain(m, sk, [at(x, low - h, c0), at(x, low - h, c1), at(x, low, c1),
                                at(x, low, c0)], (w[0], 0.0, w[1]))  # fmt: skip
-        elif trim:
+        elif trim or (front and not s.along and sg > 0):
             for c in (c0, c1):
                 _plain(m, sk, [at(x, low - h, c), at(x, top - h, mid), at(x, top, mid),
                                at(x, low, c)], (w[0], 0.0, w[1]))  # fmt: skip
