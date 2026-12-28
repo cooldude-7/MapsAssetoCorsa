@@ -3970,7 +3970,7 @@ function openOfflineSetup() {
  * Build
  * ---------------------------------------------------------------------------------------- */
 
-const OPTION_IDS = ["opt-trees", "opt-buildings", "opt-burlington", "opt-install"];
+const OPTION_IDS = ["opt-trees", "opt-buildings", "opt-burlington", "opt-parked-cars", "opt-install"];
 const GUARDRAIL_MODES = ["auto", "mapped", "off"];
 const GUARDRAIL_HINTS = {
   auto: "Rails where Ontario's road rules call for them (steep drops, high embankments, deep water, bridge ends), plus any mapped in OpenStreetMap.",
@@ -4018,6 +4018,8 @@ function buildOptions() {
     lidar: $("opt-lidar").checked,
     places: $("opt-places").checked,
     models: $("opt-models").value,
+    parked_cars: $("opt-parked-cars").checked,
+    traffic_cars: $("opt-traffic-cars").checked,
   };
 }
 

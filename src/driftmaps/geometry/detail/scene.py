@@ -76,7 +76,7 @@ _EMPTY = MeshData(np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 2)), np.zeros
 _NONE = shapely.Polygon()
 AddFn = Callable[..., None]
 P2 = tuple[float, float]
-PARKED_FILE = "acmg_parked.json"
+PARKED_FILE = C.PARKED_FILE
 
 
 @dataclass
@@ -337,11 +337,13 @@ class DetailScene:
     def plan_street(self, buildings: Sequence[Building], *, paved: shapely.Geometry,
                     sidewalks: shapely.Geometry, driveways: Sequence, stalls: Sequence,
                     route_xz: np.ndarray, areas: shapely.Geometry | None = None,
-                    pavement: Sequence[MeshData | None] = ()) -> None:  # fmt: skip
+                    pavement: Sequence[MeshData | None] = (),
+                    parked: Sequence[C.Spot] | None = None) -> None:  # fmt: skip
         """Everything on the street and in the yards. `paved`: road pavement, `driveways`: the
         network's (`polygon`), `stalls`: painted parking stalls, `areas`: lots, fields and
         ponds, where nothing of ours but cars may stand; `pavement`: the meshes of driveways
-        and lots, whose surface the cars stand on."""
+        and lots, whose surface the cars stand on. `parked`: the cars, planned and drawn by
+        `geometry.parked_cars`; None: planned and drawn here."""
         t = time.perf_counter()
         from scipy.spatial import cKDTree
 
@@ -365,13 +367,18 @@ class DetailScene:
         posts = [shapely.Point(i.position[0], i.position[2]).buffer(0.5)
                  for i in (self.furniture.items if self.furniture else ())]  # fmt: skip
         avoid = shapely.union_all([road, solid, *posts])
-        on = C.pavement_height([p for p in pavement if p is not None], self.ground)
-        cars = C.driveway_spots(garages, drives, avoid, on, self.seed)
-        close = [s for s in stalls if route.query(np.array(s.centroid.coords[0]))[0] < LOT_M]
-        cars += C.lot_spots(close, avoid, on, self.seed)
-        far = route.query(np.array([[c.x, c.z] for c in cars]))[0] if cars else []
-        cars = [c for _, _, c in sorted(zip(far, range(len(cars)), cars, strict=True))][:MAX_CARS]
-        self._car_meshes(cars, walls)
+        if parked is not None:  # geometry.parked_cars
+            cars = list(parked)
+            self.counts["parked cars"] = len(cars)
+        else:
+            on = C.pavement_height([p for p in pavement if p is not None], self.ground)
+            cars = C.driveway_spots(garages, drives, avoid, on, self.seed)
+            close = [s for s in stalls if route.query(np.array(s.centroid.coords[0]))[0] < LOT_M]
+            cars += C.lot_spots(close, avoid, on, self.seed)
+            far = route.query(np.array([[c.x, c.z] for c in cars]))[0] if cars else []
+            order = sorted(zip(far, range(len(cars)), cars, strict=True))
+            cars = [c for _, _, c in order][:MAX_CARS]
+            self._car_meshes(cars, walls)
         # Yards: what stands on the grass keeps off everything above.
         busy = [road, drives, solid, *posts, *(c.footprint() for c in cars)]
         if areas is not None and not areas.is_empty:

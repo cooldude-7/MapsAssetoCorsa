@@ -34,7 +34,9 @@ Binds 127.0.0.1 only. Endpoints (all JSON; errors are `{"error": "<plain English
   `aerial_colours` ("summer" | "as_is"), `lidar` (lidar point clouds: measured roofs, trees
   and near ground; default true), `places` (sports fields, running tracks, parking lots, bus
   stops, ponds and playgrounds; default true), `models` ("simple" | "detailed": houses, street
-  objects and parked cars; default simple), `graphics` ("off" | "normal" | "high": Custom
+  objects; default simple), `parked_cars` (default true), `traffic_cars` (test version: the
+  player's own traffic cars in their places, `driftmaps.traffic_cars`; default false),
+  `graphics` ("off" | "normal" | "high": Custom
   Shaders Patch effects, `driftmaps.graphics`; default off);
   `GET /api/jobs/<job_id>`: one build at a time, the rest queued (see `jobs.py`). A loop route
   builds a circuit; `loop` is optional and, if sent, must match the route.
@@ -1121,6 +1123,8 @@ class App:
                 places=bool(opts.get("places", True)),
                 area=area,
                 models=models,
+                parked_cars=bool(opts.get("parked_cars", True)),
+                traffic_cars=bool(opts.get("traffic_cars", False)),
             )
         )
         return {"job_id": job.id}

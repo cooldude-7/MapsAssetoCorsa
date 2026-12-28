@@ -223,6 +223,7 @@ from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.router import Continuation, Route, route_continuations, route_text
 from driftmaps.geo.sidewalks import SIDEWALK_SOURCES, fetch_sidewalks
 from driftmaps.geo.street_features import StreetFeatures, fetch_street_features
+from driftmaps.geometry import parked_cars  # hook: parked cars
 from driftmaps.geometry.aerial_ground import (
     DETAIL_M as AERIAL_DETAIL_M,
 )
@@ -562,6 +563,12 @@ class BuildOptions:
     # Buildings, street objects and parked cars (geometry.detail): "simple" (painted boxes) or
     # "detailed" (modelled houses, poles and cars; a bigger track).
     models: Literal["simple", "detailed"] = "simple"
+    # Parked cars (geometry.parked_cars) on driveways, in parking lots and at some kerbs, with
+    # either kind of models.
+    parked_cars: bool = True
+    # TEST VERSION, untested in the game: a script that puts the player's own installed traffic
+    # cars in the plain parked cars' places (driftmaps.traffic_cars).
+    traffic_cars: bool = False
     # Custom Shaders Patch graphics (driftmaps.graphics): "off" | "normal" | "high". Untested
     # in the game, so off.
     graphics: str = "off"
@@ -687,6 +694,8 @@ class BuildResult:
                 lines.append(_places_summary(pl))
             if sc.get("models"):  # detailed models (geometry.detail)
                 lines.append(models_summary(sc["models"]))
+            if sc.get("parked_cars"):  # geometry.parked_cars
+                lines.append(parked_cars.summary_line(sc["parked_cars"]))
             ae = sc.get("aerial") or {}
             if ae:
                 ed = ae.get("edges") or {}
@@ -1737,6 +1746,12 @@ def _assemble_kn5(
                 _add_split(scene, mesh, name, material, counts, key, **flags)
 
             scenery.details.add(scene, mats["wall_hidden"], add_model)
+        if scenery.parked is not None:  # geometry.parked_cars
+
+            def add_car(mesh, name, material, key, **flags):
+                _add_split(scene, mesh, name, material, counts, key, **flags)
+
+            scenery.parked.add(scene, mats["wall_hidden"], add_car)
         if scenery.trees is not None and len(scenery.trees) and ground is not None:
             scene.textures.setdefault(TREE_ATLAS, _atlas(TREE_ATLAS))
             stats = tree_scene(scene, scenery.trees, ground, texture_format="dds")
@@ -1803,6 +1818,7 @@ class _Scenery:
     places: PlacesBuild | None = field(default=None, repr=False)  # recognized places
     look: SurfaceLook | None = field(default=None, repr=False)  # geometry.surface_look
     details: DetailScene | None = field(default=None, repr=False)  # detailed models
+    parked: parked_cars.ParkedCars | None = field(default=None, repr=False)
 
 
 def _ground_fn(terrain: Terrain, road_height: Callable[[np.ndarray], np.ndarray]):
@@ -2921,6 +2937,7 @@ def _detail_street(geo: TrackGeometry, sc: _Scenery, roads: RoadMeshes) -> None:
         pavement=[p.mesh for p in sc.pieces if "_dw" in p.name]
         + [p.mesh for p in (sc.places.meshes if sc.places is not None else ())
            if p.name.startswith(("places_asphalt", "places_gravel", "1ROAD_places"))],
+        parked=sc.parked.spots if sc.parked is not None else (),
     )  # fmt: skip
 
 
@@ -3179,6 +3196,7 @@ def _scenery_stats(sc: _Scenery, geo: TrackGeometry, extra: Mapping[str, object]
         "lidar": dict(sc.lidar),
         "places": sc.places.stats() if sc.places is not None else {},
         **({"models": sc.details.stats()} if sc.details is not None else {}),
+        **({"parked_cars": sc.parked.summary()} if sc.parked is not None else {}),
     }
 
 
@@ -3644,8 +3662,17 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             sc.places = _places(
                 geo, terrain, ground, places_osm, aerial, walks, lot_ids, options, sc
             )
+        if options.parked_cars and net is not None:  # hook: geometry.parked_cars
+            progress("Parking cars", 0.67)
+            sc.parked = parked_cars.for_build(
+                geo, sc, ground, wall_corridor, track_id,
+                walks=list(roads.urban.get("sidewalk", ())),
+                seen=lidar.seen_cars if lidar is not None else None,
+                lap_lonlat=area.plan.loop_lonlat if area is not None else None,
+                single=options.traffic_cars,
+            )  # fmt: skip
         if sc.details is not None:  # detailed models (geometry.detail)
-            progress("Adding parked cars, fences and street objects", 0.68)
+            progress("Adding fences and street objects", 0.68)
             _detail_street(geo, sc, roads)
         if options.trees:
             progress("Planting trees", 0.7)
@@ -3654,6 +3681,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             else:
                 _trees(geo, lidar.tree_canopy(canopy), options, track_id, sc, lidar.crowns(),
                        lidar, objects, item_ground)  # fmt: skip
+        if sc.parked is not None:  # no car under a tree trunk
+            sc.parked.finish(sc.trees.xz if sc.trees is not None else None)
         for line in getattr(canopy, "attributions", None) or []:
             if line not in sc.attributions:  # lidar used for building heights only
                 sc.attributions.append(line)
@@ -3698,6 +3727,10 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     write_crew_ini(data_dir / "crew.ini")
     if sc.details is not None:
         sc.details.write_data(data_dir)
+    if sc.parked is not None:
+        sc.parked.write_data(data_dir)
+        if options.traffic_cars:  # test version: driftmaps.traffic_cars
+            _traffic_cars(track_dir, sc, notes)
 
     region = geo.elevation.region
     country = options.country if options.country is not None else _COUNTRIES.get(region, "")
@@ -3849,6 +3882,17 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     progress("Track built", 1.0)
     alerts = [n for n in notes if n.startswith(_ALERT_PREFIXES)]
     return BuildResult(track_dir, track_id, stats, notes, geo, images, sc, alerts)
+
+
+def _traffic_cars(track_dir: Path, sc, notes: list) -> None:
+    """The script for the player's own traffic cars; a failure costs only the script."""
+    from driftmaps import traffic_cars
+
+    try:
+        traffic_cars.write_script(track_dir, sc.parked.spots)
+    except Exception as e:
+        log.exception("traffic cars failed")
+        notes.append(f"The script for your own traffic cars could not be written ({e}).")
 
 
 def _add_graphics(kn5, geo, sc, options: BuildOptions, track_dir: Path, notes: list) -> dict:

@@ -19,9 +19,10 @@ in their places:
 - `heading_deg`: where its front points, 0 = -Z (north), clockwise seen from above (90 = +X).
 - `pitch_deg`: positive nose up. `roll_deg`: positive right side down.
 - `kind`: sedan, suv, pickup, minivan or hatchback. `place`: driveway, lot or street.
-- `mesh`: the KN5 mesh that holds this car, always named `acmg_parked_<nnn>`. Such a mesh has
+- `mesh`: the KN5 mesh that holds this car, always named `acmg_parked_<nnnn>`. Such a mesh has
   only parked cars in it, so hiding every `acmg_parked_` mesh hides all of them and nothing
-  else. Their hidden collision boxes are the `1WALL_parked_<nnn>` meshes.
+  else (`acmg_parked_far_<nnn>` are the simple shapes seen from far away,
+  `geometry.parked_cars`). Their hidden collision boxes are the `1WALL_parked_<nnn>` meshes.
 """
 
 from __future__ import annotations
@@ -52,7 +53,9 @@ __all__ = [
 ]
 
 MESH_PREFIX = "acmg_parked_"
+FAR_PREFIX = "acmg_parked_far_"
 WALL_PREFIX = "1WALL_parked_"
+PARKED_FILE = "acmg_parked.json"
 
 
 @dataclass(frozen=True)
@@ -75,15 +78,15 @@ class CarShape:
 
 
 KINDS: dict[str, CarShape] = {
-    "sedan": CarShape(4.75, 1.82, 1.45, 0.74, 0.93, 1.02, (1.35, 2.15), (3.45, 4.2),
+    "sedan": CarShape(4.75, 1.82, 1.45, 0.81, 0.98, 1.07, (1.35, 2.15), (3.45, 4.2),
                       (0.92, 3.68), 0.33, 0.17, (2.75,)),
-    "hatchback": CarShape(4.25, 1.79, 1.48, 0.76, 0.95, 0.98, (1.2, 1.95), (3.6, 4.12),
+    "hatchback": CarShape(4.25, 1.79, 1.49, 0.84, 1.00, 1.04, (1.2, 1.95), (3.6, 4.12),
                           (0.86, 3.46), 0.32, 0.17, (2.6,)),
-    "suv": CarShape(4.65, 1.88, 1.70, 0.92, 1.08, 1.10, (1.25, 1.95), (4.05, 4.5),
+    "suv": CarShape(4.65, 1.88, 1.70, 1.00, 1.13, 1.14, (1.25, 1.95), (4.05, 4.5),
                     (0.9, 3.62), 0.36, 0.21, (2.7, 3.55)),
-    "minivan": CarShape(4.95, 1.95, 1.76, 0.86, 1.04, 1.08, (0.95, 2.0), (4.55, 4.85),
+    "minivan": CarShape(4.95, 1.95, 1.76, 0.94, 1.09, 1.12, (0.95, 2.0), (4.55, 4.85),
                         (0.95, 3.98), 0.35, 0.18, (2.75, 3.75)),
-    "pickup": CarShape(5.75, 2.0, 1.92, 1.08, 1.2, 1.22, (1.55, 2.2), (3.72, 3.95),
+    "pickup": CarShape(5.75, 2.0, 1.95, 1.17, 1.28, 1.30, (1.55, 2.2), (3.72, 3.95),
                        (1.0, 4.65), 0.41, 0.27, (3.0,), 4.0),
 }  # fmt: skip
 ROOM = {k: ((5.9, 2.1) if k == "pickup" else (5.0, 2.0)) for k in KINDS}

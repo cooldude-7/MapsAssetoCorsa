@@ -289,7 +289,9 @@ class BuildRequest:
     lidar: bool = True  # lidar point clouds: measured roofs, trees, near ground (Ontario)
     places: bool = True  # fields, tracks, parking lots, bus stops, ponds (geometry.places)
     area: Any = None  # free roam: a geo.area.AreaSpec instead of the route (then None)
-    models: str = "simple"  # "simple" | "detailed": houses, poles, cars (geometry.detail)
+    models: str = "simple"  # "simple" | "detailed": houses, poles (geometry.detail)
+    parked_cars: bool = True  # plain parked cars (geometry.parked_cars)
+    traffic_cars: bool = False  # test version: the player's own traffic cars (traffic_cars)
 
 
 BUILD_START, BUILD_END = 0.02, 0.94  # build_track's 0..1 maps onto this part of the bar
@@ -358,6 +360,8 @@ class BuildRunner:
             lidar=LidarOptions(on=req.lidar),
             places=req.places,
             models=req.models,
+            parked_cars=req.parked_cars,
+            traffic_cars=req.traffic_cars and req.parked_cars,
             progress=progress,
         )
         build_fn = self.build_fn or build_mod.build_track
@@ -383,6 +387,15 @@ class BuildRunner:
             job.update("Installing into Assetto Corsa", BUILD_END + 0.01)
             installed_to = str(install_track(result.track_dir, ac_tracks))
             job.add_log(f"Installed to {installed_to}")
+            if req.traffic_cars and req.parked_cars:  # its app; never worth failing a build for
+                from driftmaps import traffic_cars
+
+                try:
+                    traffic_cars.install_app(self.settings.ac_root())
+                    job.add_log("Installed the app Parked Cars (ACMG)")
+                except Exception as exc:
+                    log.warning("could not install the parked cars app: %s", exc)
+                    job.add_log(f"The app Parked Cars (ACMG) could not be installed ({exc}).")
         return self._result(req, result, installed_to)
 
     @staticmethod

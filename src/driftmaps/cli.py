@@ -386,8 +386,18 @@ def build(
     ),
     models: str = typer.Option(
         "simple",
-        help="Houses, street objects and parked cars: simple (painted boxes, no parked cars) "
-        "or detailed (modelled porches, garages, windows, poles and cars; a bigger track).",
+        help="Houses and street objects: simple (painted boxes) or detailed (modelled porches, "
+        "garages, windows and poles; a bigger track).",
+    ),
+    parked_cars: bool = typer.Option(
+        True,
+        help="Plain parked cars on driveways, in parking lots and at some kerbs.",
+    ),
+    traffic_cars: bool = typer.Option(
+        False,
+        help="TEST VERSION, untested in the game: a CSP script puts your own installed traffic "
+        "cars (content/cars/nohesi_traffic_...) in the plain parked cars' places near you. "
+        "No car file goes into the track. Guide: docs/TRAFFIC_CARS.md.",
     ),
     graphics: str = typer.Option(
         "off",
@@ -430,6 +440,8 @@ def build(
         raise typer.BadParameter("--aerial-colours must be summer or as-is")
     if models not in ("simple", "detailed"):
         raise typer.BadParameter("--models must be simple or detailed.")
+    if traffic_cars and not parked_cars:
+        raise typer.BadParameter("--traffic-cars needs the parked cars (no --no-parked-cars).")
     if graphics not in ("off", "normal", "high"):
         raise typer.BadParameter("--graphics must be off, normal or high")
     if stream_tiles > 0 and (graphics != "off" or area):
@@ -504,6 +516,8 @@ def build(
         lidar=LidarOptions(on=lidar),
         places=places,
         models=models,
+        parked_cars=parked_cars,
+        traffic_cars=traffic_cars,
         graphics=graphics,
     )
     if dem_file is not None:
@@ -526,7 +540,12 @@ def build(
     typer.echo(result.summary())
     for image in result.debug_images:
         typer.echo(f"debug    {image}")
-    if zip_path:
+    if zip_path and traffic_cars:  # with the app, laid out like the Assetto Corsa folder
+        from driftmaps import traffic_cars as tc
+
+        tc.pack(result.track_dir, zip_path)
+        check_zip_size(zip_path)
+    elif zip_path:
         zip_tracks([result.track_dir], zip_path)
         check_zip_size(zip_path)
     if stream_tiles > 0:  # hook: tile streaming (stream_tiles.py)
@@ -546,6 +565,10 @@ def build(
             typer.echo(f"pack     {st.pack_for_game(track, out / f'{track.name}.zip')}")
     if ac_tracks is not None:
         typer.echo(f"install  {install_track(result.track_dir, ac_tracks, force=force)}")
+        if traffic_cars and Path(ac_tracks).parent.name == "content":
+            from driftmaps import traffic_cars as tc
+
+            typer.echo(f"install  {tc.install_app(Path(ac_tracks).parent.parent, force=force)}")
 
 
 # ---------------------------------------------------------------------------------------------

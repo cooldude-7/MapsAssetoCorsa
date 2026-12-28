@@ -243,6 +243,7 @@
             <label class="switch"><input id="opt-buildings" type="checkbox" checked><span>Buildings</span></label>
             <label class="switch" title="Exact outlines and roof heights from the City of Burlington. Its open data terms can be withdrawn and travel with the track (LICENSE-DATA.txt)."><input id="opt-burlington" type="checkbox" checked><span>Burlington city data</span></label>
             <label class="switch" title="Sports fields, running tracks, parking lots, bus stops, ponds and playgrounds from OpenStreetMap, checked against the aerial photo."><input id="opt-places" type="checkbox" checked><span>Fields, lots and bus stops</span></label>
+            <label class="switch" title="Plain parked cars on driveways, in parking lots and at some kerbs."><input id="opt-parked-cars" type="checkbox" checked><span>Parked cars</span></label>
           </div>
           <div class="range-field">
             <label class="field-label" for="opt-density">Scenery density
@@ -277,8 +278,11 @@
             <option value="simple" selected>Simple</option>
             <option value="detailed">Detailed (test version, bigger track)</option>
           </select>
-          <p id="models-hint" class="hint small-hint">Detailed: porches, garages, windows, parked cars, and
-            modelled hydro poles and street lights.</p>
+          <p id="models-hint" class="hint small-hint">Detailed: porches, garages, windows, and modelled
+            hydro poles and street lights.</p>
+          <label class="switch" title="The files of those cars stay where they are: nothing is copied into the track."><input id="opt-traffic-cars" type="checkbox"><span>Park my own traffic cars (test version)</span></label>
+          <p class="hint small-hint">If you have the nohesi_traffic cars, the game shows some of them
+            near you in place of the plain parked cars. Needs Custom Shaders Patch and Parked cars.</p>
           <label class="field-label" for="opt-graphics">Extra graphics</label>
           <select id="opt-graphics" class="select" aria-describedby="graphics-hint">
             <option value="off" selected>Off</option>

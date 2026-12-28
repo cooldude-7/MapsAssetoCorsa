@@ -648,6 +648,7 @@ class LidarDetail:
         self.ground_stats: dict[str, object] = {}
         self.canopy = None
         self._objects = None  # `street_objects`
+        self.seen_cars = None  # geometry.parked_cars.SeenCars, filled by `street_objects`
         self._centre: cKDTree | None = None  # the route's centreline (`dense`)
 
     def terrain_fn(self, dem_fn, model: RoadModel):
@@ -673,6 +674,10 @@ class LidarDetail:
         vegetation tops. None without unclassified points or with trees and poles off."""
         from driftmaps.geometry.lidar_objects import objects_from_scene
 
+        if self.scene.loose:  # hook: where the survey saw parked cars
+            from driftmaps.geometry.parked_cars import SeenCars
+
+            self.seen_cars = SeenCars.from_scene(self.scene, roads)
         if self._objects is None and self.o.street_objects:
             self._objects = objects_from_scene(self.scene, roads)
         self.scene.loose = []

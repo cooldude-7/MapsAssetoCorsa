@@ -552,9 +552,41 @@ def test_cli_prints_the_zip_size_and_stops_big_zips(tmp_path, capsys):
 
 
 def test_simple_models_leave_no_trace_of_the_detailed_ones(built, kn5):
-    assert not [n.name for n in kn5.root.children if n.name.startswith(("models_", "acmg_parked"))]
-    assert not (built.track_dir / "data" / "acmg_parked.json").exists()
+    assert not [n.name for n in kn5.root.children if n.name.startswith("models_")]
     assert "models" not in built.stats["scenery"]
+
+
+def test_no_parked_cars_when_switched_off(forks_route, tmp_path):
+    for models in ("simple", "detailed"):
+        opts = scenery_options(forks_route, tmp_path, trees=False, debug_png=False, models=models,
+                               parked_cars=False)  # fmt: skip
+        res = build_track(forks_route, tmp_path / models, opts)
+        new = read_kn5(res.track_dir / f"{TRACK_ID}.kn5")
+        assert not meshes(new, "acmg_parked") and not meshes(new, "1WALL_parked")
+        assert "parked_cars" not in res.stats["scenery"]
+        assert not [t.name for t in new.textures if t.name == "dm_cars.dds"]
+
+
+def test_parked_cars_and_the_traffic_cars_script(forks_route, tmp_path, monkeypatch):
+    from driftmaps.geo.overpass import NetworkData, Way
+    from driftmaps.geometry import parked_cars
+
+    full = {k: 1.0 for k in parked_cars.SHARE}
+    monkeypatch.setattr(parked_cars, "SHARE", full)
+    line = _offset_line(forks_route, 0.0, forks_route.length_m, 0.0)[::10]
+    way = Way(1, tuple(range(1, len(line) + 1)), line, {"highway": "tertiary"})
+    opts = scenery_options(forks_route, tmp_path, trees=False, debug_png=False, traffic_cars=True,
+                           network=True, osm_network=NetworkData((way,)))  # fmt: skip
+    res = build_track(forks_route, tmp_path / "out", opts)
+    new = read_kn5(res.track_dir / f"{TRACK_ID}.kn5")
+    data = json.loads((res.track_dir / "data" / "acmg_parked.json").read_text(encoding="utf-8"))
+    assert data["cars"] and res.stats["scenery"]["parked_cars"]["cars"] == len(data["cars"])
+    names = {m.name for m in meshes(new, "acmg_parked_")}
+    assert {c["mesh"] for c in data["cars"]} <= names
+    ext = res.track_dir / "extension"
+    script = (ext / "acmg_cars.lua").read_text(encoding="utf-8")
+    assert "SCRIPT = acmg_cars.lua" in (ext / "ext_config.ini").read_text(encoding="utf-8")
+    assert all(f"'{c['mesh']}'" in script for c in data["cars"] if "far" not in c["mesh"])
 
 
 def test_detailed_models_replace_the_house_and_the_poles(forks_route, tmp_path, kn5):
@@ -570,7 +602,7 @@ def test_detailed_models_replace_the_house_and_the_poles(forks_route, tmp_path, 
     assert count(new, "signs_") == count(kn5, "signs_") > 0
     data = json.loads((res.track_dir / "data" / "acmg_parked.json").read_text(encoding="utf-8"))
     assert data["version"] == 1
-    assert {c["mesh"] for c in data["cars"]} == {m.name for m in meshes(new, "acmg_parked_")}
+    assert {c["mesh"] for c in data["cars"]} <= {m.name for m in meshes(new, "acmg_parked_")}
 
 
 def test_cli_rejects_an_unknown_models_setting():
