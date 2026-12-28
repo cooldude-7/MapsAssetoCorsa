@@ -265,6 +265,14 @@
           <label class="switch" title="The photos are from spring: grass looks brown. On: summer green."><input id="opt-aerial-summer" type="checkbox" checked><span>Summer colours</span></label>
           <p class="hint small-hint">Ontario's aerial photos (16 cm) on the ground near the road. Ontario only.</p>
           <label class="switch" title="Ontario's laser scans of the ground: real roof heights and shapes, trees where they really stand, and the ditches and berms beside the road. A first build downloads the scans (cached)."><input id="opt-lidar" type="checkbox" checked><span>Lidar detail (roofs, trees, ground)</span></label>
+          <label class="field-label" for="opt-graphics">Extra graphics (test version)</label>
+          <select id="opt-graphics" class="select" aria-describedby="graphics-hint">
+            <option value="off" selected>Off</option>
+            <option value="normal">Normal</option>
+            <option value="high">High (slower)</option>
+          </select>
+          <p id="graphics-hint" class="hint small-hint">3D grass, street lights, lit windows, changing traffic
+            signals and wet roads. Needs Custom Shaders Patch. Not tested in the game yet.</p>
           <div class="range-field">
             <label class="field-label" for="opt-density">Scenery density
               <output id="density-out" for="opt-density">Normal</output></label>

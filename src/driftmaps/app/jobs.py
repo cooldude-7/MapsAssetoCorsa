@@ -285,6 +285,7 @@ class BuildRequest:
     scenery_density: float = 1.0
     aerial: str = "normal"  # aerial photo: "off" | "normal" | "high"
     aerial_colours: str = "summer"  # "summer" | "as_is"
+    graphics: str = "off"  # CSP graphics: "off" | "normal" | "high"
     lidar: bool = True  # lidar point clouds: measured roofs, trees, near ground (Ontario)
     places: bool = True  # fields, tracks, parking lots, bus stops, ponds (geometry.places)
     area: Any = None  # free roam: a geo.area.AreaSpec instead of the route (then None)
@@ -353,6 +354,7 @@ class BuildRunner:
             auto_guardrails=req.auto_guardrails,
             scenery_density=req.scenery_density,
             aerial=AerialOptions(quality=req.aerial, colours=req.aerial_colours),
+            graphics=req.graphics,
             lidar=LidarOptions(on=req.lidar),
             places=req.places,
             models=req.models,

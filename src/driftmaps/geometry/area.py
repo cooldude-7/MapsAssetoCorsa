@@ -38,6 +38,7 @@ from driftmaps.geometry.area_network import AreaNetwork
 from driftmaps.geometry.barriers import HIDDEN_WALL_FLAGS, ScenePiece
 from driftmaps.geometry.buildings import BuildingOptions
 from driftmaps.geometry.clearance import DrivableSurface
+from driftmaps.geometry.clip import clip_box
 from driftmaps.geometry.network import RoadNetwork
 from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tangents
 from driftmaps.geometry.road import RoadModel
@@ -648,7 +649,7 @@ def plan_area_drape(
         if id(t.rect) not in done:
             r = t.rect
             if r.u1 - r.u0 < 2.0 * TILE_M:
-                local = shapely.clip_by_rect(paved, r.u0 - 8, r.v0 - 8, r.u1 + 8, r.v1 + 8)
+                local = clip_box(paved, r.u0 - 8, r.v0 - 8, r.u1 + 8, r.v1 + 8)
                 img = erase_ghosts(img, r, shapely.make_valid(local))
                 if lawn is not None:
                     img = lawn_fill(img, r, lawn)

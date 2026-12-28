@@ -35,6 +35,7 @@ import shapely
 from scipy.spatial import cKDTree
 
 from driftmaps.ac.surface_textures import TILE_M
+from driftmaps.geometry.clip import clip_box
 from driftmaps.geometry.primitives import MeshData
 
 __all__ = [
@@ -140,7 +141,7 @@ def cut_mesh(
     tri = mesh.triangles
     p = mesh.positions[tri][:, :, [0, 2]]
     lo, hi = p.reshape(-1, 2).min(0), p.reshape(-1, 2).max(0)
-    region = shapely.clip_by_rect(region, *(lo - 1.0), *(hi + 1.0))
+    region = clip_box(region, *(lo - 1.0), *(hi + 1.0))
     if region.is_empty:
         return None, mesh
     e1, e2 = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
@@ -161,9 +162,7 @@ def cut_mesh(
     for c in np.unique(cell, axis=0):
         own = cross[np.all(cell == c, axis=1)]
         a, b = p[own].reshape(-1, 2).min(0) - 0.5, p[own].reshape(-1, 2).max(0) + 0.5
-        near = shapely.clip_by_rect(region, *a, *b)
-        if not near.is_valid:
-            near = shapely.make_valid(near)
+        near = clip_box(region, *a, *b)
         if near.is_empty:
             whole_out[own] = True
             continue

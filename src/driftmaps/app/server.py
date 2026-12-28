@@ -34,7 +34,8 @@ Binds 127.0.0.1 only. Endpoints (all JSON; errors are `{"error": "<plain English
   `aerial_colours` ("summer" | "as_is"), `lidar` (lidar point clouds: measured roofs, trees
   and near ground; default true), `places` (sports fields, running tracks, parking lots, bus
   stops, ponds and playgrounds; default true), `models` ("simple" | "detailed": houses, street
-  objects and parked cars; default simple);
+  objects and parked cars; default simple), `graphics` ("off" | "normal" | "high": Custom
+  Shaders Patch effects, `driftmaps.graphics`; default off);
   `GET /api/jobs/<job_id>`: one build at a time, the rest queued (see `jobs.py`). A loop route
   builds a circuit; `loop` is optional and, if sent, must match the route.
 - `POST /api/roads {tiles: ["14/x/y", ...]}` (at most 16): the drivable roads crossing those
@@ -1087,6 +1088,9 @@ class App:
         models = opts.get("models", "simple")
         if models not in ("simple", "detailed"):
             raise ApiError(400, "models must be simple or detailed.")
+        graphics = opts.get("graphics", "off")
+        if graphics not in ("off", "normal", "high"):
+            raise ApiError(400, "graphics must be off, normal or high.")
 
         folders = [self.settings.output_dir]
         if install:
@@ -1112,6 +1116,7 @@ class App:
                 scenery_density=density,
                 aerial=aerial,
                 aerial_colours=colours,
+                graphics=graphics,
                 lidar=bool(opts.get("lidar", True)),
                 places=bool(opts.get("places", True)),
                 area=area,

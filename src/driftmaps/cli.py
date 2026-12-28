@@ -389,6 +389,12 @@ def build(
         help="Houses, street objects and parked cars: simple (painted boxes, no parked cars) "
         "or detailed (modelled porches, garages, windows, poles and cars; a bigger track).",
     ),
+    graphics: str = typer.Option(
+        "off",
+        help="Custom Shaders Patch graphics: off, normal or high. 3D grass, street lights, lit "
+        "windows, changing traffic signals, wet roads and surface detail. Not tested in the "
+        "game yet; deleting the track's extension folder turns them off again.",
+    ),
     guardrails_file: Path = typer.Option(
         None,
         exists=True,
@@ -416,6 +422,8 @@ def build(
         raise typer.BadParameter("--aerial-colours must be summer or as-is")
     if models not in ("simple", "detailed"):
         raise typer.BadParameter("--models must be simple or detailed.")
+    if graphics not in ("off", "normal", "high"):
+        raise typer.BadParameter("--graphics must be off, normal or high")
     from driftmaps.config import find_ac_root, tracks_dir
     from driftmaps.geo.barriers import USER_SPANS_FILE
     from driftmaps.geo.router import Route
@@ -486,6 +494,7 @@ def build(
         lidar=LidarOptions(on=lidar),
         places=places,
         models=models,
+        graphics=graphics,
     )
     if dem_file is not None:
         from driftmaps.elevation.sources import local_dem_source

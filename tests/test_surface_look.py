@@ -226,3 +226,16 @@ def test_a_sliver_leaves_no_hole():
     xz = np.concatenate([m.positions[:, [0, 2]] for m in parts])
     y = np.concatenate([m.positions[:, 1] for m in parts])
     assert ((slope(xz) - y) < 0.0021).all() and ((slope(xz) - y) > -1e-9).all()
+
+
+def test_a_box_that_the_fast_clip_refuses_is_cut_the_slow_way(monkeypatch):
+    from driftmaps.geometry.clip import clip_box
+
+    ring = shapely.Point(0.0, 0.0).buffer(5.0)
+    fast = clip_box(ring, 0.0, 0.0, 9.0, 9.0)
+
+    def refuse(*a, **k):
+        raise shapely.errors.GEOSException("Invalid number of points in LinearRing found 3")
+
+    monkeypatch.setattr(shapely, "clip_by_rect", refuse)
+    assert clip_box(ring, 0.0, 0.0, 9.0, 9.0).symmetric_difference(fast).area < 1e-9

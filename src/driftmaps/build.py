@@ -85,6 +85,7 @@ import dataclasses
 import functools
 import json
 import logging
+import shutil
 import time
 import urllib.error
 import warnings
@@ -342,6 +343,8 @@ from driftmaps.geometry.warrants import (
     warrant_inputs,
     warrant_spans,
 )
+from driftmaps.graphics import csp
+from driftmaps.graphics.csp import summary as graphics_summary
 
 __all__ = [
     "BuildOptions",
@@ -538,6 +541,9 @@ class BuildOptions:
     # Buildings, street objects and parked cars (geometry.detail): "simple" (painted boxes) or
     # "detailed" (modelled houses, poles and cars; a bigger track).
     models: Literal["simple", "detailed"] = "simple"
+    # Custom Shaders Patch graphics (driftmaps.graphics): "off" | "normal" | "high". Untested
+    # in the game, so off.
+    graphics: str = "off"
     # Called at each major step with a short plain-English step name and the overall progress
     # (0..1), e.g. for the local app's progress bar. None: no reports.
     progress: Callable[[str, float], None] | None = field(default=None, repr=False)
@@ -701,6 +707,8 @@ class BuildResult:
                 )
             if sc["deck_intrusion_m"] > DECK_TOLERANCE_M:
                 lines.append(f"warning  terrain {sc['deck_intrusion_m']:.2f} m into a bridge deck")
+        if s.get("graphics"):
+            lines.append(graphics_summary(s["graphics"]))
         lines.append(f"time     {s['build_s']:.1f} s")
         lines += [f"warning  {w}" for w in self.warnings]
         return "\n".join(lines)
@@ -1780,7 +1788,7 @@ NETWORK_MISSING_WARNING = (
     "could not be downloaded ({reason}). Check the internet connection (or download the "
     "region's roads in the app) and build again."
 )
-_ALERT_PREFIXES = (NETWORK_MISSING_WARNING[:40],)
+_ALERT_PREFIXES = (NETWORK_MISSING_WARNING[:40], "CSP graphics failed")
 TILE_NETWORK_PAD_M = 40.0  # tiles are taken this much beyond the network radius
 
 
@@ -3512,6 +3520,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     data_dir, ui_dir = track_dir / "data", track_dir / "ui"
     track_dir.mkdir(parents=True)
     (track_dir / MARKER_FILE).write_text(MARKER_TEXT, encoding="utf-8", newline="\n")
+    # graphics hook: Custom Shaders Patch lights, grass, signals ... (driftmaps.graphics)
+    graphics_stats = _add_graphics(kn5, geo, sc, options, track_dir, notes)
     kn5_path = write_kn5(kn5, track_dir / f"{track_id}.kn5")
     write_ai_files(ai, track_dir)
 
@@ -3662,6 +3672,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     if area is not None:
         stats["area"] = area.stats(net)
         notes += area.notes
+    if graphics_stats:
+        stats["graphics"] = graphics_stats
     if stats["max_profile_deviation_m"] > 15.0:
         notes.append(
             f"road profile deviates {stats['max_profile_deviation_m']:.1f} m from the DEM "
@@ -3672,6 +3684,25 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     progress("Track built", 1.0)
     alerts = [n for n in notes if n.startswith(_ALERT_PREFIXES)]
     return BuildResult(track_dir, track_id, stats, notes, geo, images, sc, alerts)
+
+
+def _add_graphics(kn5, geo, sc, options: BuildOptions, track_dir: Path, notes: list) -> dict:
+    """The CSP graphics (docs/research/graphics.md) when asked for: extra meshes in `kn5` and
+    the track's `extension` folder. A failure costs only the graphics, never the track."""
+    if options.graphics == "off":
+        return {}
+    try:
+        facts = csp.facts_from_build(geo.model, sc)
+        if geo.area is not None:  # free roam: no driven route, so main roads by their class
+            facts.main = csp.main_roads(sc.street.get("streets", ()))
+        made = csp.apply_graphics(kn5, csp.GraphicsOptions(options.graphics), facts)
+        made.write(track_dir)
+    except Exception as e:  # noqa: BLE001 - anything here must leave a plain track
+        log.exception("graphics failed")
+        shutil.rmtree(track_dir / csp.FOLDER, ignore_errors=True)
+        notes.append(f"{csp.FAILED}: the track was built without them ({e})")
+        return {"level": "off", "error": str(e)}
+    return made.stats
 
 
 # --------------------------------------------------------------------------------------------

@@ -27,6 +27,7 @@ from scipy.spatial import cKDTree
 
 from driftmaps.geo.area import StreetEnd, link_pieces, pair_ends, street_rank
 from driftmaps.geometry import network as netmod
+from driftmaps.geometry.clip import clip_box
 from driftmaps.geometry.network import CentreLine, HeightField, PlaneZone, SideRoad, is_oneway
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.street_items import highway_rank
@@ -621,7 +622,7 @@ class AreaNetwork:
             self._tree, self._tree_of = shapely.STRtree(carriage), carriage
         near = set(self._tree.query(view).tolist())
         local = [c if k in near else shapely.Polygon() for k, c in enumerate(carriage)]
-        block = shapely.clip_by_rect(others, *lo, *hi)
+        block = clip_box(others, *lo, *hi)
         for a, b, tags in _spans(sr, graph):
             ow = is_oneway(tags)
             part = RoadModel(
