@@ -138,18 +138,18 @@ def test_parse_sums():
 # -- the check ----------------------------------------------------------------------------------
 
 
-def test_check_finds_a_newer_version_and_caches_it_for_a_day(tmp_path):
+def test_check_finds_a_newer_version_and_remembers_it_for_minutes(tmp_path):
     gh = FakeGitHub()
     clock = [1_000_000.0]
     u, _ = make_updater(tmp_path, gh, now=lambda: clock[0])
     st = u.check()
     assert st["available"] and st["latest"] == "v0.5.0" and st["can_install"]
     assert st["page"].endswith("/releases/tag/v0.5.0") and gh.urls == [up.LATEST_API]
-    # A new run within 24 h answers from the cache; after that it asks again.
-    clock[0] += 23 * 3600
+    # A new run within 10 minutes answers from the cache; after that it asks again.
+    clock[0] += 9 * 60
     u2, _ = make_updater(tmp_path, gh, now=lambda: clock[0])
     assert u2.check()["available"] and gh.urls == [up.LATEST_API]
-    clock[0] += 2 * 3600
+    clock[0] += 2 * 60
     u2.check()
     assert gh.urls == [up.LATEST_API] * 2
     # The same version, or a development build: nothing to offer.

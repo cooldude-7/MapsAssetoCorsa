@@ -26,7 +26,7 @@ data, built tracks, `app.log`) is in `%LOCALAPPDATA%\AssettoCorsaMapGenerator` o
 Roads for turn by turn load in z14 map tiles round the view (cached per tile), and the page
 works out the junctions and turns itself, so picking each turn is instant. The version is shown
 next to the app's name ("vX.Y.Z · date · commit" for a release, "dev · date · commit" for other
-CI builds, or "dev build"). A release checks GitHub for a newer one (at most once a day; a
+CI builds, or "dev build"). A release checks GitHub for a newer one (when it starts; a
 setting turns it off) and the installed app updates itself when you click Install
 (`driftmaps.app.updates`, `packaging/installer.iss`).
 

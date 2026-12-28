@@ -2,7 +2,7 @@
 
 - **Check** (`Updater.check`): one HTTPS GET of GitHub's public "latest release" of
   `REPO` (no account, no cookies, nothing about this PC beyond the request itself), 3 s
-  timeout, remembered for 24 h in `<app data>/update-check.json`; any failure is silent. The app
+  timeout, remembered for 10 minutes in `<app data>/update-check.json`; any failure is silent. The app
   starts one in the background unless the `check_updates` setting is off (released versions
   only); "Check for updates" in the settings panel asks again.
 - **Install** (`Updater.install`, only when the user clicks Install, only for the installed
@@ -53,7 +53,7 @@ RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
 USER_AGENT = "AssettoCorsaMapGenerator-update-check"
 CHECK_TIMEOUT_S = 3.0
 DOWNLOAD_TIMEOUT_S = 30.0
-CACHE_TTL_S = 24 * 3600.0
+CACHE_TTL_S = 10 * 60.0  # a day of it hid a new version from anyone who had just checked
 CACHE_FILE = "update-check.json"
 LOG_FILE = "updates.log"
 SUMS_NAME = "SHA256SUMS.txt"
@@ -358,7 +358,7 @@ class Updater:
             pass
 
     def check(self, *, force: bool = False) -> dict:
-        """Ask GitHub for the latest release (unless the 24 h cache answers); never raises."""
+        """Ask GitHub for the latest release (unless the cache still answers); never raises."""
         cached = None if force else self._read_cache()
         if cached is not None:
             self._set(latest=cached["release"], checked_at=cached["checked_at"], check_error=None)
