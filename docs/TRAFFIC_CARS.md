@@ -42,6 +42,7 @@ distance, and height and direction per model. In the source they are in `csp/app
 
 `driftmaps.traffic_cars` joins `settings.lua`, `core.lua` (decisions, no CSP), `files.lua` (finding the
 folders), the parked cars' places and `runtime.lua` into the map's script. `tests/test_traffic_cars.py` runs
-it and the app against a stand-in for CSP. Not in this project's notes about the SDK, so guarded and still to be
-confirmed in the game: `io.scanDir`, whether a map script may read `content/cars`, the way these models
-face, and where their origin is.
+it and the app against a stand-in for CSP. These calls are not in this project's notes about the SDK
+(docs/research, docs/tile_streaming.md), so they are checked before use and still to be confirmed in the
+game: `io.scanDir`, `:setPosition`, `:setOrientation`, `:setRotation` and `cameraPosition`. Also unknown:
+whether a map script may read `content/cars`, which way these models face, and where their origin is.

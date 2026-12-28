@@ -84,6 +84,7 @@ FAR_M = 360.0
 REACH_M = 45.0
 LOT_M = 90.0  # stalls this close to a road
 ALIKE_M = 22.0
+NEXT_M = 14.0  # as far as the next house's driveway
 GARAGE_GAP_M = 0.4
 BEHIND_M = 0.9  # between two cars on one driveway
 TREE_M = 0.7  # a trunk this close to a car's room: no car
@@ -245,8 +246,9 @@ class _Planner:
         """Stand a car there if one fits; tries smaller kinds and other colours."""
         k = (self.seed, *key)
         alike = {(self.out[i].kind, self.out[i].colour) for i in self._near(xz, ALIKE_M)}
-        beside = self._near(xz, 8.0)
-        close, taken = [self.rooms[i] for i in beside], {self.out[i].colour for i in beside}
+        close = [self.rooms[i] for i in self._near(xz, 8.0)]
+        next_to = 4.0 if place == "lot" else NEXT_M
+        taken = {self.out[i].colour for i in self._near(xz, next_to)}
         for n in range(8):
             table = _kinds_for(height) if n < 5 else (("sedan", 1), ("hatchback", 1))
             kind = C._pick(table, _u01(*k, "kind", n))
