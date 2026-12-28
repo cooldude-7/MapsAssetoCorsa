@@ -76,6 +76,7 @@ import shapely
 from scipy.spatial import cKDTree
 
 from driftmaps.geometry.buildings import ROOF_FLAT, ROOF_GABLED, ROOF_HIPPED
+from driftmaps.geometry.lidar_signals import REACH_M, SignalArms
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -186,6 +187,9 @@ class LidarScene:
     # Hook (geometry.lidar_objects): the unclassified points (class 1) themselves, until
     # `LidarDetail.street_objects` has read the poles, wires, lamps and small trees from them.
     loose: list[tuple[np.ndarray, np.ndarray]] = field(default_factory=list, repr=False)
+    # Points per 4 m cell (any class), for `density`.
+    n_id: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64), repr=False)
+    n: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64), repr=False)
     _g_tree: cKDTree | None = field(default=None, repr=False)
 
     @classmethod
@@ -214,6 +218,7 @@ class LidarScene:
         """Grid the points of each tile in turn (one tile's points in memory at a time)."""
         g_parts, v_parts, cov, roofs, names, years, n = [], [], [], [], [], set(), 0
         loose: list[tuple[np.ndarray, np.ndarray]] = []
+        counts: list[tuple[np.ndarray, np.ndarray]] = []
         for pts in tiles:
             n += len(pts)
             names += [t.name for t in pts.tiles]
@@ -221,6 +226,7 @@ class LidarScene:
             classified = any(BUILDING in s for s in pts.tile_classes)
             keep = ~np.isin(pts.cls, NOISE)
             xz, y, c = pts.xz[keep], pts.y[keep].astype(np.float64), pts.cls[keep]
+            counts.append(np.unique(_cell_ids(xz, 4.0), return_counts=True))
             gm = c == GROUND
             gid = _cell_ids(xz[gm])
             u, inv = np.unique(gid, return_inverse=True)
@@ -262,8 +268,19 @@ class LidarScene:
         cid = _cell_ids(rxz, 4.0)
         order = np.argsort(cid, kind="stable")
         cov_id = np.unique(np.concatenate(cov)) if cov else np.zeros(0, np.int64)
+        n_id, at = np.unique(np.concatenate([i for i, _ in counts] or [cov_id[:0]]),
+                             return_inverse=True)  # fmt: skip
+        per_cell = np.bincount(at, np.concatenate([k for _, k in counts] or [np.zeros(0)]))
         return cls(g_id, g_y, v_id, v_y, cov_id, rxz[order], ry[order], cid[order], points=n,
-                   tiles=names, years=sorted(years), loose=loose)  # fmt: skip
+                   tiles=names, years=sorted(years), loose=loose,
+                   n_id=n_id, n=per_cell)  # fmt: skip
+
+    def density(self, centre: np.ndarray, radius: float) -> float:
+        """Points per m2 (any class) round an XZ point."""
+        g = np.arange(-math.floor(radius / 4.0), math.floor(radius / 4.0) + 1) * 4.0
+        q = np.stack(np.meshgrid(g, g), axis=-1).reshape(-1, 2)
+        q = q[np.hypot(q[:, 0], q[:, 1]) <= radius] + np.asarray(centre, np.float64)
+        return float(np.nan_to_num(_lookup(self.n_id, self.n, _cell_ids(q, 4.0))).mean()) / 16.0
 
     # -- Ground -------------------------------------------------------------------------------
 
@@ -674,6 +691,10 @@ class LidarDetail:
 
         return ground_fn(self.scene, dem_fn, edge_distance, self.o, self.ground_stats)
 
+    def signal_arms(self) -> SignalArms | None:
+        """The traffic light arms in the points (before `street_objects` lets them go)."""
+        return SignalArms.from_scene(self.scene)
+
     def roof_fit(self):
         return roof_fit_fn(self.scene, self.o, self.roof_stats) if self.o.buildings else None
 
@@ -736,6 +757,27 @@ class LidarDetail:
         if self.ground_stats:
             out["ground"] = dict(self.ground_stats)
         return out
+
+
+def junction_lights(
+    xz: np.ndarray, projection: LocalProjection, cache_dir: Path | None,
+    o: LidarOptions | None = None, *, offline: bool = False, reader: LidarReader | None = None,
+) -> SignalArms | None:  # fmt: skip
+    """Only the points round the junctions `xz` (K, 2), for their traffic lights; None when they
+    cannot be had (`open_lidar` says why)."""
+    from driftmaps.geo.lidar import LidarError, LidarReader
+
+    o = o or LidarOptions()
+    if not o.on or not len(xz):
+        return None
+    round_them = shapely.union_all(shapely.buffer(shapely.points(xz), REACH_M + 2.0, quad_segs=4))
+    try:
+        rd = reader or LidarReader(projection, cache_dir, offline=offline)
+        scene = LidarScene.from_tiles(rd.iter_tiles([(round_them, o.near_levels)]))
+    except (LidarError, OSError, ValueError, RuntimeError, MemoryError) as e:
+        log.info("no laser scan for the traffic lights: %s", e)
+        return None
+    return SignalArms.from_scene(scene)
 
 
 def open_lidar(

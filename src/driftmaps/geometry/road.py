@@ -625,7 +625,8 @@ class RoadMeshes:
     left_outer: np.ndarray  # (N, 3) outer shoulder edge, fold-over fixed
     right_outer: np.ndarray
     # The urban section per chunk (`geometry.streetscape`): "curb" (gutter, curb face and
-    # top), "boulevard" (grass), "sidewalk" (concrete), "apron" (driveway curb cuts).
+    # top), "boulevard" (grass), "sidewalk" (concrete), "path" (an asphalt path
+    # beside or in place of it), "apron" (driveway curb cuts).
     urban: dict[str, list[MeshData | None]] = field(default_factory=dict)
     paint_green: list[MeshData | None] = field(default_factory=list)  # bike lanes at signals
 
@@ -760,7 +761,8 @@ def build_road_meshes(
     lane layout's; the masks still apply (edge lines by side, the others like the centre).
     `section` (`geometry.streetscape.RouteSection`): where the road is urban, its gutter,
     curb, boulevard and sidewalks replace the gravel shoulders (`keep.cut_left` /
-    `cut_right`, per segment: driveway curb cuts, the curb lowered and the boulevard paved)."""
+    `cut_right`, per segment: driveway curb cuts, the curb lowered and the boulevard paved;
+    `hard_left` / `hard_right`: the boulevard is concrete, at an intersection's corner)."""
     hw, outer = model.half_width, model.outer
     n_seg = len(model) - 1
     ones = np.ones(n_seg, bool)
@@ -814,7 +816,7 @@ def build_road_meshes(
     green: list[MeshData | None] = []
     urban_out: dict[str, list[MeshData | None]] = {}
     if urban_st is not None:
-        urban_out = {k: [] for k in ("curb", "boulevard", "sidewalk", "apron")}
+        urban_out = {k: [] for k in URBAN_KEYS}
     for i0, i1 in ranges:
         if urban_st is not None:
             for key, parts in _urban_strips(model, urb, i0, i1, mask("shoulder_left") & shown,
@@ -876,21 +878,37 @@ def build_road_meshes(
                       green)  # fmt: skip
 
 
+URBAN_KEYS = ("curb", "boulevard", "sidewalk", "path", "apron")
+
+
 def _urban_columns(model: RoadModel, section, keep) -> dict:
     """The urban section's column lines per side (asphalt edge outwards, lifted) and its
     per-segment masks: urban, sidewalk, curb cut."""
-    from driftmaps.geometry.streetscape import DEPRESSED_CURB_M, section_offsets
+    from driftmaps.geometry.streetscape import (
+        BACK_M,
+        DEPRESSED_CURB_M,
+        SIDEWALK_SLOPE,
+        section_offsets,
+    )
 
     n = len(model)
     hw = model.half_width
     urban = np.asarray(section.urban, bool)
     useg = urban[:-1] & urban[1:]
-    offs, lifts = section_offsets(np.asarray(section.walk_w, np.float64))
+    walk_w = np.asarray(section.walk_w, np.float64)
+    offs0, lifts0 = section_offsets(walk_w)
     out: dict = {"useg": useg}
     for side, sign in (("left", 1.0), ("right", -1.0)):
         cut_seg = getattr(keep, f"cut_{side}", None) if keep is not None else None
         cut_seg = np.zeros(n - 1, bool) if cut_seg is None else np.asarray(cut_seg, bool)
         cut_st = np.concatenate([cut_seg, [False]]) | np.concatenate([[False], cut_seg])
+        path = getattr(section, f"path_{side}")
+        walk = np.asarray(getattr(section, f"walk_{side}"), bool)
+        # Beyond the boulevard: the path's back, the sidewalk's, the outer edge.
+        o4 = offs0[4] + getattr(section, f"shift_{side}")
+        offs = [*offs0[:4], o4, o4 + path, offs0[4] + section.beyond(side), section.width()]
+        lifts = [*lifts0[:4], *(lifts0[4] + np.minimum(o - offs0[4], walk_w) * SIDEWALK_SLOPE
+                                for o in (*offs[4:7], offs[7] - BACK_M))]  # fmt: skip
         cols = []
         for k, (o, lift) in enumerate(zip(offs, lifts, strict=True)):
             lift = np.broadcast_to(np.asarray(lift, np.float64), (n,)).copy()
@@ -900,9 +918,13 @@ def _urban_columns(model: RoadModel, section, keep) -> dict:
             cols.append(road_columns(model, sign * off) + lift[:, None] * WORLD_UP)
         out[side] = cols
         out[f"u_{side}"] = [np.broadcast_to(np.asarray(o, np.float64), (n,)) for o in offs]
-        walk = np.asarray(getattr(section, f"walk_{side}"), bool)
-        out[f"walk_{side}"] = walk[:-1] & walk[1:]
+        paved = walk | (path > 0)
+        both = paved[:-1] & paved[1:]
+        out[f"walk_{side}"] = both & (walk[:-1] | walk[1:])
+        out[f"path_{side}"] = both & ((path[:-1] > 0) | (path[1:] > 0))
         out[f"cut_{side}"] = cut_seg
+        hard = getattr(keep, f"hard_{side}", None) if keep is not None else None
+        out[f"hard_{side}"] = np.zeros(n - 1, bool) if hard is None else np.asarray(hard, bool)
     return out
 
 
@@ -910,18 +932,21 @@ def _urban_strips(
     model: RoadModel, urb: dict, i0: int, i1: int, keep_l: np.ndarray, keep_r: np.ndarray
 ) -> dict[str, list[MeshData]]:
     """The urban section's meshes for stations i0..i1, both sides."""
-    parts: dict[str, list[MeshData]] = {k: [] for k in ("curb", "boulevard", "sidewalk", "apron")}
+    parts: dict[str, list[MeshData]] = {k: [] for k in URBAN_KEYS}
     for side, keep_side in (("left", keep_l), ("right", keep_r)):
         cols, us = urb[side], urb[f"u_{side}"]
         base = urb["useg"] & keep_side
-        walk, cut = urb[f"walk_{side}"], urb[f"cut_{side}"]
+        walk, path, cut, hard = (urb[f"{k}_{side}"] for k in ("walk", "path", "cut", "hard"))
         bands = [
             (0, 3, "curb", base, CURB_TILE_M),
-            (3, 4, "boulevard", base & ~cut, 2.0),
+            (3, 4, "boulevard", base & ~cut & ~hard, 2.0),
+            (3, 4, "sidewalk", base & ~cut & hard, 1.5),
             (3, 4, "apron", base & cut, 2.0),
-            (4, 5, "sidewalk", base & walk, 1.5),
-            (4, 5, "boulevard", base & ~walk, 2.0),
-            (5, 6, "boulevard", base, 2.0),
+            (4, 5, "path", base & path & ~hard, (ROAD_U_TILE_M, ROAD_V_TILE_M)),
+            (4, 5, "sidewalk", base & path & hard, 1.5),
+            (5, 6, "sidewalk", base & walk, 1.5),
+            (5, 6, "boulevard", base & ~walk & ~path, 2.0),
+            (6, 7, "boulevard", base, 2.0),
         ]
         for a, b, key, m, tiles in bands:
             tile, tile_v = tiles if isinstance(tiles, tuple) else (tiles, tiles)

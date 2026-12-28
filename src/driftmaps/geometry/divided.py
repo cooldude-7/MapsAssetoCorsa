@@ -36,10 +36,12 @@ __all__ = [
     "RAISED_MEDIAN_MAX_M",
     "Carriageway",
     "MedianRoom",
+    "Strip",
     "carriageway_key",
     "median_kind",
     "median_length",
     "median_polygons",
+    "median_strips",
     "median_width",
 ]
 
@@ -234,6 +236,59 @@ def median_polygons(ways: Sequence[Carriageway], step_m: float = 2.0) -> list[sh
                 for p in _polys(poly):
                     if p.area > MIN_MEDIAN_AREA_M2:
                         out.append(p)
+    return out
+
+
+@dataclass
+class Strip:
+    """The ground between carriageways `a` and `b` (indices), a row a metre along it: its middle
+    (N, 2), the unit vector to its `left` (towards `a` or `b`) and the `gap` (N,) between the
+    two asphalt edges, negative where the map has them overlap."""
+
+    a: int
+    b: int
+    mid: np.ndarray
+    left: np.ndarray
+    gap: np.ndarray
+
+    def band(self, left: np.ndarray, right: np.ndarray, i0: int = 0, i1: int | None = None):
+        """The ground of rows i0..i1 between two offsets from the middle (metres left)."""
+        r = slice(i0, i1)
+        a = self.mid[r] + self.left[r] * np.asarray(left)[r, None]
+        b = self.mid[r] + self.left[r] * np.asarray(right)[r, None]
+        return shapely.make_valid(shapely.Polygon(np.concatenate([a, b[::-1]])))
+
+
+OVERLAP_MAX_M = 2.0  # carriageways mapped this far into each other are still a pair
+
+
+def median_strips(ways: Sequence[Carriageway]) -> list[Strip]:
+    """Every stretch where two carriageways run side by side (`median_polygons`), also where
+    their asphalt as mapped overlaps, to look for the real median there."""
+    out = []
+    for ia, a in enumerate(ways):
+        for ib, b in enumerate(ways[ia + 1 :], ia + 1):
+            if not (a.key & b.key) or len(b.xz) < 2:
+                continue
+            fb, hwb, d = _foot(b.xz, b.half_width, a.xz)
+            _, near = _nearest_index(b.xz, fb)
+            v = fb - a.xz
+            gap = d - a.half_width - hwb
+            ok = np.einsum("ij,ij->i", a.travel, b.travel[near]) < PAIR_COS
+            ok &= np.abs(np.einsum("ij,ij->i", v, a.travel)) < 0.5 * np.maximum(d, 1e-6)
+            ok &= (gap > -OVERLAP_MAX_M) & (gap < MEDIAN_MAX_M) & (d > 1.0)
+            for i0, i1 in _runs(ok):
+                r = slice(i0, i1 + 1)
+                n = v[r] / d[r, None]
+                mid = a.xz[r] + n * (a.half_width[r] + gap[r] / 2.0)[:, None]
+                s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(mid, axis=0), axis=1))])
+                if s[-1] < MIN_PAIR_M:
+                    continue
+                t = np.linspace(0.0, s[-1], int(round(s[-1])) + 1)
+                m, n = (np.stack([np.interp(t, s, x[:, k]) for k in (0, 1)], axis=1)
+                        for x in (mid, n))  # fmt: skip
+                n /= np.maximum(np.linalg.norm(n, axis=1), 1e-9)[:, None]
+                out.append(Strip(ia, ib, m, n, np.interp(t, s, gap[r])))
     return out
 
 

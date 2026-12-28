@@ -75,6 +75,9 @@ def _foot(xz, p):
     return float(d[i]), i, seg[i] / np.sqrt(ll[i]), f[i]
 
 
+MEDIAN_ROOM_M = 0.3  # a post on a median this far from its curb stands well
+
+
 def signs(ctx: Ctx) -> dict[str, list[dict]]:
     items = [it for it in ctx.items if it.kind.startswith("sign:")]
     if not items:
@@ -115,6 +118,12 @@ def signs(ctx: Ctx) -> dict[str, list[dict]]:
                  ctx.locator(TERRAIN, up_only=False, cell=3.0).reduce(xz, "max"))  # fmt: skip
     medians = list(ctx.net.medians) + list(ctx.net.islands) if ctx.net else []
     med_u = shapely.union_all(medians) if medians else shapely.Polygon()
+    # A median is a step up from the asphalt it may lie on: there its own curb counts.
+    posts = shapely.points(xz)
+    on_median = shapely.contains(med_u, posts) & (
+        shapely.distance(med_u.boundary, posts) >= MEDIAN_ROOM_M)  # fmt: skip
+    onp &= ~on_median
+    near &= ~on_median
     tree = cKDTree(xz)
     # A road is asked only about the signs near its box: a town has hundreds of both.
     boxes = [(r[1].min(0) - r[4].max() - 12, r[1].max(0) + r[4].max() + 12) if len(r[1]) > 1

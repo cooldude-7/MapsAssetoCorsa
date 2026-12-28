@@ -1,8 +1,8 @@
 """Municipal sidewalk lines (open data), cached: where a town says its sidewalks are.
 
 - **Oakville** (`OAKVILLE_SIDEWALKS`): the Town's Sidewalks layer (23,452 lines; `ASSET_TYPE`
-  Sidewalk / Multi-use / Road Crossing), Open Government Licence - Town of Oakville: free to
-  use with the attribution line below.
+  Sidewalk / Multi-use / Road Crossing; `SURFACE_TYPE` Asphalt / Concrete), Open Government
+  Licence - Town of Oakville: free to use with the attribution line below.
 - **Burlington** (`BURLINGTON_SIDEWALKS`): the City's Pedestrian Network (4,828 lines, mostly
   1.5 m), under the City's Open Data Terms of Use, which are revocable: used only when the
   build's Burlington switch is on (the same one as its buildings), and the terms travel with
@@ -10,7 +10,8 @@
 
 `fetch_sidewalks(src, boxes)` returns the lines (lon/lat) touching the boxes, cached per box
 under `<cache>/sidewalks/<source>/`; `offline=True` reads only the cache. Only lines that are
-sidewalks or multi-use paths are kept (road crossings are left out).
+sidewalks or multi-use paths are kept (road crossings are left out). The paths paved for
+bicycles (asphalt) are told apart: `fetch_sidewalks(..., paths=[])` collects them.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import shapely
 
 from driftmaps.geo.building_sources import BURLINGTON_TERMS_URL, SourceError, _get_json
 from driftmaps.geo.overpass import default_cache_dir
@@ -36,7 +38,8 @@ __all__ = [
     "fetch_sidewalks",
 ]
 
-CACHE_VERSION = 1
+CACHE_VERSION = 3
+TWIN_DEG = 4.0 / 111_320.0  # a sidewalk runs beside a path this close to it
 Box = tuple[float, float, float, float]  # west, south, east, north (degrees)
 
 
@@ -50,6 +53,8 @@ class SidewalkSource:
     where: str = "1=1"
     out_fields: tuple[str, ...] = ("OBJECTID",)
     keep: Callable[[Mapping[str, object]], bool] | None = None
+    # 1: a path of asphalt, for bicycles too; 2: such a path, said to be of concrete.
+    path: Callable[[Mapping[str, object]], int] | None = None
     page_size: int = 1000
 
 
@@ -57,9 +62,29 @@ def _oakville_keep(attrs: Mapping[str, object]) -> bool:
     return str(attrs.get("ASSET_TYPE") or "") in ("Sidewalk", "Multi-use")
 
 
+def _oakville_path(attrs: Mapping[str, object]) -> int:
+    if attrs.get("ASSET_TYPE") != "Multi-use":
+        return 0
+    return 1 if attrs.get("SURFACE_TYPE") == "Asphalt" else 2
+
+
+def _has_twin(line: np.ndarray, walks: shapely.STRtree, scale: np.ndarray) -> bool:
+    """Whether a sidewalk runs along most of `line` (lon/lat; `scale` as in `walks`). Beside
+    a sidewalk of its own a path is asphalt, whatever the town's table says (Third Line, by the
+    photo and the user)."""
+    ln = shapely.LineString(line * scale)
+    at = shapely.line_interpolate_point(ln, np.linspace(0.05, 0.95, 19), normalized=True)
+    hit = walks.query(at, predicate="dwithin", distance=TWIN_DEG)[0]
+    return len(np.unique(hit)) >= 12
+
+
 def _burlington_keep(attrs: Mapping[str, object]) -> bool:
     kind = str(attrs.get("PN_TYPE") or "").lower()
-    return not kind or "sidewalk" in kind or "multi" in kind
+    return not kind or "sidewalk" in kind or "multi" in kind or bool(_burlington_path(attrs))
+
+
+def _burlington_path(attrs: Mapping[str, object]) -> int:
+    return int("asphalt" in str(attrs.get("PN_TYPE") or "").lower())
 
 
 OAKVILLE_SIDEWALKS = SidewalkSource(
@@ -72,8 +97,9 @@ OAKVILLE_SIDEWALKS = SidewalkSource(
         "Oakville (https://www.oakville.ca/getmedia/3cb7902a-2220-433e-8aed-24f326b745b9/"
         "town-hall-oakville-open-data-licence.pdf)."
     ),
-    out_fields=("OBJECTID", "ASSET_TYPE"),
+    out_fields=("OBJECTID", "ASSET_TYPE", "SURFACE_TYPE"),
     keep=_oakville_keep,
+    path=_oakville_path,
 )
 BURLINGTON_SIDEWALKS = SidewalkSource(
     name="burlington",
@@ -87,6 +113,7 @@ BURLINGTON_SIDEWALKS = SidewalkSource(
     ),
     out_fields=("OBJECTID", "PN_TYPE"),
     keep=_burlington_keep,
+    path=_burlington_path,
 )
 SIDEWALK_SOURCES: dict[str, SidewalkSource] = {
     s.name: s for s in (OAKVILLE_SIDEWALKS, BURLINGTON_SIDEWALKS)
@@ -120,10 +147,13 @@ def fetch_sidewalks(
     cache_dir: Path | str | None = None,
     offline: bool = False,
     get_json: Callable[[str, Mapping[str, object]], dict] = _get_json,
+    paths: list[np.ndarray] | None = None,
 ) -> list[np.ndarray]:
-    """The source's sidewalk lines ((K, 2) lon/lat each) touching any of the boxes, each once.
+    """The source's sidewalk lines ((K, 2) lon/lat each) touching any of the boxes, each once;
+    the asphalt multi-use paths go to `paths` instead when it is given.
     Raises `SourceError` when a box can be had neither from the cache nor the server."""
     found: dict[str, np.ndarray] = {}
+    kinds: dict[str, int] = {}
     for box in boxes:
         if not _touch(box, src.bbox):
             continue
@@ -161,9 +191,11 @@ def fetch_sidewalks(
                     if src.keep is not None and not src.keep(attrs):
                         continue
                     oid = str(attrs.get("OBJECTID", len(rows)))
+                    paved = src.path(attrs) if src.path is not None else 0
                     for k, p in enumerate((f.get("geometry") or {}).get("paths") or []):
                         if len(p) >= 2:
-                            rows.append([f"{oid}.{k}", [[round(x, 7), round(y, 7)] for x, y in p]])
+                            pts = [[round(x, 7), round(y, 7)] for x, y in p]
+                            rows.append([f"{oid}.{k}", pts, paved])
                 offset += len(feats)
                 if not feats or not data.get("exceededTransferLimit"):
                     break
@@ -171,6 +203,14 @@ def fetch_sidewalks(
             tmp = path.with_suffix(".tmp")
             tmp.write_bytes(gzip.compress(json.dumps(rows).encode(), mtime=0))
             tmp.replace(path)
-        for key, pts in rows:
+        for key, pts, paved in rows:
             found.setdefault(key, np.asarray(pts, np.float64))
-    return [found[k] for k in sorted(found)]
+            kinds[key] = paved
+    if paths is None:
+        return [found[k] for k in sorted(found)]
+    k_xy = np.array([math.cos(math.radians(0.5 * (src.bbox[1] + src.bbox[3]))), 1.0])
+    walks = shapely.STRtree([shapely.LineString(found[k] * k_xy) for k in found if not kinds[k]])
+    asphalt = {k for k, kind in kinds.items()
+               if kind == 1 or (kind == 2 and _has_twin(found[k], walks, k_xy))}  # fmt: skip
+    paths += [found[k] for k in sorted(asphalt)]
+    return [found[k] for k in sorted(found) if k not in asphalt]

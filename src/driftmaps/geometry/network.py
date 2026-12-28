@@ -53,8 +53,10 @@ import shapely
 from scipy.spatial import cKDTree
 from shapely.affinity import translate
 from shapely.errors import GEOSException
+from shapely.ops import substring
 
 from driftmaps.ac.scene import DECAL_FLAGS
+from driftmaps.corrections import NEAR_M
 from driftmaps.elevation import road_profile
 from driftmaps.geo.attributes import (
     BIKE_LANE_M,
@@ -65,11 +67,13 @@ from driftmaps.geo.attributes import (
     surface_class,
 )
 from driftmaps.geometry import intersections as ix
+from driftmaps.geometry import median_photo
 from driftmaps.geometry.barriers import ScenePiece
 from driftmaps.geometry.clip import only_areas
 from driftmaps.geometry.divided import carriageway_key
 from driftmaps.geometry.intersections import CROSSWALK_LEN_M, Intersection, Leg, SignSeen
 from driftmaps.geometry.lanes import CENTRE_DOUBLE, CENTRE_NONE
+from driftmaps.geometry.lidar_signals import SignalArms
 from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tangents, merge
 from driftmaps.geometry.road import (
     PAINT_LIFT_M,
@@ -718,6 +722,7 @@ MATERIALS: dict[str, tuple[str, str, str, dict]] = {
     "kerb": ("1KERB_net", "concrete", "concrete", {}),
     "boulevard": ("1GRASS_bv_net", "grass", "grass", {}),
     "sidewalk": ("1ROAD_sw_net", "concrete", "concrete", {}),
+    "path": ("1ROAD_pt_net", "road", "asphalt", {}),  # asphalt, for bicycles too
     "apron": ("1ROAD_ap_net", "concrete", "concrete", {}),
     "pavers": ("1ROAD_apron", "pavers", "pavers", {}),
     # Vertical faces closing the steps between them (geometry.seams); visual only.
@@ -730,6 +735,7 @@ MATERIALS: dict[str, tuple[str, str, str, dict]] = {
 }
 
 
+PATH_ZONE_M = 8.0  # an asphalt path lies this close to the asphalt's edge
 SNAP_M = 1e-5  # outlines GEOS cannot work with are snapped to this grid (0.01 mm)
 SEAM_HALF_M = 0.03  # a strip of asphalt this far to both sides of a joint ...
 SEAM_DROP_M = 0.006  # ... and this far under the surfaces
@@ -817,6 +823,9 @@ class RouteMasks:
     # Driveway curb cuts on the route's urban section (True: the curb is lowered).
     cut_left: np.ndarray | None = None
     cut_right: np.ndarray | None = None
+    # Its grass strip is concrete (`intersections.corner_ground`).
+    hard_left: np.ndarray | None = None
+    hard_right: np.ndarray | None = None
 
     @classmethod
     def keep_all(cls, n_seg: int) -> RouteMasks:
@@ -1231,6 +1240,8 @@ def build_network(
     walks: object | None = None,
     width_fix: Callable | None = None,
     signs_seen: Sequence[SignSeen] = (),
+    lights: SignalArms | None = None,
+    fixes: Sequence[ControlFix] = (),
     route_lanes: object | None = None,
     photo_roads: PhotoRoads | None = None,
 ) -> RoadNetwork:
@@ -1246,7 +1257,8 @@ def build_network(
     (`geometry.divided`), so the median between them is built. `urban`
     (`geometry.streetscape.UrbanContext`) tells urban side roads from rural ones.
     `width_fix(xz, half_width, shoulder, curbed) -> half_width` corrects a paved side road's
-    width from the aerial photo (`geometry.aerial_ground.side_width_fn`). `signs_seen`:
+    width from the aerial photo (`geometry.aerial_ground.side_width_fn`). `lights`: signals in
+    the laser scan; `fixes`: what the user said of an intersection. `signs_seen`:
     photographed stop and yield signs and traffic lights; `route_lanes`: the route's lane
     layout (`geometry.lanes.RoadLanes`), for its stop lines."""
     from driftmaps.geometry import roundabouts as rbm
@@ -1665,21 +1677,24 @@ def build_network(
 
     # ---- Divided roads: the median between two carriageways ---------------------------------
     connectors = _connectors(sides, route_oneway, model)
+    bay_paint: list[shapely.Geometry] = []
     medians = _medians(
         model, hidden_seg, route_oneway, route_way_id, route_way_tags, sides, asphalt_q,
         _union([*carriage, *(j.fillets for j in junctions), *(p.pavement for p in rb_parts)]),
         islands=_union([*(isl for p in rb_parts for isl, _ in p.islands), *loop_islands]),
-        connectors=connectors,
+        connectors=connectors, photo=photo_roads, bay_paint=bay_paint,
+        carriage=carriage, rings=_union([p.pavement for p in rb_parts]),
     )  # fmt: skip
-    if photo_roads is not None:  # concrete or grass, as the aerial photo shows
-        medians = [part for p, kind in medians for part in photo_roads.median_parts(p, kind)]
     painted = _union([p for p, kind in medians if kind == "paved"]).buffer(0.06)
     medians = [(p, kind) for p, kind in medians if kind != "paved"]
     net.intersections = _plan_intersections(
         junctions, here, graph, connectors, nodes, signs_seen, route_urban,
-        photo_roads.crosswalk if photo_roads is not None else None,
+        photo_roads.crosswalk if photo_roads is not None else None, lights, fixes,
     )  # fmt: skip
     medians, nose_fill = _cut_noses(medians, net.intersections)
+    if bay_paint:  # a turn lane's line ends where the median does
+        mouths = _union([ix.nose_cut(a) for x in net.intersections for a in x.arms if a.divided])
+        bay_paint = [q for g in bay_paint if not (q := g.difference(mouths)).is_empty]
     raised = [(p, k) for p, k in medians if k != "grass"]
 
     # ---- What replaces the route's shoulders and lines ------------------------------------
@@ -1804,6 +1819,7 @@ def build_network(
         sh_left_q, sh_right_q, masks, _union([paved_all, islands_all, shoulder_all]), walks,
         net.decks,
         () if options.area is None else [p.pavement for p in rb_parts],  # free roam
+        route_oneway,
     )  # fmt: skip
     gap = _urban_gap(
         sh_left_q, sh_right_q, removed, near_idx[route_useg[near_idx]],
@@ -1812,6 +1828,23 @@ def build_network(
     )  # fmt: skip
     if not gap.is_empty:
         bands["boulevard"] = _union([bands.get("boulevard"), gap])
+    corners_hard = _union([ix.corner_ground(x) for x in net.intersections])
+    if route_useg.any() and not corners_hard.is_empty:
+        shapely.prepare(corners_hard)
+        for name, sign in (("hard_left", 1.0), ("hard_right", -1.0)):
+            at = route_xz + sign * model.left[:, [0, 2]] * (
+                model.half_width + BOULEVARD_MID_M)[:, None]  # fmt: skip
+            at = 0.5 * (at[:-1] + at[1:])
+            setattr(masks, name, shapely.contains_xy(corners_hard, at[:, 0], at[:, 1]))
+    if bands.get("boulevard") is not None:  # concrete, not grass, beside the crosswalks
+        hard_part = bands["boulevard"].intersection(corners_hard)
+        if not hard_part.is_empty:
+            bands["boulevard"] = bands["boulevard"].difference(corners_hard)
+            bands["walk"] = _union([bands.get("walk"), *_polygons(hard_part, MIN_PIECE_M2)])
+        if bands.get("path") is not None:
+            corner = bands["path"].intersection(corners_hard)
+            bands["path"] = bands["path"].difference(corners_hard)
+            bands["walk"] = _union([bands.get("walk"), *_polygons(corner, MIN_PIECE_M2)])
     net.urban_bands, net.urban_base, net.route_urban_seg = bands, urban_base, route_useg
     net.paved = _union([paved_all, islands_all, *bands.values()])
     net.islands = islands
@@ -1887,13 +1920,21 @@ def build_network(
         _intersection_lines(x, model, side_cut, centre_off)
         if not options.stop_bars:
             continue
-        for arm in x.arms:
+        # A corner's curve can reach into the next road's mouth: the smaller road keeps its
+        # crosswalk, the bigger road's ends there.
+        laid = shapely.Polygon()
+        for arm in sorted(x.arms, key=lambda a: ix.highway_rank(a.highway)):
             corners = [j.fillets for j in junctions if j.node in x.nodes]
             pave = _union([*(lg.poly for lg in arm.legs), nose_fill, *corners])
-            stop_paint += ix.crosswalk_polygons(arm, pave)
+            walk = ix.crosswalk_polygons(arm, pave.difference(laid))
+            stop_paint += walk
+            if walk:
+                laid = laid.union(shapely.union_all(walk).convex_hull.buffer(0.4))
             if arm.ctrl in ("stop", "signal"):
-                stop_paint += ix.stop_line_polygons(arm, right_hand, pave)
+                stop_paint += ix.stop_line_polygons(arm, right_hand, pave, painted)
         stop_paint += _side_arrows(x)
+    if options.stop_bars:
+        stop_paint += bay_paint
     others_for_lines = _union(
         [
             route_kept,
@@ -1995,6 +2036,9 @@ def build_network(
         "turning_circles": sum(1 for sr in sides if sr.end[0] == "end" and sr.end[1] in turning),
         "medians": len(medians),
         "medians_raised_m2": round(sum(p.area for p, _ in raised), 1),
+        "signals": sum(x.kind == "signal" for x in net.intersections),
+        "signals_from_lidar": sum(x.found == "lidar" for x in net.intersections),
+        "controls_from_user": sum(x.found == "user" for x in net.intersections),
         "verge_m": options.verge_m,
     }
     return net
@@ -2093,6 +2137,10 @@ def _medians(
     paved: shapely.Geometry,
     islands: shapely.Geometry | None = None,
     connectors: frozenset[int] = frozenset(),
+    photo: PhotoRoads | None = None,
+    carriage: Sequence[shapely.Geometry] = (),
+    rings: shapely.Geometry | None = None,
+    bay_paint: list[shapely.Geometry] | None = None,
 ) -> list[tuple[shapely.Polygon, str]]:
     """(median polygon, `divided.median_kind`) between every pair of carriageways of a divided
     road: the route's one-way stretches and the one-way side roads (`geometry.divided`).
@@ -2100,7 +2148,11 @@ def _medians(
     Not medians: the ground inside a divided road's junction (`connectors`, the short pieces
     between its carriageways, pair with nothing: their "median" is the junction box), and
     `islands` already built (roundabout splitter and central islands, turning loops), which
-    a median would only double; leftovers shorter than `divided.MIN_MEDIAN_LEN_M` go too."""
+    a median would only double; leftovers shorter than `divided.MIN_MEDIAN_LEN_M` go too.
+
+    With a `photo` the medians are the real ones (`_real_medians`) wherever it shows them, and
+    the rest of the ground between the roads is "paved": turn lanes, whose line and arrows go
+    to `bay_paint`, and wider lanes."""
     from driftmaps.geometry import divided
 
     cws: list[divided.Carriageway] = []
@@ -2130,20 +2182,159 @@ def _medians(
         cw = divided.carriageway(sr.xz, sr.model.half_width, sr.oneway, sr.tags, f"side{sr.index}")
         if cw is not None:
             cws.append(cw)
-    strips = divided.median_polygons(cws)
-    if not strips:
-        return []
+    strips = _union(divided.median_polygons(cws))
     route_asphalt = _union(list(asphalt_q[~hidden]))
     taken = _union([paved, route_asphalt, islands])  # no margin: the slit would show the sky
-    out = []
-    for p in _polygons(_union(strips).difference(taken), divided.MIN_MEDIAN_AREA_M2):
+    out: list[tuple[shapely.Polygon, str]] = []
+    if photo is not None and cws:
+        of_key = [divided.carriageway_key((route_way_tags or {}).get(int(w), {}))
+                  for w in route_way_id[:-1]] if route_way_id is not None else []  # fmt: skip
+        out, known = _real_medians(
+            cws, photo, strips, taken, islands, rings,
+            [(divided.carriageway_key(sr.tags) if sr.index not in connectors else frozenset(), c)
+             for sr, c in zip(sides, carriage, strict=True)]
+            + [(k, q) for k, q, h in zip(of_key, asphalt_q, hidden, strict=False) if not h],
+            [] if bay_paint is None else bay_paint,
+        )  # fmt: skip
+        strips = strips.difference(known)
+    if strips.is_empty:
+        return out
+    for p in _polygons(strips.difference(taken), divided.MIN_MEDIAN_AREA_M2):
         p = p.buffer(-0.05).buffer(0.05)  # no hair-thin spikes where edges nearly touch
         for q in _polygons(p, divided.MIN_MEDIAN_AREA_M2):
             if divided.median_width(q) >= 0.6 and divided.median_length(q) >= (
                 divided.MIN_MEDIAN_LEN_M
             ):
-                out.append((q, divided.median_kind(q)))
+                kind = divided.median_kind(q)  # concrete or grass, as the photo shows
+                out += [(q, kind)] if photo is None else photo.median_parts(q, kind)
     return out
+
+
+def _real_medians(
+    cws: Sequence[object],
+    photo: PhotoRoads,
+    strips: shapely.Geometry,
+    taken: shapely.Geometry,
+    islands: shapely.Geometry | None,
+    rings: shapely.Geometry | None,
+    asphalt: Sequence[tuple[frozenset[str], shapely.Geometry]],
+    paint: list[shapely.Geometry],
+) -> tuple[list[tuple[shapely.Polygon, str]], shapely.Geometry]:
+    """(medians as the photo shows them, the ground they were looked for on). The rest of that
+    ground is "paved". A real median may lie on the two roads' own asphalt, which the map has a
+    little off, but never on a crossing road's (`asphalt`: the roads' keys and ground)."""
+    from driftmaps.geometry import divided
+
+    out: list[tuple[shapely.Polygon, str]] = []
+    known, real = [], []
+    tree = shapely.STRtree([g for _, g in asphalt])
+    for st in divided.median_strips(cws):
+        read = photo.median_read(st)
+        if read is None:
+            continue
+        half = np.maximum(st.gap, 0.0) / 2.0 + 0.1
+        ground = st.band(half, -half)
+        key = cws[st.a].key & cws[st.b].key
+        there = np.isfinite(read.left)
+        # Not the corners' curves: where a road's halves draw together one lies between them, and
+        # `_cut_noses` ends the median at the crosswalk.
+        cut = [islands, rings]
+        others = [asphalt[k][1] for k in tree.query(ground.buffer(divided.OVERLAP_MAX_M + 2.0))
+                  if not asphalt[k][0] & key]  # fmt: skip
+        # A turn lane the map has as a way of its own crosses nothing: it gets the paint too.
+        within = [divided.median_length(g.intersection(ground)) > BAY_LEN_M for g in others]
+        crossing = _union([*(c for c in cut if c is not None),
+                           *(g for g, w in zip(others, within, strict=True) if not w)])  # fmt: skip
+        cut += others
+        cut_all = _union([c for c in cut if c is not None])
+        done = _union(real)
+        for i0, i1 in _runs(there):
+            whole = st.band(read.left, read.right, i0, i1 + 1).difference(_union([done, cut_all]))
+            whole = _union([
+                p.buffer(-NOSE_R_M).buffer(NOSE_R_M) if divided.median_width(p) > 1.2 else p
+                for p in _polygons(whole, 0.5)
+            ])  # fmt: skip
+            tops = []
+            for a, b in _runs(read.planted & (np.arange(len(there)) >= i0) & (
+                    np.arange(len(there)) <= i1)):  # fmt: skip
+                tops.append(st.band(read.left + 1.0, read.right - 1.0, a, b + 1))
+            green = _union(tops).intersection(whole)
+            for g, kind in ((green, "raised_grass"), (whole.difference(green), "raised_concrete")):
+                for p in _polygons(g, 0.5):
+                    out.append((p, kind))
+            real.append(whole)
+        known.append(ground)
+        paint += _bay_paint(st, read, cws, crossing)
+    if not known:
+        return [], shapely.Polygon()
+    ground, kept = _union(known), _union(real)
+    paved = strips.intersection(ground).difference(_union([taken, kept]))
+    out += [(p, "paved") for p in _polygons(paved, 0.02)]
+    return out, _union([ground, kept])
+
+
+NOSE_R_M = 0.4  # a median's ends and corners are rounded
+BAY_MIN_M = 2.5  # asphalt this wide between a road and its real median is a turn lane
+BAY_MAX_M = 7.5  # ... and wider than a lane and its painted buffer it is something else
+BAY_BUFFER_M = 4.8  # wider than this: the lane runs along the median, the rest is a buffer
+BAY_LANE_M = 3.4
+BAY_LEN_M = 14.0
+BAY_LINE_M = 0.12
+BAY_SOLID_M = 45.0  # its line where the photo shows none: solid this far back, dashed before
+BAY_DASH_M = (3.0, 3.0)
+
+
+def _bay_paint(st, read, cws, crossing: shapely.Geometry) -> list[shapely.Geometry]:
+    """The white line between a left-turn lane beside the real median (`divided.Strip`,
+    `median_photo.MedianRead`) and its road's through lanes, and the lane's arrows."""
+    out: list[shapely.Geometry] = []
+    along = np.gradient(st.mid, axis=0)
+    along /= np.maximum(np.linalg.norm(along, axis=1), 1e-9)[:, None]
+    there = np.isfinite(read.left)
+    for cw, sign in ((cws[st.b], 1.0), (cws[st.a], -1.0)):
+        edge = sign * st.gap / 2.0  # this road's inner asphalt edge
+        inner = read.left if sign > 0 else read.right
+        width = np.where(there, sign * (edge - inner), 0.0)
+        _, k = cKDTree(cw.xz).query(st.mid)
+        # The lane is on its drivers' left, where the median is, whatever way the rows run.
+        ahead = float(np.sign(np.median(np.einsum("ij,ij->i", cw.travel[k], along)))) or 1.0
+        for i0, i1 in _runs((width >= BAY_MIN_M) & (width <= BAY_MAX_M)):
+            if i1 - i0 < BAY_LEN_M:
+                continue
+            rows = np.arange(i0, i1 + 1)
+            at, solid = median_photo.line_beside(read, edge, i0, i1)
+            back = (i1 - rows) if ahead > 0 else (rows - i0)  # metres before the lane's end
+            if solid is None:
+                solid = back < BAY_SOLID_M
+            lane = np.minimum(np.abs(at - inner[rows]), BAY_LANE_M)
+            if float(np.median(width[rows])) <= BAY_BUFFER_M:
+                lane = np.abs(at - inner[rows])
+            elif i1 - i0 > 2 * BAY_LEN_M:  # the buffer's other line
+                beside = inner[rows] + sign * lane
+                near = shapely.LineString(st.mid[rows] + st.left[rows] * beside[:, None])
+                out.append(near.buffer(BAY_LINE_M / 2, cap_style="flat"))
+            line = st.mid[rows] + st.left[rows] * at[:, None]
+            for a, b in _runs(solid):
+                if b > a:
+                    whole = shapely.LineString(line[a : b + 1])
+                    out.append(whole.buffer(BAY_LINE_M / 2, cap_style="flat"))
+            for a, b in _runs(~solid):
+                whole = shapely.LineString(line[a : b + 1]) if b > a else None
+                for s in np.arange(1.5, whole.length - 1.0, sum(BAY_DASH_M)) if whole else ():
+                    dash = substring(whole, s, s + BAY_DASH_M[0])
+                    out.append(dash.buffer(BAY_LINE_M / 2, cap_style="flat"))
+            for d in (ix.ARROW_SETBACK_M, ix.ARROW_SETBACK_M + ix.ARROW_REPEAT_M):
+                tail = d + ix.ARROW_LEN_M
+                if tail > i1 - i0 - 4.0:
+                    break
+                r = i1 - int(round(tail)) if ahead > 0 else i0 + int(round(tail))
+                mid = inner[r] + sign * lane[r - i0] / 2.0
+                out += ix.arrow_polygons(
+                    "left", st.mid[r] + st.left[r] * mid, along[r] * ahead
+                )  # fmt: skip
+    if crossing.is_empty:
+        return out
+    return [q for g in out if not (q := g.difference(crossing)).is_empty]
 
 
 def _cut_noses(
@@ -2191,6 +2382,7 @@ def _urban_section(
     walks,
     decks: Sequence[Deck] = (),
     rings: Sequence[shapely.Geometry] = (),
+    route_oneway: np.ndarray | None = None,
 ) -> tuple[dict[str, shapely.Geometry], shapely.Geometry]:
     """(band polygons, curbed asphalt) of the urban section around the curbed side roads and
     round the route's urban junction mouths (`streetscape.urban_bands`), none past an
@@ -2237,16 +2429,39 @@ def _urban_section(
     ]
     exclude = _union([taken, *asphalt_q[wide], *kept])
     no_walk = []
+    # Along the asphalt paths, per width added to the boulevard: (with a sidewalk, without).
+    zones: dict[float, tuple[list, list]] = {}
+
+    def path_zones(xz, left2, half_width, s, far) -> list[sts.PathSide]:
+        got = walks.path_sides(xz, left2, half_width, s, far) if walks else []
+        for p, sign in zip(got, (1.0, -1.0), strict=False):
+            for which, flags in enumerate((p.beside, p.alone)):
+                for shift in np.unique(p.shift[flags]).tolist():
+                    for a, b in _runs(flags & (p.shift == shift)):
+                        out = half_width[a : b + 1] + PATH_ZONE_M + shift
+                        outer = xz[a : b + 1] + left2[a : b + 1] * sign * out[:, None]
+                        if len(outer) > 1:
+                            ring = np.concatenate([xz[a : b + 1], outer[::-1]])
+                            zones.setdefault(shift, ([], []))[which].append(
+                                shapely.make_valid(shapely.Polygon(ring)))  # fmt: skip
+        return got
+
+    flow = np.asarray(route_oneway) if route_oneway is not None else np.zeros(len(model))
+    path_zones(model.centre[:, [0, 2]], model.left[:, [0, 2]], model.half_width, model.s,
+               (flow <= 0, flow >= 0))  # fmt: skip
     for k in ids:
         sr = sides[k]
         m = sr.model
         n = len(m)
         xz = sr.xz
         left2 = m.left[:, [0, 2]]
-        # No far probe on a one-way carriageway's left (a divided road's median).
-        far = (not is_oneway(sr.tags), True)
+        # No far probe on the left of a one-way carriageway's traffic (a divided road's median).
+        go = is_oneway(sr.tags) * (1 if sr.along else -1)
+        far = (go <= 0, go >= 0)
         municipal = walks.sides(xz, left2, m.half_width, far) if walks else None
         wl, wr = sts.walk_sides([sr.tags] * n, np.full(n, sr.along), sr.urban, municipal, m.s)
+        for p, w in zip(path_zones(xz, left2, m.half_width, m.s, far), (wl, wr), strict=False):
+            w |= p.beside | p.alone
         reach = m.half_width + float(sts.section_width(sts.SIDEWALK_LOCAL_M)) + 0.5
         for mask, sign in ((wl, 1.0), (wr, -1.0)):
             for a, b in _runs(~mask):
@@ -2256,7 +2471,10 @@ def _urban_section(
                 outer = xz[a : b + 1] + left2[a : b + 1] * sign * reach[a : b + 1, None]
                 ring = np.concatenate([inner, outer[::-1]])
                 no_walk.append(shapely.make_valid(shapely.Polygon(ring)))
-    bands = sts.urban_bands(base, exclude, _union(no_walk) if no_walk else None)
+    bands = sts.urban_bands(
+        base, exclude, _union(no_walk) if no_walk else None,
+        paths={shift: (_union(a), _union(b)) for shift, (a, b) in zones.items()},
+    )  # fmt: skip
     return {k: v for k, v in bands.items() if not v.is_empty}, base
 
 
@@ -2307,7 +2525,7 @@ def urban_section_meshes(
         cut = mouths.buffer(CURB_CUT_TRANSITION_M, cap_style="flat", join_style="mitre")
         split_at = mouths
     polys: list[tuple[str, shapely.Polygon]] = []
-    for name, key, _ in sts.BANDS:
+    for name, key in [(n, k) for n, k, _ in sts.BANDS] + [sts.PATH_BAND]:
         geom = net.urban_bands.get(name)
         if geom is None or geom.is_empty:
             continue
@@ -2323,7 +2541,7 @@ def urban_section_meshes(
         polys += [(k, poly) for k, g in pieces for poly in _polygons(g, MIN_PIECE_M2)]
     for (k, _), mesh in zip(polys, mesh_polygons(
         [p for _, p in polys], fn, cell_m=options.cell_m, seg_m=sts.BAND_SEG_M,
-        uv_tile_m=[1.5 if k == "sidewalk" else 2.0 for k, _ in polys],
+        uv_tile_m=[{"sidewalk": 1.5, "path": 4.0}.get(k, 2.0) for k, _ in polys],
     ), strict=True):  # fmt: skip
         if mesh is not None:
             batch.add(k, mesh)
@@ -2630,6 +2848,8 @@ def _plan_intersections(
     seen: Sequence[SignSeen],
     route_urban: np.ndarray | None,
     crosswalk_seen=None,
+    lights: SignalArms | None = None,
+    fixes: Sequence[ControlFix] = (),
 ) -> list[Intersection]:
     """Every intersection (`geometry.intersections`): its arms, its control and where its
     crosswalks and stop lines go. Fills each junction's `road_legs` and `controls`."""
@@ -2649,6 +2869,13 @@ def _plan_intersections(
         if nd.tags.get("highway") == "crossing" and _crossing_paint(nd.tags)
     ]
     own = _own_crossings([x.centre for x, _ in groups], crossings)
+    fixed = _fixed(groups, fixes)
+    scanned = np.zeros(len(groups), bool)
+    if lights is not None and groups:
+        scanned = lights.signalized(
+            [np.asarray(x.centre, float) for x, _ in groups],
+            [_union([lg.poly for a in x.arms for lg in a.legs]) for x, _ in groups],
+        )
     for at_group, (x, inner) in enumerate(groups):
         group, arms = x.nodes, x.arms
         ext = [lg for a in arms for lg in a.legs]
@@ -2667,6 +2894,19 @@ def _plan_intersections(
                 arm.evidence |= photo.get(lg.node, {}).get(k, set())
         for nd in loose:  # not on a known way (the tile fallback): by direction
             _loose_control(nd, x)
+        sure = "signal" in node_ev or any("signal" in a.evidence for a in arms)
+        if scanned[at_group] and len(arms) >= 3 and not sure:
+            node_ev.add("signal")
+            x.found = "lidar"
+        fix = fixed.get(at_group)
+        if fix is not None:
+            node_ev = (node_ev - {"signal", "all_way"}) | ({fix} - {"none"})
+            wrong = {"signal"} if fix == "none" else {"signal", "stop", "minor", "yield"}
+            for arm in arms:
+                arm.evidence -= wrong
+                if fix == "all_way" and not arm.link:
+                    arm.evidence.add("all_way")
+            x.found = "user"
         if s_all and route_urban is not None:
             urban = bool(route_urban[model.index_at(s_all[0])])
         else:
@@ -2675,13 +2915,38 @@ def _plan_intersections(
                 for lg in ext
                 if lg.kind == "side"
             )
-        x.kind = ix.decide_control(
-            arms, node_ev, urban=urban, infer_signals=signals_mapped < SIGNALS_MAPPED_MIN
-        )
+        guess = signals_mapped < SIGNALS_MAPPED_MIN and fix is None
+        x.kind = ix.decide_control(arms, node_ev, urban=urban, infer_signals=guess)
         ix.lay_out(x, crossed_roads(arms, inner), own[at_group], crosswalk_seen)
         out.append(x)
     for j in junctions:
         j.controls = [(lg.kind, lg.highway, lg.ctrl) for lg in j.road_legs]
+    return out
+
+
+@dataclass(frozen=True)
+class ControlFix:
+    """What the user said of a real intersection (`driftmaps.corrections`)."""
+
+    xz: tuple[float, float]
+    control: str  # "signal", "all_way" or "none"
+    node: int = 0
+
+
+def _fixed(groups: Sequence, fixes: Sequence[ControlFix]) -> dict[int, str]:
+    """Intersection index -> the control the user gave it: the one with that node, else the
+    nearest within `corrections.NEAR_M`."""
+    if not groups or not fixes:
+        return {}
+    of_node = {n: k for k, (x, _) in enumerate(groups) for n in x.nodes}
+    tree = cKDTree(np.array([np.asarray(x.centre, float) for x, _ in groups]))
+    out = {}
+    for f in fixes:
+        d, k = tree.query(f.xz)
+        if f.node in of_node:
+            out[of_node[f.node]] = f.control
+        elif d <= NEAR_M:
+            out[int(k)] = f.control
     return out
 
 
@@ -2746,6 +3011,7 @@ def _loose_control(nd: NetNode, x: Intersection) -> None:
 
 
 SIGN_BACK_M = 8.5  # a control sign stands at most this far behind its stop line
+BOULEVARD_MID_M = 1.4  # the middle of the grass strip, from the asphalt's edge
 SIGN_BOULEVARD_M = 1.5  # post beyond the asphalt on a curbed street: mid-boulevard
 
 

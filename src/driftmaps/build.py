@@ -89,6 +89,7 @@ import shutil
 import time
 import urllib.error
 import warnings
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -158,6 +159,7 @@ from driftmaps.ac.track_files import (
     write_ui_track_json,
 )
 from driftmaps.ac.tree_textures import tree_atlas_texture
+from driftmaps.corrections import Correction
 from driftmaps.elevation import road_profile, sample_elevation
 from driftmaps.elevation.sources import (
     ElevationSource,
@@ -299,11 +301,13 @@ from driftmaps.geometry.lanes import (
     road_lanes,
     way_lanes,
 )
-from driftmaps.geometry.lidar_detail import LidarDetail, LidarOptions, open_lidar
+from driftmaps.geometry.lidar_detail import LidarDetail, LidarOptions, junction_lights, open_lidar
 from driftmaps.geometry.lidar_objects import StreetObjects
+from driftmaps.geometry.lidar_signals import SignalArms
 from driftmaps.geometry.network import (
     CURB_CUT_TRANSITION_M,
     Batcher,
+    ControlFix,
     NetNode,
     NetWay,
     NetworkOptions,
@@ -355,8 +359,8 @@ from driftmaps.geometry.streetscape import (
     RouteSection,
     SidewalkIndex,
     UrbanContext,
-    section_width,
     sidewalk_width,
+    walk_area,
     walk_sides,
 )
 from driftmaps.geometry.surface_look import (
@@ -581,6 +585,8 @@ class BuildOptions:
     # near ground. `lidar_reader`: a hook for tests (None: the Ontario tiles through the cache).
     lidar: LidarOptions = field(default_factory=LidarOptions)
     lidar_reader: object | None = field(default=None, repr=False)
+    # What the user said of real intersections (driftmaps.corrections).
+    corrections: tuple[Correction, ...] = ()
     # Recognized places (geometry.places): sports fields, running tracks, parking lots, bus
     # stops, ponds, playgrounds from OSM, checked against the aerial photo. `osm_places`: the
     # OSM data (None: fetched from Overpass, failing soft).
@@ -704,6 +710,13 @@ class BuildResult:
                     lines.append(
                         "standard "
                         + ", ".join(f"{k.removeprefix('sign:')} {v}" for k, v in st.items())
+                    )
+                nw = s.get("network") or {}
+                if nw.get("signals_from_lidar") or nw.get("controls_from_user"):
+                    lines.append(
+                        f"control  {nw['signals']} intersections with traffic lights, "
+                        f"{nw['signals_from_lidar']} of them only seen in the lidar; "
+                        f"{nw['controls_from_user']} intersections as you corrected them"
                     )
                 sg = fu.get("signals") or {}
                 if sg.get("junctions"):
@@ -1549,6 +1562,7 @@ _URBAN_MESHES = (
     ("curb", "1KERB_c", "curb"),
     ("boulevard", "1GRASS_blvd_c", "grass"),
     ("sidewalk", "1ROAD_walk_c", "walk"),
+    ("path", "1ROAD_path_c", "road"),
     ("apron", "1ROAD_apron_c", "concrete_flat"),
 )
 _NETWORK_PREFIXES = tuple(sorted({prefix for prefix, *_ in NETWORK_MATERIALS.values()}))
@@ -2057,11 +2071,11 @@ def _route_lanes(geo: TrackGeometry, ctx: UrbanContext) -> None:
 
 def _sidewalk_lines(
     geo: TrackGeometry, options: BuildOptions
-) -> tuple[list[np.ndarray], list[str]]:
-    """Municipal sidewalk lines (AC XZ) within the network radius of the route, and their
-    credit lines (`geo.sidewalks`; failing soft)."""
+) -> tuple[list[np.ndarray], list[np.ndarray], list[str]]:
+    """Municipal sidewalk lines (AC XZ) within the network radius of the route, those of the
+    asphalt multi-use paths, and their credit lines (`geo.sidewalks`; failing soft)."""
     if not options.municipal_sidewalks or geo.region != "na":
-        return [], []
+        return [], [], []
     names = ["oakville"] + (["burlington"] if "burlington" in options.municipal_buildings else [])
     ll = _route_lonlat(geo, step=20)
     pad = (options.network_options.radius_m + 60.0) / 111_320.0
@@ -2075,19 +2089,23 @@ def _sidewalk_lines(
              float(p[:, 0].max() + lon_pad), float(p[:, 1].max() + lat_pad))
         )  # fmt: skip
     lines: list[np.ndarray] = []
+    paths: list[np.ndarray] = []
     credits: list[str] = []
     for name in names:
         src = SIDEWALK_SOURCES[name]
+        asphalt: list[np.ndarray] = []
         try:
-            got = fetch_sidewalks(src, boxes, cache_dir=options.cache_dir, offline=options.offline)
+            got = fetch_sidewalks(src, boxes, cache_dir=options.cache_dir,
+                                  offline=options.offline, paths=asphalt)  # fmt: skip
         except (SourceError, *_DATA_ERRORS) as e:
             warnings.warn(f"{src.title} unavailable ({_short(e)}); OSM and rules decide the "
                           "sidewalks", stacklevel=2)  # fmt: skip
             continue
-        if got:
+        if got or asphalt:
             lines += [_xz(geo.projection, g) for g in got]
+            paths += [_xz(geo.projection, g) for g in asphalt]
             credits.append(src.attribution)
-    return lines, credits
+    return lines, paths, credits
 
 
 def _route_section(geo: TrackGeometry, walks: SidewalkIndex | None) -> None:
@@ -2104,16 +2122,18 @@ def _route_section(geo: TrackGeometry, walks: SidewalkIndex | None) -> None:
     for e in route.edges:
         dirs.setdefault(int(e.way), int(e.dir))
     along = np.array([dirs.get(int(w), 1) > 0 for w in geo.way_id.tolist()])
-    municipal = None
+    municipal = paths = None
     if walks:
         # No far probe on a divided road's median side (the other carriageway's sidewalk).
-        one = np.asarray(geo.oneway) != 0 if len(geo.oneway) == len(m) else np.zeros(len(m), bool)
-        far = (~one, True) if geo.driving_side == "right" else (True, ~one)
+        flow = np.asarray(geo.oneway) if len(geo.oneway) == len(m) else np.zeros(len(m))
+        flow = flow if geo.driving_side == "right" else -flow
+        far = (flow <= 0, flow >= 0)
         municipal = walks.sides(m.centre[:, [0, 2]], m.left[:, [0, 2]], m.half_width, far)
+        paths = walks.path_sides(m.centre[:, [0, 2]], m.left[:, [0, 2]], m.half_width, m.s, far)
     left, right = walk_sides(tags, along, urban, municipal, m.s)
     walk_w = np.array([sidewalk_width(t.get("highway", "")) for t in tags])
-    geo.section = RouteSection(urban, left, right, walk_w)
-    m.shoulder = np.where(urban, section_width(walk_w), m.shoulder)
+    geo.section = RouteSection(urban, left, right, walk_w, paths, m.s)
+    m.shoulder = np.where(urban, geo.section.width(), m.shoulder)
 
 
 def _xz(projection: LocalProjection, lonlat: np.ndarray) -> np.ndarray:
@@ -2240,6 +2260,7 @@ def _network(
     crossings: Sequence[OsmNode] = (),
     seen: Sequence[SignSeen] = (),
     photo_roads: PhotoRoads | None = None,
+    lights: SignalArms | None = None,
 ) -> RoadNetwork:
     """Side roads, junctions and roundabouts around the route (`geometry.network`)."""
     proj = geo.projection
@@ -2305,9 +2326,32 @@ def _network(
         walks=walks,
         width_fix=width_fix,
         signs_seen=seen,
+        lights=lights,
+        fixes=[
+            ControlFix(tuple(_xz(proj, np.array([[c.lon, c.lat]]))[0]), c.control, c.node)
+            for c in options.corrections
+        ],
         route_lanes=geo.lane_layout,
         photo_roads=photo_roads,
     )
+
+
+_BUSY = ("motorway", "trunk", "primary", "secondary", "tertiary")
+
+
+def _busy_junctions(osm: NetworkData, projection: LocalProjection) -> np.ndarray:
+    """(K, 2) XZ of the nodes where three or more pieces of road meet, one of them at least a
+    collector: where traffic lights can be."""
+    pieces: dict[int, int] = defaultdict(int)
+    busy: dict[int, tuple[float, float]] = {}
+    for w in osm.ways:
+        kind = w.tags.get("highway", "").removesuffix("_link")
+        for k, n in enumerate(w.nodes):
+            pieces[n] += 1 if k in (0, len(w.nodes) - 1) else 2
+            if kind in _BUSY:
+                busy[n] = tuple(w.lonlat[k])
+    at = [p for n, p in busy.items() if pieces[n] >= 3]
+    return _xz(projection, np.array(at)) if at else np.zeros((0, 2))
 
 
 def _off_driveways(
@@ -2397,7 +2441,8 @@ def _lawn_zone(geo: TrackGeometry, net: RoadNetwork | None) -> shapely.Geometry:
             quads = shapely.polygons(np.stack([a[:-1], a[1:], b[1:], b[:-1]], axis=1))
             parts += list(shapely.make_valid(quads[urb[:-1] & urb[1:]]))
     if net is not None:
-        parts += [net.urban_bands[k] for k in ("boulevard", "walk") if k in net.urban_bands]
+        parts += [net.urban_bands[k] for k in ("boulevard", "walk", "path")
+                  if k in net.urban_bands]
         parts += net.islands
     return shapely.union_all(parts) if parts else shapely.Polygon()
 
@@ -3048,7 +3093,7 @@ def _street_objects(geo: TrackGeometry, plan: FurniturePlan, surface: DrivableSu
     (geometry.street_plan). `surface`: what posts keep off, only up to the curb."""
     net = sc.network
     streets = streets_of(
-        geo.model, ways, geo.way_id, net, geo.urban, _town_at(sc), geo.oneway
+        geo.model, ways, geo.way_id, net, geo.urban, _town_at(sc), geo.oneway, geo.section
     )
     sc.street = {"streets": streets, "surface": surface}
     sc.street["stats"] = plan_street_objects(
@@ -3056,8 +3101,11 @@ def _street_objects(geo: TrackGeometry, plan: FurniturePlan, surface: DrivableSu
         covered=lidar.covered if lidar is not None else None,
         dense=lidar.dense if lidar is not None else None,
         medians=net.medians if net is not None else (),
-        walks=net.urban_bands.get("walk") if net is not None else None,
+        walks=walk_area(net.urban_bands) if net is not None else None,
         keep_off=_driveway_area(net), junctions=net.junction_xz if net is not None else None,
+        houses=[p for p in (_footprint_polygon(fp, geo.projection) for fp in (
+            sc.footprints.footprints if sc.footprints is not None else ()))
+            if p is not None and not p.is_empty],
     )  # fmt: skip
 
 
@@ -3066,11 +3114,12 @@ def _detail_street(geo: TrackGeometry, sc: _Scenery, roads: RoadMeshes) -> None:
     m = geo.model
     net = sc.network
     paved = corridor_polygon(m, m.outer)
-    walk = list(roads.urban.get("sidewalk", ()))
+    walk = [*roads.urban.get("sidewalk", ()), *roads.urban.get("path", ())]
     if net is not None:
         if not net.paved.is_empty:
             paved = shapely.union(paved, net.paved)
-        walk += [p.mesh for p in net.urban_pieces if p.name.startswith("1ROAD_sw_net")]
+        walk += [p.mesh for p in net.urban_pieces
+                 if p.name.startswith(("1ROAD_sw_net", "1ROAD_pt_net"))]  # fmt: skip
     flat = [shapely.polygons(w.positions[:, [0, 2]][w.triangles]) for w in walk if w is not None]
     walks = shapely.union_all(np.concatenate(flat), grid_size=0.01) if flat else shapely.Polygon()
     places = [p.mesh for p in sc.places.meshes if p.name.startswith(
@@ -3163,7 +3212,8 @@ def _street_trees(geo: TrackGeometry, ground, options, track_id: str, sc: _Scene
     net, surface = sc.network, (sc.street or {}).get("surface")
     if surface is None:
         surface = DrivableSurface.build(
-            geo.model, oneway=geo.oneway, net=net, driving_side=geo.driving_side
+            geo.model, oneway=geo.oneway, net=net, driving_side=geo.driving_side,
+            section=geo.section,
         )
         surface = street_surface(surface, net.urban_bands if net is not None else {})
     houses = [b.polygon for b in sc.buildings]
@@ -3176,7 +3226,7 @@ def _street_trees(geo: TrackGeometry, ground, options, track_id: str, sc: _Scene
         houses += sc.roadside.plan.fence_area()
         low_leaves = sc.roadside.low_leaves(lidar.covered) if lidar is not None else None
     houses = [p for p in houses if p is not None and not p.is_empty]
-    walks = net.urban_bands.get("walk") if net is not None else None
+    walks = walk_area(net.urban_bands) if net is not None else None
     clear = options.verge_m + TREE_WALL_MARGIN_M
     sc.trees, stats = refine_trees(
         sc.trees, (sc.street or {}).get("streets", ()), surface,
@@ -3689,10 +3739,10 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             ends = options.area.plan.ends
         geo = prepare_geometry(route, options, ends)
         geo.area = options.area
-        walks, walk_credits = _sidewalk_lines(geo, options)
-        urban_ctx = _urban_context(geo, osm_net, walks)
+        walks, bike_paths, walk_credits = _sidewalk_lines(geo, options)
+        urban_ctx = _urban_context(geo, osm_net, [*walks, *bike_paths])
         _route_lanes(geo, urban_ctx)
-        walk_index = SidewalkIndex(walks) if walks else None
+        walk_index = SidewalkIndex(walks, bike_paths) if walks or bike_paths else None
         _route_section(geo, walk_index)
         t_aerial = time.perf_counter()
         aerial = _aerial(geo, options)
@@ -3731,7 +3781,21 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             mly = _mapillary_layer(_route_lonlat(geo), options)
         street_items: list[StreetItem] = []
         net: RoadNetwork | None = None
+        lidar: LidarDetail | None = None
+        lidar_args = {"offline": options.offline, "reader": options.lidar_reader}
+        lidar_cache = Path(options.cache_dir or default_cache_dir())
+        lights: SignalArms | None = None
+        if options.area is None:
+            # Hook: lidar point clouds (geometry.lidar_detail); None = off, no coverage or failed.
+            progress("Reading the lidar point clouds", 0.27)
+            lidar = open_lidar(geo.model, geo.projection, lidar_cache, options.lidar,
+                               **lidar_args)  # type: ignore[arg-type]  # fmt: skip
+            lights = lidar.signal_arms() if lidar is not None else None
         if osm_net is not None and options.network:
+            if options.area is not None:  # its lidar follows the streets the network builds
+                progress("Looking for traffic lights in the lidar", 0.27)
+                lights = junction_lights(_busy_junctions(osm_net, geo.projection), geo.projection,
+                                         lidar_cache, options.lidar, **lidar_args)  # fmt: skip
             progress("Building side roads, junctions and roundabouts", 0.3)
             photo_fix = side_width_fn(aerial, edge_fix) if edge_fix is not None else None
 
@@ -3744,19 +3808,17 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 geo, osm_net, ends, options, urban_ctx, walk_index, width_fix,
                 crossings=_crossing_nodes(feats) if options.furniture else (),
                 seen=signs_seen(mly[0], geo.projection) if mly is not None else (),
-                photo_roads=photo_roads,
+                photo_roads=photo_roads, lights=lights,
             )  # fmt: skip
             geo.model = net.model  # heights moved onto roundabout planes
         m = geo.model
         area = options.area if net is not None else None  # free roam (geometry.area)
         near_model = area.make_tour(net) if area is not None else m  # "near the road" is this
-        # Hook: lidar point clouds (geometry.lidar_detail); None = off, no coverage or failed.
-        progress("Reading the lidar point clouds", 0.33)
-        lidar: LidarDetail | None = open_lidar(
-            near_model, geo.projection, Path(options.cache_dir or default_cache_dir()),
-            options.lidar,
-            offline=options.offline, reader=options.lidar_reader,  # type: ignore[arg-type]
-        )  # fmt: skip
+        del lights
+        if options.area is not None:
+            progress("Reading the lidar point clouds", 0.33)
+            lidar = open_lidar(near_model, geo.projection, lidar_cache, options.lidar,
+                               **lidar_args)  # type: ignore[arg-type]  # fmt: skip
         terrain_fn = _terrain_height_fn(geo)
         if lidar is not None:
             terrain_fn = lidar.terrain_fn(terrain_fn, near_model)
@@ -3913,7 +3975,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             progress("Parking cars", 0.67)
             sc.parked = parked_cars.for_build(
                 geo, sc, ground, wall_corridor, track_id,
-                walks=list(roads.urban.get("sidewalk", ())),
+                walks=[*roads.urban.get("sidewalk", ()), *roads.urban.get("path", ())],
                 seen=lidar.seen_cars if lidar is not None else None,
                 lap_lonlat=area.plan.loop_lonlat if area is not None else None,
                 single=options.traffic_cars,

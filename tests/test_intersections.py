@@ -172,6 +172,25 @@ def test_a_divided_roads_crosswalk_is_one_straight_line_with_the_stop_line_behin
     assert not any(isl.intersects(walk) for isl in net.islands)
 
 
+def test_corners_with_traffic_lights_are_concrete_between_the_crosswalks():
+    x = _only(_signalised_divided())
+    ground = ix.corner_ground(x)
+    road = shapely.union_all([lg.poly for a in x.arms for lg in a.legs])
+    road = road.union(shapely.box(-150, -14, 150, 0))  # with the median
+    corners = [p for p in shapely.get_parts(ground.difference(road.buffer(0.5))) if p.area > 20]
+    assert len(corners) == 4  # every corner, each in one piece
+    # Not on along the road past the corner, and only landings without traffic lights.
+    for a in x.arms:
+        end = a.origin + a.axis * (a.crosswalk_t + ix.CORNER_R_M + 0.5)
+        side = np.array([-a.axis[1], a.axis[0]])
+        assert not ground.intersects(shapely.LineString([end - side * 14, end + side * 14]))
+    x.kind = "stop"
+    assert ix.corner_ground(x).area < 0.8 * ground.area
+    for a in x.arms:
+        a.crosswalk_t = None
+    assert ix.corner_ground(x).is_empty
+
+
 def test_a_stop_line_reaches_the_curb_where_the_corner_widens_the_road():
     arm = next(a for a in _only(_signalised_divided()).arms if a.stop_t and not a.divided)
     plain = shapely.union_all(ix.stop_line_polygons(arm))
@@ -187,6 +206,21 @@ def test_a_stop_line_reaches_the_curb_where_the_corner_widens_the_road():
     # The arriving drivers' right only (- on the way out), never over the centre line.
     assert span(wide)[0] == pytest.approx(span(plain)[0] - ix.CORNER_WIDENS_M, abs=0.1)
     assert span(wide)[1] == pytest.approx(span(plain)[1], abs=0.01)
+
+
+def test_a_stop_line_goes_on_over_a_turn_lane_to_the_median():
+    arm = next(a for a in _only(_signalised_divided()).arms if a.stop_t and a.divided)
+    everywhere = shapely.box(-150, -150, 150, 150)
+    plain = shapely.union_all(ix.stop_line_polygons(arm, pavement=everywhere))
+    side = np.array([-arm.axis[1], arm.axis[0]])
+    v = (shapely.get_coordinates(plain) - arm.origin) @ side
+    inner = float(v.max())  # the median is on the arriving drivers' left
+    p = arm.origin + side * (inner + 1.75)
+    bay = shapely.LineString([p, p + arm.axis * 60]).buffer(1.75, cap_style="flat")
+    over = shapely.union_all(ix.stop_line_polygons(arm, pavement=everywhere, bays=bay))
+    u = (shapely.get_coordinates(over) - arm.origin) @ side
+    assert float(u.min()) == pytest.approx(float(v.min()), abs=0.01)
+    assert float(u.max()) == pytest.approx(inner + 3.4, abs=0.05)
 
 
 def test_a_crosswalk_mapped_farther_out_is_painted_there():

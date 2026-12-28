@@ -12,7 +12,7 @@ from driftmaps.mapcheck import surf
 from driftmaps.mapcheck.context import Ctx
 
 ROAD = r"^1ROAD_(c|net)\d"
-WALK = r"^1ROAD_(sw_net|walk_c)"
+WALK = r"^1ROAD_(sw_net|walk_c|pt_net|path_c)"
 LOT = r"^1ROAD_places|^places_(asphalt|turf|artturf|clay|rubber|water)"
 PROPS = r"^places_props"
 

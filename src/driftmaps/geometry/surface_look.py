@@ -335,6 +335,9 @@ def wear(
              for a, v in patches.items()})  # fmt: skip
 
 
+BETWEEN_M = 4.0  # half the widest ground between two carriageways that is one road's asphalt
+
+
 def _regions(
     streets: Sequence[Street], ages: dict[str, str], asphalt: shapely.Geometry,
     middles: Sequence[shapely.Geometry] = (),
@@ -353,8 +356,11 @@ def _regions(
                 streets[i].polygon())  # fmt: skip
     for (rank, key), group in by_street.items():
         poly = shapely.union_all(group)
-        own = poly.difference(taken)
         polys[(rank, key)] = poly
+        if len(group) > 1:  # the asphalt between a divided road's halves (turn lanes) is its own
+            between = poly.buffer(BETWEEN_M).buffer(-BETWEEN_M).intersection(asphalt)
+            poly = shapely.union_all([poly, between])
+        own = poly.difference(taken)
         parts[ages.get(key, "worn")].append(own)
         taken = taken.union(poly)
     left = [p for p in shapely.get_parts(asphalt.difference(taken.buffer(0.01)))
@@ -667,7 +673,8 @@ class SurfaceLook:
         if piece.material == "road":
             mesh = replace(mesh, uvs=mesh.uvs * (4.0 / TILE_M["asphalt"]))  # network: 4 m tiles
             return [replace(piece, name=name + tag, material=mat, texture=tex, mesh=m)
-                    for mat, tex, tag, m in self.road(mesh, "_dw" in name)]  # fmt: skip
+                    for mat, tex, tag, m in self.road(
+                        mesh, "_dw" in name or "_pt_" in name)]  # fmt: skip
         if name.startswith("1GRAVEL_net") and self.shoulder is not None:
             t = TILE_M["shoulder"]
             return [replace(piece, material="shoulder", texture="shoulder",

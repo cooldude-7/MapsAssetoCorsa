@@ -57,6 +57,7 @@ LOW_POLE_ROAD_M = 20.0  # farther off, a line under `LOW_POLE_M` is a yard's or 
 LOW_POLE_M = 11.0
 POLE_CLEAR_M = 0.6  # poles and lamp posts keep this off the drivable surface
 WALK_CLEAR_M = 0.15
+HOUSE_CLEAR_M = 0.5
 POLE_MOVE_M = 3.0  # and move at most this far for it, else they are dropped
 LAMP_MOVE_M = 5.5
 HOLE = (1.6, 7.0)  # a gap in a measured row, in lamp spacings, that is filled
@@ -92,11 +93,12 @@ def _is_lit(tags: Mapping[str, str], urban: bool, town: bool) -> bool:
 def streets_of(
     model, ways: Mapping[int, Mapping[str, str]], way_id: np.ndarray, network=None,
     urban: np.ndarray | None = None, town_at: Callable[[np.ndarray], bool] | None = None,
-    oneway: np.ndarray | None = None,
+    oneway: np.ndarray | None = None, section=None,
 ) -> list[Street]:  # fmt: skip
-    """The route first, then every paved side road."""
+    """The route first (`section`: its curbs, `geometry.streetscape.RouteSection`), then every
+    paved side road."""
 
-    def make(m, tags_at, urb, one) -> Street:
+    def make(m, tags_at, urb, one, edge=None) -> Street:
         xz = np.asarray(m.centre)[:, [0, 2]].astype(float)
         n = len(xz)
         town = np.zeros(n, bool)
@@ -107,12 +109,15 @@ def streets_of(
         urb = np.zeros(n, bool) if urb is None or len(urb) != n else np.asarray(urb, bool)
         lit = np.array([_is_lit(tags_at(i), bool(urb[i]), bool(town[i])) for i in range(n)], bool)
         hw = np.array([str(tags_at(i).get("highway", "")).removesuffix("_link") for i in range(n)])
-        return Street(xz, np.asarray(m.outer, float), lit, hw, one)
+        return Street(xz, np.asarray(m.outer if edge is None else edge, float), lit, hw, one)
 
     ids = np.asarray(way_id)
     have = len(ids) == len(model.s)
     one = oneway is not None and len(oneway) and float(np.mean(np.asarray(oneway) != 0)) > 0.5
-    out = [make(model, lambda i: (ways.get(int(ids[i])) or {}) if have else {}, urban, bool(one))]
+    # On a curbed street the lamps stand in the boulevard, not behind the sidewalk.
+    edge = None if section is None else np.where(section.urban, model.half_width, model.outer)
+    out = [make(model, lambda i: (ways.get(int(ids[i])) or {}) if have else {}, urban, bool(one),
+                edge)]  # fmt: skip
     for r in network.side_roads if network is not None else ():
         if r.paved and len(r.model.s) >= 2:
             out.append(make(r.model, lambda i, t=r.tags: t, r.urban, r.oneway != 0))
@@ -121,8 +126,10 @@ def streets_of(
 
 def street_surface(surface: DrivableSurface, bands: Mapping[str, shapely.Geometry]):
     """`surface` up to the curb: in town the drivable surface runs to the back of the sidewalk
-    (`network.urban_bands`), but posts and street trees stand in the grass behind the curb."""
-    strip = [g for k in ("boulevard", "walk") if (g := bands.get(k)) is not None]
+    (`network.urban_bands`), but posts and street trees stand in the grass behind the curb, as
+    the signs do (`surface.signs`: without the route's boulevards)."""
+    surface = surface.signs
+    strip = [g for k in ("boulevard", "walk", "path") if (g := bands.get(k)) is not None]
     if not strip or all(g.is_empty for g in strip):
         return surface
     out = copy.copy(surface)
@@ -180,10 +187,12 @@ def plan_street_objects(
     walks: shapely.Geometry | None = None,
     keep_off: shapely.Geometry | None = None,
     junctions: np.ndarray | None = None,
+    houses: Sequence[shapely.Geometry] = (),
 ) -> dict[str, int]:  # fmt: skip
     """Replace the plan's poles, wires and lights (module docs), in place; returns counts.
     `covered(xz)`: the survey saw the place; `dense(xz)`: well enough to trust an empty spot;
-    `walks`: sidewalks; `keep_off`: driveways; `junctions` (K, 2)."""
+    `walks`: sidewalks; `keep_off`: driveways; `junctions` (K, 2); `houses`: buildings, which
+    nothing stands in."""
     stats: Counter = Counter()
 
     def seen(xz: np.ndarray) -> np.ndarray:
@@ -193,12 +202,16 @@ def plan_street_objects(
 
     if walks is not None:
         shapely.prepare(walks)
+    house_tree = shapely.STRtree(list(houses)) if len(houses) else None
 
     def room(q: np.ndarray) -> np.ndarray:
-        """Distance to the road, 0 on a sidewalk."""
+        """Distance to the road, 0 on a sidewalk and in a house."""
         d = surface.distance(q)
         if walks is not None:
             d[shapely.dwithin(walks, shapely.points(q), WALK_CLEAR_M)] = 0.0
+        if house_tree is not None:
+            at = np.atleast_1d(shapely.points(q))
+            d[house_tree.query(at, predicate="dwithin", distance=HOUSE_CLEAR_M)[0]] = 0.0
         return d
 
     items = list(plan.items)

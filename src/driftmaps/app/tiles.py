@@ -25,7 +25,7 @@ import math
 import re
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
@@ -200,6 +200,34 @@ def _api_way(w: dict) -> dict:
 
 
 Poster = Callable[[str], bytes]
+
+
+JUNCTION_CLICK_M = 60.0  # a click this far from an intersection still means it
+_NO_STREET = frozenset({"service", "track", "footway", "path", "cycleway", "steps", "pedestrian"})
+
+
+def nearest_junction(datas: Iterable[_TileData], lat: float, lon: float) -> dict | None:
+    """{lat, lon, node, name} of the intersection of streets nearest to a click, or None."""
+    ways = {w["id"]: w for d in datas for w in d.ways if w["tags"].get("highway") not in _NO_STREET}
+    ends: dict[int, int] = defaultdict(int)
+    names: dict[int, list[str]] = defaultdict(list)
+    at: dict[int, tuple[float, float]] = {}
+    for w in ways.values():
+        name = w["tags"].get("name") or w["tags"].get("ref") or ""
+        for k, (n, p) in enumerate(zip(w["nodes"], w["geom"], strict=True)):
+            ends[n] += 1 if k in (0, len(w["nodes"]) - 1) else 2
+            at[n] = p
+            if name and name not in names[n]:
+                names[n].append(name)
+    kx = 111_200.0 * math.cos(math.radians(lat))
+
+    def away(n: int) -> float:
+        return math.hypot((at[n][0] - lon) * kx, (at[n][1] - lat) * 111_200.0)
+
+    node = min((n for n, k in ends.items() if k >= 3), key=away, default=None)
+    if node is None or away(node) > JUNCTION_CLICK_M:
+        return None
+    return {"lat": at[node][1], "lon": at[node][0], "node": node, "name": " / ".join(names[node])}
 
 
 class TileStore:

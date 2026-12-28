@@ -4,7 +4,9 @@ and the municipal sidewalk fetcher (`geo.sidewalks`)."""
 
 from __future__ import annotations
 
+import itertools
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -25,6 +27,9 @@ from driftmaps.geometry.streetscape import (
     CURB_REVEAL_M,
     DEPRESSED_CURB_M,
     GUTTER_M,
+    PATH_BESIDE_M,
+    PATH_M,
+    PathSide,
     RouteSection,
     SidewalkIndex,
     UrbanContext,
@@ -34,6 +39,7 @@ from driftmaps.geometry.streetscape import (
     sidewalk_sides,
     smooth_runs,
     tag_context,
+    urban_bands,
     walk_sides,
 )
 
@@ -108,6 +114,12 @@ def test_walk_sides_precedence():
     left, right = walk_sides(tagged, np.zeros(n, bool), urban, None, s)
     assert left.all() and not right.any()  # driven against the way: its right is our left
     assert not walk_sides(collector, np.ones(n, bool), ~urban, None, s)[0].any()
+    # One half of a divided road has it on the right of its traffic, driven against it too.
+    half = [{"highway": "secondary", "oneway": "yes"}] * n
+    left, right = walk_sides(half, np.ones(n, bool), urban, None, s)
+    assert right.all() and not left.any()
+    left, right = walk_sides(half, np.zeros(n, bool), urban, None, s)
+    assert left.all() and not right.any()
 
 
 def test_sidewalk_index_sides():
@@ -116,6 +128,53 @@ def test_sidewalk_index_sides():
     left = np.tile([0.0, 1.0], (8, 1))  # left = +z here
     lt, rt = idx.sides(xz, left, np.full(8, 3.5))
     assert lt.all() and not rt.any()
+
+
+def test_an_asphalt_path_is_told_from_the_sidewalk_beside_it():
+    xz = np.stack([np.arange(0.0, 300.0, 2.0), np.zeros(150)], axis=1)
+    left, hw, s = np.tile([0.0, 1.0], (150, 1)), np.full(150, 4.0), xz[:, 0]
+    path = np.array([[60.0, 8.0], [300.0, 8.0]])
+    walk = np.array([[180.0, 10.0], [300.0, 10.0]])
+    crossing = np.array([[20.0, -7.0], [20.0, -60.0]])  # another street's path
+    lt, rt = SidewalkIndex([walk], [path, crossing]).path_sides(xz, left, hw, s)
+    assert lt.alone[(s > 70) & (s < 170)].all() and lt.beside[s > 190].all()
+    assert not lt.shift.any()
+    wide = [np.array([[60.0, 12.0], [300.0, 12.0]])]  # its middle 8 m off the curb
+    assert SidewalkIndex([], wide).path_sides(xz, left, hw, s)[0].shift[-1] == 4.5
+    assert not (lt.alone | lt.beside)[s < 50].any() and not (rt.alone | rt.beside).any()
+    # A walkway that wanders off, one far away, and one behind a sidewalk are not the road's.
+    cases = (([[60.0, 6.0], [140.0, 25.0]], []), ([[60.0, 15.0], [300.0, 15.0]], []),
+             ([[60.0, 13.0], [300.0, 13.0]], [walk + [-120.0, -3.0]]))  # fmt: skip
+    for line, near in cases:
+        got = SidewalkIndex(near, [np.array(line)]).path_sides(xz, left, hw, s)[0]
+        assert not (got.alone | got.beside)[s < 178].any(), line
+    # The strip widens for the path, the same on both sides, and the sidewalk moves outwards.
+    no = np.zeros(150, bool)
+    sec = RouteSection(~no, s > 100, no, np.full(150, 1.5), (lt, rt), s)
+    assert not sec.walk_left[(s > 70) & (s < 170)].any() and sec.walk_left[s > 190].all()
+    assert sec.path_left[s > 190] == pytest.approx(PATH_BESIDE_M) and not sec.path_right.any()
+    assert sec.width()[0] == pytest.approx(section_width(1.5))
+    assert sec.width()[-1] == pytest.approx(section_width(1.5) + PATH_BESIDE_M)
+
+
+def test_bands_with_a_path():
+    base = shapely.box(0, 0, 200, 8)
+    beside, alone = shapely.box(100, 8, 200, 20), shapely.box(0, -20, 100, 0)
+    out = urban_bands(base, shapely.Polygon(), paths={0.0: (beside, alone)})
+    at = {k: (shapely.contains_xy(out[k], 150.0, 8 + 2.38 + 1.0),
+              shapely.contains_xy(out[k], 150.0, 8 + 2.38 + PATH_BESIDE_M + 0.7),
+              shapely.contains_xy(out[k], 50.0, -(2.38 + PATH_M - 0.2)),
+              shapely.contains_xy(out[k], 50.0, 8 + 2.38 + 0.7))
+          for k in ("walk", "path")}  # fmt: skip
+    assert at == {"walk": (False, True, False, True), "path": (True, False, True, False)}
+    for a, b in itertools.combinations(out.values(), 2):
+        assert a.intersection(b).area < 0.05
+    out = urban_bands(base, shapely.Polygon(), paths={3.0: (beside, alone)})  # a wide boulevard
+    y = 8 + 2.38 + 3.0
+    assert shapely.contains_xy(out["boulevard"], 150.0, y - 0.1)
+    assert shapely.contains_xy(out["path"], 150.0, y + 0.1)
+    for a, b in itertools.combinations(out.values(), 2):
+        assert a.intersection(b).area < 0.05
 
 
 def _straight(n: int = 120, hw: float = 4.0, shoulder: float = 1.0) -> RoadModel:
@@ -137,17 +196,27 @@ def test_route_urban_section_meshes():
     class Keep:  # the network's masks: a driveway curb cut at x = 80..86 on the left
         cut_left = np.zeros(n - 1, bool)
         cut_left[80:86] = True
+        hard_right = np.zeros(n - 1, bool)  # concrete to the curb at a corner, x = 100..110
+        hard_right[100:110] = True
 
     meshes = build_road_meshes(model, chunk_m=50.0, section=sec, keep=Keep())
     for key in ("curb", "boulevard", "sidewalk", "apron"):
         assert any(m is not None for m in meshes.urban[key]), key
+    assert not any(m is not None for m in meshes.urban["path"])
     curb = np.concatenate([m.positions for m in meshes.urban["curb"] if m is not None])
     # The curb rises 150 mm over its sloped face, and only on the urban stretch.
     assert curb[:, 0].min() >= 39.0 and curb[:, 1].max() == pytest.approx(CURB_REVEAL_M)
     in_cut = (curb[:, 0] > 81.5) & (curb[:, 0] < 84.5) & (curb[:, 2] < 0)  # left = -z here
     assert in_cut.any() and curb[in_cut, 1].max() == pytest.approx(DEPRESSED_CURB_M)
     walk = np.concatenate([m.positions for m in meshes.urban["sidewalk"] if m is not None])
-    assert (walk[:, 2] < 0).all()  # a sidewalk on the left (-z) only
+    corner = walk[walk[:, 2] > 0]  # a sidewalk on the left (-z) only, but for the corner
+    assert corner[:, 0].min() == 100.0 and corner[:, 0].max() == 110.0
+    grass = [m for m in meshes.urban["boulevard"] if m is not None]
+    mid = [m.positions[m.triangles].mean(axis=1) for m in grass]
+    mid = np.concatenate(mid)
+    o = section_offsets(1.5)[0]
+    strip = (mid[:, 2] > 4.0 + o[3]) & (mid[:, 2] < 4.0 + o[4])
+    assert strip.any() and not ((mid[strip, 0] > 100) & (mid[strip, 0] < 110)).any()
     # No gravel on the urban stretch; the terrain meets the lifted outer edge.
     gravel = np.concatenate([m.positions for m in meshes.gravel if m is not None])
     assert gravel[:, 0].max() <= 41.0
@@ -253,13 +322,24 @@ def test_oakville_sidewalks_fetch_filters_and_caches(tmp_path):
         return {"features": [
             {"attributes": {"OBJECTID": 1, "ASSET_TYPE": "Sidewalk"},
              "geometry": {"paths": [[[-79.762, 43.4317], [-79.7623, 43.4319]]]}},
+            {"attributes": {"OBJECTID": 3, "ASSET_TYPE": "Multi-use", "SURFACE_TYPE": "Asphalt"},
+             "geometry": {"paths": [[[-79.761, 43.4317], [-79.7613, 43.4319]]]}},
+            # "Concrete", but with a sidewalk (1) beside it: asphalt as well; alone it is not.
+            {"attributes": {"OBJECTID": 4, "ASSET_TYPE": "Multi-use", "SURFACE_TYPE": "Concrete"},
+             "geometry": {"paths": [[[-79.76198, 43.4317], [-79.76228, 43.4319]]]}},
+            {"attributes": {"OBJECTID": 5, "ASSET_TYPE": "Multi-use", "SURFACE_TYPE": "Concrete"},
+             "geometry": {"paths": [[[-79.7605, 43.4317], [-79.7608, 43.4319]]]}},
             {"attributes": {"OBJECTID": 2, "ASSET_TYPE": "Road Crossing"},
              "geometry": {"paths": [[[-79.762, 43.4317], [-79.7621, 43.4318]]]}},
         ]}  # fmt: skip
 
     box = (-79.7625, 43.4310, -79.7600, 43.4330)
     lines = fetch_sidewalks(OAKVILLE_SIDEWALKS, [box], cache_dir=tmp_path, get_json=fake)
-    assert len(lines) == 1 and lines[0].shape == (2, 2)  # the road crossing is left out
+    assert len(lines) == 4 and lines[0].shape == (2, 2)  # the road crossing is left out
+    paths = []  # the path paved for bicycles, on its own
+    assert len(fetch_sidewalks(OAKVILLE_SIDEWALKS, [box], cache_dir=tmp_path, offline=True,
+                               paths=paths)) == 2  # fmt: skip
+    assert [p[0, 0] for p in paths] == [-79.761, -79.76198]
     again = fetch_sidewalks(OAKVILLE_SIDEWALKS, [box], cache_dir=tmp_path, offline=True)
     assert len(calls) == 1 and np.allclose(again[0], lines[0])
     outside = (-80.5, 43.0, -80.4, 43.1)  # outside Oakville: never asked
@@ -313,3 +393,37 @@ def test_far_probe_finds_a_sidewalk_behind_a_wide_boulevard_but_not_across_a_med
     assert left.all() and right.all()
     left, right = idx.sides(xz, left_dir, hw, far=(False, True))  # left is the median
     assert not left.any() and right.all()
+
+
+def test_route_meshes_with_a_path():
+    """Asphalt next to the boulevard, concrete outside it, and no gap or overlap up to the
+    outer edge, also where the path begins (s = 60) and the sidewalk ends (s = 90)."""
+    n = 120
+    model = _straight(n)
+    on = np.arange(n) >= 60
+    walk = np.arange(n) < 90
+    no = np.zeros(n, bool)
+    paths = (PathSide(on & walk, on & ~walk, np.where(on, 3.0, 0.0)),
+             PathSide(no, no, np.zeros(n)))  # fmt: skip
+    sec = RouteSection(~no, walk, no, np.full(n, 1.5), paths, model.s)
+    model.shoulder = sec.width()
+    masks = SimpleNamespace()  # a curbed road has no gravel, which only a masked one may lack
+    urban = build_road_meshes(model, chunk_m=50.0, section=sec, keep=masks).urban
+
+    def area(key: str) -> shapely.Geometry:
+        return shapely.union_all(np.concatenate([
+            shapely.polygons(m.positions[:, [0, 2]][m.triangles])
+            for m in urban[key] if m is not None]))  # fmt: skip
+
+    def width(geom, x: float) -> float:  # on the left (-z)
+        return geom.intersection(shapely.LineString([(x, 0), (x, -30)])).length
+
+    path, concrete = area("path"), area("sidewalk")
+    assert width(path, 30.5) == 0 and width(concrete, 30.5) == pytest.approx(1.5, abs=0.01)
+    assert width(path, 75.5) == pytest.approx(PATH_BESIDE_M, abs=0.01)
+    assert width(concrete, 75.5) == pytest.approx(1.5, abs=0.01)
+    assert width(path, 110.5) == pytest.approx(PATH_M, abs=0.01) and width(concrete, 110.5) == 0
+    everything = [area(k) for k in ("curb", "boulevard", "sidewalk", "path")]
+    for x in (30.5, 59.5, 61.5, 75.5, 88.5, 89.5, 90.5, 110.5):
+        outer = float(np.interp(x, model.s, model.shoulder))
+        assert sum(width(g, x) for g in everything) == pytest.approx(outer, abs=0.02), x

@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="style.css">
   <script defer src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script defer src="area.js"></script><!-- free roam -->
+  <script defer src="lights.js"></script><!-- fix traffic lights -->
   <script type="module" src="app.js"></script>
 </head>
 <body>
@@ -357,6 +358,9 @@
                  placeholder="Search a road or town  ( / )" aria-label="Search for a place">
           <ul id="search-results" class="search-results" role="listbox" hidden></ul>
         </div>
+        <button id="fix-lights" class="btn small map-tool" type="button" aria-pressed="false"
+                title="Tell the app which intersections really have traffic lights">Fix traffic lights</button>
+        <div id="fix-banner" class="map-banner" hidden>Click an intersection and say what is really there. Press Esc to stop.</div>
         <div id="map-mode" class="map-banner" hidden>Click the map to add a point in between. Press Esc to stop.</div>
         <div id="map-busy" class="map-busy" hidden><span class="spinner" aria-hidden="true"></span>Finding the road…</div>
         <div id="roads-chip" class="map-chip" role="status" aria-live="polite" hidden>

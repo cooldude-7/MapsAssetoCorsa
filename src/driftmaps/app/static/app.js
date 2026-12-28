@@ -1779,6 +1779,10 @@ function onMapClick(e) {
   if (target && target.closest && target.closest(".tbt-arrow")) return;
   if (Date.now() - state.lastDragEnd < 300) return;
   closeSearch();
+  if (state.lights.active()) {
+    state.lights.onClick(e);
+    return;
+  }
   if (state.mode === "tbt") {
     tbtClick(e);
     return;
@@ -4575,6 +4579,7 @@ async function deleteTrack(t) {
  * ---------------------------------------------------------------------------------------- */
 
 function onKeyDown(e) {
+  if (e.key === "Escape" && state.lights.cancel()) return;
   if (e.key === "Escape" && state.mode === "area" && state.area.cancel()) return; // free roam
   if (e.key === "Escape" && state.waypointMode) {
     setWaypointMode(false);
@@ -4730,10 +4735,12 @@ function boot() {
       updateBuildPanel();
     },
   });
+  state.lights = window.acmgLights.create({ $, h, api, toast, getMap: () => state.map });
   setMapStyle(initialStyleKey());
   bindUi();
   initMap();
   state.area.bind();
+  state.lights.bind();
   applyModeUi();
   if (state.mode === "quick") restorePins();
   loadOptions();

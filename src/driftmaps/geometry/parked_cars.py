@@ -568,7 +568,8 @@ def for_build(geo, sc, ground, reachable: shapely.Geometry, seed: object, *,
     from driftmaps.geometry.walls import corridor_polygon
 
     m, net = geo.model, sc.network
-    walks = [*walks, *(p.mesh for p in net.urban_pieces if p.name.startswith("1ROAD_sw_net"))]
+    walks = [*walks, *(p.mesh for p in net.urban_pieces if p.name.startswith(
+        ("1ROAD_sw_net", "1ROAD_pt_net")))]  # fmt: skip
     flat = [shapely.polygons(w.positions[:, [0, 2]][w.triangles]) for w in walks if w is not None]
     walk = shapely.union_all(np.concatenate(flat), grid_size=0.01) if flat else _NONE
     road = shapely.union_all([corridor_polygon(m, m.outer), net.paved, walk.buffer(0.25)])

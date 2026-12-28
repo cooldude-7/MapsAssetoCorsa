@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from driftmaps import corrections
 from driftmaps.ac.scene import (
     MARKER_FILE,
     TrackFolderError,
@@ -419,6 +420,7 @@ class BuildRunner:
             models=req.models,
             parked_cars=req.parked_cars,
             traffic_cars=req.traffic_cars and req.parked_cars,
+            corrections=tuple(corrections.load(self.settings.data_dir)),
             progress=progress,
         )
         build_fn = self.build_fn or build_mod.build_track

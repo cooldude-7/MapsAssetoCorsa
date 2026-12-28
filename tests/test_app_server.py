@@ -1314,6 +1314,36 @@ def test_tracks_built_at_from_marker(env, forks_route):
     assert tracks[0]["track_id"] == "dm_stamped"  # newest first
 
 
+def test_fixing_an_intersection(env, overpass):
+    """A click finds the crossing of streets, and what the user says of it stays."""
+    ways = env.client.post("/api/roads", {"tiles": [ROUTE_TILE]})[1]
+    streets = [w for w in ways["ways"] if w["highway"] not in ("service", "track", "footway")]
+    ends: dict[int, int] = {}
+    for w in streets:
+        for k, n in enumerate(w["nodes"]):
+            ends[n] = ends.get(n, 0) + (1 if k in (0, len(w["nodes"]) - 1) else 2)
+    node = next(n for n, k in ends.items() if k >= 3)
+    lon, lat = ways["nodes"][str(node)]
+    status, at = env.client.post("/api/intersections/find", {"lat": lat + 5e-5, "lon": lon})
+    assert status == 200 and at["node"] == node and at["name"] and "control" not in at
+    assert env.client.get("/api/intersections")[1] == {"intersections": []}
+
+    status, body = env.client.post("/api/intersections", {**at, "control": "signal"})
+    assert status == 200 and body["intersections"] == [{**at, "control": "signal"}]
+    assert env.client.post("/api/intersections/find", {"lat": lat, "lon": lon})[1] == {
+        **at, "control": "signal"}  # fmt: skip
+    body = env.client.post("/api/intersections", {**at, "control": "none"})[1]
+    assert [f["control"] for f in body["intersections"]] == ["none"]
+    assert env.client.post("/api/intersections", {**at, "control": "auto"})[1] == {
+        "intersections": []}  # fmt: skip
+
+    assert env.client.post("/api/intersections/find", {"lat": "x"})[0] == 400
+    for bad in ({}, {**at, "control": "party"}, {**at, "node": "x", "control": "signal"},
+                {**at, "lat": 1e9, "control": "signal"}):  # fmt: skip
+        status, out = env.client.post("/api/intersections", bad)
+        assert status == 400 and out["error"], bad
+
+
 def test_a_refused_request_is_read_to_its_end(env):
     """An answer to a request whose body is still unread can be lost on Windows."""
     with socket.create_connection(("127.0.0.1", env.client.srv.port), timeout=10) as sock:

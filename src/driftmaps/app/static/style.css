@@ -1026,3 +1026,28 @@ kbd {
 .pc-meter .progress { margin-top: 4px; }
 .pc-actions { flex-wrap: wrap; margin-top: 8px; }
 .pc-box .ok-text { color: var(--ok); }
+
+/* "Fix traffic lights" */
+.map-tool { position: absolute; top: 14px; right: 54px; z-index: 2; box-shadow: var(--shadow); }
+.map-tool[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.fix-mark {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #15803d;
+  color: #fff;
+  font: 700 13px/1 inherit;
+  font-family: inherit;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+.fix-mark[data-kind="all_way"] { background: #b91c1c; }
+.fix-mark[data-kind="none"] { background: #475569; }
+.fix-popup .maplibregl-popup-content { background: var(--panel); color: var(--text); border-radius: 10px; padding: 12px; }
+.fix-popup .maplibregl-popup-close-button { color: var(--muted); font-size: 18px; padding: 0 6px; }
+.fix-box { display: flex; flex-direction: column; gap: 6px; min-width: 180px; }
+.fix-box strong { padding-right: 14px; }
+.fix-box .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#fix-banner { top: auto; bottom: 40px; }

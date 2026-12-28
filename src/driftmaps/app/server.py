@@ -514,6 +514,16 @@ def _parse_area(value: object):
     return spec
 
 
+def _parse_place(body: dict) -> tuple[float, float]:
+    out = []
+    for key, most in (("lat", 85.0), ("lon", 180.0)):
+        v = body.get(key)
+        if isinstance(v, bool) or not isinstance(v, int | float) or not abs(v) <= most:
+            raise ApiError(400, "Send lat and lon, in degrees.")
+        out.append(float(v))
+    return out[0], out[1]
+
+
 def _parse_path(value: object) -> list[int]:
     if not isinstance(value, list) or len(value) < 2:
         raise ApiError(400, "Send the route as path: a list of at least two road node ids.")
@@ -935,6 +945,56 @@ class App:
             "error": MAP_SERVERS_MESSAGE if error else None,
             "offline_hint": hint,
         }
+
+    # -- what the user says of intersections (driftmaps.corrections) -----------------------------
+
+    def intersections(self) -> dict:
+        from dataclasses import asdict
+
+        from driftmaps import corrections
+
+        return {"intersections": [asdict(f) for f in corrections.load(self.settings.data_dir)]}
+
+    def find_intersection(self, body: dict) -> dict:
+        """The intersection nearest to a click, with what the user said of it before."""
+        from driftmaps import corrections
+        from driftmaps.app.tiles import nearest_junction, tiles_for_box
+
+        lat, lon = _parse_place(body)
+        found, error = self.tiles.get(tiles_for_box(lat - 1e-3, lon - 1e-3, lat + 1e-3, lon + 1e-3))
+        at = nearest_junction(found.values(), lat, lon)
+        if at is None:
+            if error:
+                raise ApiError(502, MAP_SERVERS_MESSAGE)
+            raise ApiError(404, "No intersection there. Click right on one.")
+        for f in corrections.load(self.settings.data_dir):
+            if f.node == at["node"] or f.distance_m(at["lat"], at["lon"]) <= corrections.NEAR_M:
+                at["control"] = f.control
+        return at
+
+    def fix_intersection(self, body: dict) -> dict:
+        """Remember what stands at an intersection (`control` "auto": forget it)."""
+        from driftmaps import corrections
+
+        lat, lon = _parse_place(body)
+        node, name, control = body.get("node", 0), body.get("name", ""), body.get("control")
+        if isinstance(node, bool) or not isinstance(node, int) or not isinstance(name, str):
+            raise ApiError(400, "Bad request: node must be a number and name text.")
+        with self._lock:
+            fixes = corrections.load(self.settings.data_dir)
+            if control == "auto":
+                fixes = corrections.without(fixes, lat, lon)
+            else:
+                try:
+                    new = corrections.Correction(lat, lon, str(control), node, name[:120])
+                except ValueError as exc:
+                    raise ApiError(400, f"Bad request: {exc}.") from None
+                fixes = corrections.with_fix(fixes, new)
+            try:
+                corrections.save(self.settings.data_dir, fixes)
+            except OSError as exc:
+                raise ApiError(500, f"Couldn't save that: {exc}") from None
+        return self.intersections()
 
     def route_path(self, body: dict) -> dict:
         from driftmaps.geo.router import RouteError, route_from_path
@@ -1512,6 +1572,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, app.route(self._body()))
         elif key == ("POST", "roads", 1):
             self._json(200, app.roads(self._body()))
+        elif key == ("GET", "intersections", 1):
+            self._json(200, app.intersections())
+        elif key == ("POST", "intersections", 1):
+            self._json(200, app.fix_intersection(self._body()))
+        elif key == ("POST", "intersections", 2) and segs[1] == "find":
+            self._json(200, app.find_intersection(self._body()))
         elif key == ("POST", "route-path", 1):
             self._json(200, app.route_path(self._body()))
         elif key == ("POST", "profile", 1):
@@ -1554,6 +1620,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "settings",
                 "route",
                 "roads",
+                "intersections",
                 "route-path",
                 "profile",
                 "build",

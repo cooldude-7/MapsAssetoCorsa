@@ -129,6 +129,14 @@ def _unit(v) -> np.ndarray:
     return v / n if n > 1e-9 else np.array([1.0, 0.0])
 
 
+def _mid_of(poly: shapely.Polygon, q: np.ndarray, u: np.ndarray) -> np.ndarray:
+    """`q` moved across a median that runs along `u` to its middle."""
+    n = _left(u)
+    across = shapely.LineString([q - n * 20.0, q + n * 20.0]).intersection(poly)
+    part = min(shapely.get_parts(across), key=lambda g: g.distance(shapely.Point(q)), default=None)
+    return q if part is None or part.is_empty else np.array(part.centroid.coords[0])
+
+
 def _left(t: np.ndarray) -> np.ndarray:
     """Left of travel direction t in AC XZ (X east, Z south)."""
     return np.array([t[1], -t[0]])
@@ -257,7 +265,7 @@ class _Ctx:
                 cross = max(others, default=4.0)
                 pos = (np.asarray(j.xz, float) + minor.d * (cross + CORNER_GAP_M)
                        + _right(-minor.d) * (minor.half + CORNER_GAP_M))  # fmt: skip
-            order = sorted(names, key=lambda n: -max(highway_rank(a.highway) for a in arms
+            order = sorted(sorted(names), key=lambda n: -max(highway_rank(a.highway) for a in arms
                                                      if a.name == n))  # fmt: skip
             for n in order:
                 u = next(a.d for a in arms if a.name == n)
@@ -533,7 +541,7 @@ class _Ctx:
                 u = _unit(c - tip)
                 core = poly.buffer(-0.35)
                 for back in (1.2, 2.5, 4.0):
-                    q = tip + u * back
+                    q = _mid_of(poly, tip + u * back, u)
                     if core.contains(shapely.Point(q)):
                         self.add(SIGN_KEEP_RIGHT, q, -u, ref="median")
                         break

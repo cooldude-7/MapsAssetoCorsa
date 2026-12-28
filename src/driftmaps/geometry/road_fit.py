@@ -42,6 +42,7 @@ from scipy.spatial import cKDTree
 
 from driftmaps.geo.aerial import AerialError
 from driftmaps.geometry import lanes as lanes_mod
+from driftmaps.geometry import median_photo
 from driftmaps.geometry.lanes import LANE_LINE_WIDTH_M, PaintLine, RoadLanes
 from driftmaps.geometry.photo_road import (
     COL_M,
@@ -1477,6 +1478,19 @@ class PhotoRoads:
             return None
         kind, at, _ = read_crosswalk(px)
         return None if kind is None else (kind, float(t[0] + at))
+
+    def median_read(self, strip) -> median_photo.MedianRead | None:
+        """The median the photo shows along a `divided.Strip`, or None: not photographed, or
+        no asphalt beside it (the road was built later)."""
+        off = median_photo.offsets(float(strip.gap.max()) / 2.0 + median_photo.MARGIN_M + 3.0)
+        at = strip.mid[:, None, :] + strip.left[:, None, :] * off[None, :, None]
+        try:
+            px = np.asarray(self.ground.sample_at(at.reshape(-1, 2), RES_M), np.float64)
+        except AerialError:
+            return None
+        read = median_photo.follow(px.reshape(len(at), len(off), -1), off, strip.gap)
+        there = np.isfinite(read.left).mean() > 0.3 and read.asphalt > median_photo.ASPHALT_MIN
+        return read if there else None
 
     def median_parts(self, poly, kind: str) -> list[tuple[object, str]]:
         """A median (`divided.median_kind` by its width) as the photo shows it: bright

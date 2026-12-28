@@ -22,6 +22,7 @@ from driftmaps.geometry.lidar_objects import (
     find_objects,
     objects_from_scene,
 )
+from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.street_items import LIGHT_STREET, POLE_UTILITY, SIGN_STOP, StreetItem
 from driftmaps.geometry.street_lamps import draw_hydro_pole, draw_lamp
 from driftmaps.geometry.street_plan import (
@@ -30,8 +31,10 @@ from driftmaps.geometry.street_plan import (
     parse_ref,
     plan_street_objects,
     street_surface,
+    streets_of,
 )
 from driftmaps.geometry.street_trees import refine_trees, trunk_colliders
+from driftmaps.geometry.streetscape import RouteSection
 from driftmaps.geometry.vegetation import TreeSet, _choose_tiles
 
 ROAD = np.stack([np.arange(0.0, 301.0, 2.0), np.zeros(151)], 1)
@@ -336,6 +339,26 @@ def test_posts_stand_in_the_boulevard_not_on_the_walk():
     plan_street_objects(plan, [st], kerb, flat, walks=bands["walk"])
     z = np.array([it.position[2] for it in lights(plan)])
     assert len(z) >= 4 and (np.abs(z) < 6.2).sum() + (z < 0).sum() >= len(z)
+
+
+def test_lamps_stay_in_front_of_the_sidewalk_and_out_of_houses():
+    """On the driven road too, and a house by the road leaves no room for a post."""
+    n = len(ROAD)
+    model = RoadModel(s=ROAD[:, 0], centre=np.insert(ROAD, 1, 0.0, axis=1), half_width=4.0,
+                      shoulder=1.0, centre_line=False, bridge=False)  # fmt: skip
+    yes = np.ones(n, bool)
+    section = RouteSection(yes, yes, yes, np.full(n, 1.5))
+    model.shoulder = section.width()
+    streets = streets_of(model, {}, np.zeros(0), urban=yes, section=section)
+    kerb = street_surface(DrivableSurface.build(model, section=section), {})
+    plan = FurniturePlan()
+    plan_street_objects(plan, streets, kerb, flat)
+    z = np.array([abs(it.position[2]) for it in plan.items if it.kind == LIGHT_STREET])
+    assert len(z) >= 4 and (z > 4.63).all() and (z < 4.63 + 1.75).all()
+    house = [shapely.box(0, -20, 300, -4.7), shapely.box(0, 4.7, 300, 20)]
+    plan = FurniturePlan()
+    plan_street_objects(plan, streets, kerb, flat, houses=house)
+    assert not [it for it in plan.items if it.kind == LIGHT_STREET]
 
 
 def test_boulevard_trees_by_rule_only_without_a_survey():

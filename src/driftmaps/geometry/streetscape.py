@@ -23,6 +23,7 @@ boulevards are wide), then the rule; smoothed the same way, except that a stretc
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 import shapely
@@ -279,16 +280,21 @@ def section_lift(d: np.ndarray, sidewalk_m: float = SIDEWALK_LOCAL_M) -> np.ndar
 
 
 class SidewalkIndex:
-    """Municipal sidewalk lines (AC XZ) for asking which side of a road has one."""
+    """Municipal sidewalk lines (AC XZ) for asking which side of a road has one. `paths`: the
+    asphalt ones (multi-use paths), which count as sidewalks too."""
 
     PROBE_M = 4.0  # probe this far beyond the asphalt edge ...
     REACH_M = 3.5  # ... for a sidewalk line within this distance (0.5-7.5 m from the edge)
     FAR_M = 10.5  # and, where `far` allows it, here for one 7.5-13.5 m out (wide boulevards)
     FAR_REACH_M = 3.0
 
-    def __init__(self, lines: Sequence[np.ndarray] = ()) -> None:
+    def __init__(
+        self, lines: Sequence[np.ndarray] = (), paths: Sequence[np.ndarray] = ()
+    ) -> None:
+        self.concrete = SidewalkIndex(lines) if len(paths) else self
+        self.paths = SidewalkIndex(paths) if len(paths) else None
         pts = []
-        for line in lines:
+        for line in [*lines, *paths]:
             ln = shapely.LineString(np.asarray(line, np.float64))
             if ln.length > 0:
                 d = np.arange(0.0, ln.length + 1e-9, 2.0)
@@ -327,15 +333,141 @@ class SidewalkIndex:
             out.append(got)
         return out[0], out[1]
 
+    def path_sides(self, xz, left, half_width, s, far=(True, True)) -> list[PathSide]:
+        """[left, right]: where an asphalt path runs beside the road (stations at `s`), and
+        whether a concrete sidewalk runs along with it. A walkway that only comes near does not
+        count: the path keeps its distance to the road, within `PATH_FAR_M`, and no sidewalk
+        lies well inside it."""
+        n = len(xz)
+        s = np.asarray(s, np.float64)
+        if self.paths is None or n < 2:
+            return [PathSide(np.zeros(n, bool), np.zeros(n, bool), np.zeros(n)) for _ in range(2)]
+        out = []
+        hits = zip(self.paths.sides(xz, left, half_width, far),
+                   self.concrete.sides(xz, left, half_width, far),
+                   (1.0, -1.0), strict=True)  # fmt: skip
+        for hit, c, sign in hits:
+            off = self.paths.offset(xz, sign * left, half_width)
+            apart = np.abs(off - self.concrete.offset(xz, sign * left, half_width))
+            hit = hit & (off <= PATH_FAR_M) & ~(c & (apart > PATH_APART_M))
+            at = np.flatnonzero(hit)
+            if len(at) > 1:
+                turn = np.interp(s + 10.0, s[at], off[at]) - np.interp(s - 10.0, s[at], off[at])
+                hit &= np.abs(turn) <= 20.0 * PATH_SLOPE
+            p, c = _long_runs(hit, s, PATH_MIN_RUN_M), _long_runs(c, s, PATH_MIN_RUN_M)
+            shift = np.zeros(n)
+            for a, b, v in _runs(p):
+                at = np.flatnonzero(hit[a:b]) + a
+                if not v or not len(at):
+                    continue
+                width = PATH_BESIDE_M if c[a:b].mean() > 0.5 else PATH_M
+                wide = float(np.median(off[at])) - float(section_offsets(0.0)[0][4]) - width / 2
+                shift[a:b] = PATH_SHIFT_STEP_M * round(
+                    min(max(wide, 0.0), PATH_SHIFT_MAX_M) / PATH_SHIFT_STEP_M)  # fmt: skip
+            out.append(PathSide(p & c, p & ~c, shift))
+        return out
+
+    def offset(self, xz: np.ndarray, out: np.ndarray, half_width: np.ndarray) -> np.ndarray:
+        """How far beyond the asphalt edge the line lies that `sides` found at each point
+        (`out`: the unit vector to that side)."""
+        got = np.full(len(xz), np.nan)
+        if self.tree is None:
+            return got
+        for probe, reach in ((self.PROBE_M, self.REACH_M), (self.FAR_M, self.FAR_REACH_M)):
+            d, i = self.tree.query(xz + out * (half_width + probe)[:, None],
+                                   distance_upper_bound=reach)  # fmt: skip
+            ok = np.isfinite(d) & np.isnan(got)
+            got[ok] = np.sum((self.tree.data[i[ok]] - xz[ok]) * out[ok], axis=1) - half_width[ok]
+        return got
+
+
+# A multi-use path (asphalt, bicycles too) takes the sidewalk's place, or lies between the
+# boulevard and the sidewalk where the town has both (Oakville's own data: 3.0 m where given;
+# beside a sidewalk the two centre lines are 2.1 m apart).
+PATH_M = 3.0
+PATH_BESIDE_M = 2.5
+PATH_MIN_RUN_M = 40.0  # shorter ones belong to the street it crosses
+PATH_FAR_M = 9.5  # its middle is at most this far from the asphalt edge ...
+PATH_APART_M = 4.0  # ... and this far from a sidewalk that runs along with it
+PATH_SLOPE = 0.12  # and it comes nearer or goes away at most this much per metre
+PATH_TAPER_M = 5.0  # the strip widens over this length
+PATH_SHIFT_STEP_M = 1.5  # wide boulevards beside a path, in these steps ...
+PATH_SHIFT_MAX_M = 6.0  # ... up to this much wider than the standard one
+SHIFT_TAPER_M = 15.0
+
+
+@dataclass(frozen=True)
+class PathSide:
+    """Where a side of a road has an asphalt path (N,): with a sidewalk, or in its place; and
+    how much wider than the standard one the boulevard is there."""
+
+    beside: np.ndarray
+    alone: np.ndarray
+    shift: np.ndarray
+
+
+def _long_runs(mask: np.ndarray, s: np.ndarray, min_m: float) -> np.ndarray:
+    """`mask` with gaps shorter than `min_m` filled and the runs still shorter dropped, also at
+    the ends of the road (there it is the crossing street's), but not on a short road that has
+    it almost everywhere."""
+    s = np.asarray(s, np.float64)
+    out = smooth_runs(mask, s, min_m)
+    need = min(min_m, 0.7 * float(s[-1] - s[0]))
+    for a, b, v in _runs(out):
+        if v and float(s[b - 1] - s[a]) < need:
+            out[a:b] = False
+    return out
+
 
 class RouteSection:
-    """Per route station (N,): urban (curbed), sidewalk left / right, sidewalk width."""
+    """Per route station (N,): urban (curbed), sidewalk left / right, sidewalk width; and per
+    side the width (N,) of the asphalt path (`path_*`), which lies between the boulevard
+    (`shift_*` wider than the standard one) and the sidewalk."""
 
-    def __init__(self, urban, walk_left, walk_right, walk_w) -> None:
+    def __init__(self, urban, walk_left, walk_right, walk_w, paths=None, s=None) -> None:
         self.urban = np.asarray(urban, bool)
-        self.walk_left = np.asarray(walk_left, bool) & self.urban
-        self.walk_right = np.asarray(walk_right, bool) & self.urban
         self.walk_w = np.asarray(walk_w, np.float64)
+        for k, (side, walk) in enumerate((("left", walk_left), ("right", walk_right))):
+            walk = np.asarray(walk, bool)
+            path = np.zeros(len(self.urban))
+            shift = np.zeros(len(self.urban))
+            if paths is not None:
+                beside, alone = (np.asarray(m, bool) & self.urban
+                                 for m in (paths[k].beside, paths[k].alone))  # fmt: skip
+                walk = (walk | beside) & ~alone
+                path = np.where(beside, PATH_BESIDE_M * _taper(beside, s), path)
+                path = np.where(
+                    alone, self.walk_w + (PATH_M - self.walk_w) * _taper(alone, s), path
+                )
+                on = beside | alone
+                shift = np.where(on, paths[k].shift * _taper(on, s, SHIFT_TAPER_M), 0.0)
+            setattr(self, f"shift_{side}", shift)
+            setattr(self, f"walk_{side}", walk & self.urban)
+            setattr(self, f"path_{side}", path)
+
+    def beyond(self, side: str) -> np.ndarray:
+        """The width of the side's path and sidewalk (or the grass in their place), and of the
+        boulevard more than the standard one."""
+        path, walk = getattr(self, f"path_{side}"), getattr(self, f"walk_{side}")
+        return getattr(self, f"shift_{side}") + np.where(
+            (path > 0) & ~walk, np.maximum(path, self.walk_w), path + self.walk_w
+        )
+
+    def width(self) -> np.ndarray:
+        """Asphalt edge to the outer edge, the same on both sides (as the shoulder is)."""
+        most = np.maximum(self.beyond("left"), self.beyond("right"))
+        return section_width(self.walk_w) + most - self.walk_w
+
+
+def _taper(mask: np.ndarray, s: np.ndarray, over: float = PATH_TAPER_M) -> np.ndarray:
+    """0..1 (N,): how far into its run of `mask` each station is, 1 from `over` metres on."""
+    off = np.asarray(s, np.float64)[~mask]
+    if not len(off):
+        return np.ones(len(mask))
+    k = np.searchsorted(off, s)
+    before = np.where(k > 0, s - off[np.maximum(k - 1, 0)], np.inf)
+    after = np.where(k < len(off), off[np.minimum(k, len(off) - 1)] - s, np.inf)
+    return np.clip(np.minimum(before, after) / over, 0.0, 1.0)
 
 
 def walk_sides(
@@ -371,16 +503,18 @@ def walk_sides(
     for i, t in enumerate(tags):
         k = id(t)
         if k not in cache:
-            one = str(t.get("oneway", "")).strip().lower() in ("yes", "1", "true", "-1")
+            one = {"yes": 1, "1": 1, "true": 1, "-1": -1}.get(
+                str(t.get("oneway", "")).strip().lower(), 0)  # fmt: skip
             cache[k] = (sidewalk_sides(t), highway_rank(t.get("highway", "")) >= major, one)
         (ol, orr), is_major, one = cache[k]
         if not along[i]:
             ol, orr = orr, ol
         ml = bool(municipal[0][i]) if municipal is not None else False
         mr = bool(municipal[1][i]) if municipal is not None else False
-        rule = municipal is None or not surveyed[i]
-        left[i] = ol if ol is not None else (ml or (rule and is_major and not one))
-        right[i] = orr if orr is not None else (mr or (rule and is_major))
+        rule = (municipal is None or not surveyed[i]) and is_major
+        flow = one if along[i] else -one  # its outer side is on the right of its traffic
+        left[i] = ol if ol is not None else (ml or (rule and flow <= 0))
+        right[i] = orr if orr is not None else (mr or (rule and flow >= 0))
         no_left[i], no_right[i] = ol is False, orr is False
     urban = np.asarray(urban, bool)
     if s is not None and n > 2:
@@ -404,6 +538,15 @@ BANDS: tuple[tuple[str, str, int], ...] = (
     ("boulevard", "boulevard", 4),
     ("walk", "sidewalk", 5),
 )
+PATH_BAND = ("path", "path")  # the asphalt paths beside the roads (name, mesh material)
+
+
+def walk_area(bands: Mapping[str, shapely.Geometry] | None) -> shapely.Geometry | None:
+    """The sidewalks and paths of a network's `urban_bands`."""
+    got = [g for k in ("walk", "path") if (g := (bands or {}).get(k)) is not None]
+    return shapely.union_all(got) if len(got) > 1 else (got[0] if got else None)
+
+
 BAND_SEG_M = 3.0  # longest boundary edge of the bands
 
 
@@ -428,11 +571,14 @@ def urban_bands(
     exclude: shapely.Geometry,
     no_walk: shapely.Geometry | None = None,
     sidewalk_m: float = SIDEWALK_LOCAL_M,
+    paths: Mapping[float, tuple[shapely.Geometry, shapely.Geometry]] | None = None,
 ) -> dict[str, shapely.Geometry]:
     """The section's bands (`BANDS`) around the curbed asphalt `base`, as polygons, minus
     `exclude` (other surfaces). Buffers of the whole base, so the curb follows every corner's
     radius (curb returns) and every cul-de-sac bulb. Inside `no_walk` the sidewalk band is
-    boulevard grass."""
+    boulevard grass. `paths`: (beside, alone) areas per width added to the boulevard: inside
+    `beside` an asphalt path lies between the boulevard and the sidewalk (which moves
+    outwards), inside `alone` it replaces the sidewalk."""
     offs, _ = section_offsets(sidewalk_m)
     # Simplified once (5 cm), so neighbouring bands share the very same boundary vertices.
     rings = [base] + [base.buffer(float(offs[i]), quad_segs=6).simplify(0.05) for _, _, i in BANDS]
@@ -452,6 +598,32 @@ def urban_bands(
         grass = out["walk"].intersection(no_walk)
         out["walk"] = out["walk"].difference(no_walk)
         out["boulevard"] = shapely.union(out["boulevard"], grass)
+    o4 = float(offs[4])
+    done = shapely.Polygon()
+    for shift, (with_walk, only) in sorted((paths or {}).items()):
+        with_walk = _difference(with_walk, done)
+        only = _difference(only, shapely.union(done, with_walk))
+        zone = shapely.union(with_walk, only)
+        done = shapely.union(done, zone)
+        if zone.is_empty:
+            continue
+        start = rings[3] if shift == 0 else base.buffer(o4 + shift, quad_segs=6).simplify(0.05)
+        wide = [base.buffer(o4 + shift + w, quad_segs=6).simplify(0.05).buffer(0)
+                for w in (PATH_BESIDE_M, PATH_BESIDE_M + sidewalk_m, PATH_M)]  # fmt: skip
+        new = {
+            "path": shapely.union(_difference(wide[0], start).intersection(with_walk),
+                                  _difference(wide[2], start).intersection(only)),
+            "walk": _difference(wide[1], wide[0]).intersection(with_walk),
+            "boulevard": _difference(start, rings[3]).intersection(zone),
+        }  # fmt: skip
+        inner = _difference(rings[4], rings[3]).intersection(zone)
+        for name in ("walk", "boulevard"):
+            out[name] = _difference(out[name], inner)
+        for name, geom in new.items():
+            geom = _difference(geom, taken) if taken is not None else geom
+            # An area reaches over the bands of the street round the corner: those stay.
+            geom = _difference(geom, shapely.union_all([g for k, g in out.items() if k != name]))
+            out[name] = shapely.union(out[name], geom) if name in out else geom
     return out
 
 

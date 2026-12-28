@@ -21,6 +21,7 @@ Values: docs/research/intersections.md (OTM Books 5, 11 and 12).
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -331,6 +332,7 @@ class Intersection:
     kind: str = "none"  # "signal", "all_way", "stop", "yield" or "none"
     centre: np.ndarray = field(default_factory=lambda: np.zeros(2))
     crossings: set[int] = field(default_factory=set)  # OSM crossing nodes its paint stands for
+    found: str = ""  # who knew its control: "lidar", "user" or "" (the map, photos, rules)
 
 
 def group_nodes(links: Iterable[tuple[int, int]], nodes: Iterable[int]) -> list[tuple[int, ...]]:
@@ -715,6 +717,57 @@ def crosswalk_polygons(arm: Arm, pavement: shapely.Geometry) -> list[shapely.Geo
     return [g for g in out if not g.is_empty]
 
 
+LANDING_M = 0.8  # the concrete at a crosswalk's end, beyond the crosswalk on both sides
+LANDING_REACH_M = 9.0  # ... and out from the road's edge: past the corner's curve and the grass
+CORNER_R_M = 8.0  # the corner itself, where the two crosswalks meet beyond the curb or on it
+CORNER_ANGLES = (30.0, 150.0)  # degrees between two arms that have a corner between them
+
+
+def corner_ground(x: Intersection) -> shapely.Geometry:
+    """Where the ground beside the curb is concrete, not grass: at each end of a crosswalk and,
+    with traffic lights, the whole corner from one crosswalk to the next."""
+    arms = [a for a in x.arms if a.crosswalk_t is not None and a.axis is not None]
+    h = CROSSWALK_LEN_M / 2 + LANDING_M
+    out = [_rect(a.origin, a.axis, a.crosswalk_t - h, a.crosswalk_t + h,
+                 a.span[0] - LANDING_REACH_M, a.span[1] + LANDING_REACH_M)
+           for a in arms]  # fmt: skip
+    past = [_rect(a.origin, a.axis, a.crosswalk_t + h, a.crosswalk_t + h + 60.0,
+                  a.span[0] - 15.0, a.span[1] + 15.0) for a in arms]  # fmt: skip
+    ground = shapely.union_all(out).difference(shapely.union_all(past))
+    out = [ground]
+    if x.kind == "signal":
+        for i, a in enumerate(arms):
+            for b in arms[i + 1 :]:
+                angle = math.degrees(math.acos(float(np.clip(a.axis @ b.axis, -1.0, 1.0))))
+                if not CORNER_ANGLES[0] < angle < CORNER_ANGLES[1]:
+                    continue
+                if any(c is not a and c is not b and _between(c.axis, a.axis, b.axis)
+                       for c in x.arms if c.axis is not None):  # fmt: skip
+                    continue  # another road lies between them
+                reach = 4.0 * (a.crosswalk_t + b.crosswalk_t)
+                parts = []
+                for p, q in ((a, b), (b, a)):
+                    right = float(np.array([-p.axis[1], p.axis[0]]) @ q.axis) > 0
+                    lo, hi = (p.span[1], reach) if right else (-reach, p.span[0])
+                    grow = CORNER_WIDENS_M  # the span's end may lie a little off the curb
+                    lo, hi = (lo - grow, hi) if right else (lo, hi + grow)
+                    parts.append(_rect(p.origin, p.axis, -reach, p.crosswalk_t + h, lo, hi))
+                out.append(parts[0].intersection(parts[1]))
+                # Where the two crosswalks' middles meet.
+                m = np.array([a.axis, b.axis])
+                r = [a.crosswalk_t + a.axis @ a.origin, b.crosswalk_t + b.axis @ b.origin]
+                at = shapely.Point(np.linalg.solve(m, r))
+                out.append(at.buffer(CORNER_R_M, quad_segs=8))
+    return shapely.union_all(out)
+
+
+def _between(c: np.ndarray, a: np.ndarray, b: np.ndarray) -> bool:
+    """Whether direction `c` lies in the (smaller) angle between `a` and `b`."""
+    ab = a[0] * b[1] - a[1] * b[0]
+    ac, cb = a[0] * c[1] - a[1] * c[0], c[0] * b[1] - c[1] * b[0]
+    return ac * ab > 0 and cb * ab > 0
+
+
 def _room_beside(arm: Arm, edge: float, inner: float, w: float, pavement) -> float:
     """How far (0 to CORNER_WIDENS_M) the stop line can grow from its end `edge` away from
     `inner` with both its long edges still on the pavement: a square end, not a point."""
@@ -731,10 +784,12 @@ def _room_beside(arm: Arm, edge: float, inner: float, w: float, pavement) -> flo
 
 
 def stop_line_polygons(
-    arm: Arm, right_hand: bool = True, pavement: shapely.Geometry | None = None
-) -> list[shapely.Geometry]:
+    arm: Arm, right_hand: bool = True, pavement: shapely.Geometry | None = None,
+    bays: shapely.Geometry | None = None,
+) -> list[shapely.Geometry]:  # fmt: skip
     """The stop line across the arriving lanes, parallel to the crosswalk; on `pavement`, up to
-    the right curb where the corner's curve has already widened the road."""
+    the right curb where the corner's curve has already widened the road, and over the turn
+    lanes (`bays`: asphalt between a divided road's halves) to the median."""
     if arm.stop_t is None:
         return []
     side = np.array([-arm.axis[1], arm.axis[0]])
@@ -757,9 +812,30 @@ def stop_line_polygons(
         if pavement is not None:  # the drivers' right is the left of the axis (they arrive)
             more = _room_beside(arm, *(a if right_hand else a[::-1]), w, pavement)
             a = [a[0] - more, a[1]] if right_hand else [a[0], a[1] + more]
+            if bays is not None and arm.divided:
+                a = _over_bay(arm, a, 1 if right_hand else 0, w, bays)
             bar = _rect(arm.origin, arm.axis, arm.stop_t - w, arm.stop_t + w, *a)
         out.append(bar)
     return out
+
+
+BAY_REACH_M = 9.0
+
+
+def _over_bay(arm: Arm, a: list[float], end: int, w: float, bays: shapely.Geometry):
+    """The stop line `a` (its two ends) with the end at the median moved over the turn lane."""
+    way = 1.0 if end else -1.0
+    lo, hi = sorted((a[end] - way * 0.3, a[end] + way * BAY_REACH_M))
+    strip = _rect(arm.origin, arm.axis, arm.stop_t - w, arm.stop_t + w, lo, hi)
+    side = np.array([-arm.axis[1], arm.axis[0]])
+    tip = arm.origin + arm.axis * arm.stop_t + side * a[end]
+    for p in shapely.get_parts(strip.intersection(bays)):
+        if p.geom_type == "Polygon" and p.distance(shapely.Point(tip)) < 0.6:
+            v = (shapely.get_coordinates(p) - arm.origin) @ side * way
+            top = float(v.max()) - 0.1
+            if top > a[end] * way:
+                a = [a[0], top * way] if end else [top * way, a[1]]
+    return a
 
 
 def nose_cut(arm: Arm) -> shapely.Geometry:

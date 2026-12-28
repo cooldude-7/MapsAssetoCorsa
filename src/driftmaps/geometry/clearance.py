@@ -53,6 +53,7 @@ from driftmaps.geometry.street_items import (
     SIGNAL_TRAFFIC,
     StreetItem,
 )
+from driftmaps.geometry.streetscape import walk_area
 
 __all__ = [
     "CLEARANCE_M",
@@ -273,7 +274,7 @@ class DrivableSurface:
             if net is not None:
                 hard += [g for k, g in (net.polygons or {}).items() if k in ("asphalt", "gravel")]
                 hard += [d.polygon for d in getattr(net, "driveways", ()) or ()]
-                hard.append((net.urban_bands or {}).get("walk"))
+                hard.append(walk_area(net.urban_bands))
             grass.append(strips.difference(_union(hard)))
         return cls(drv, pave, islands, roads, driving_side, _union(grass))
 
@@ -349,8 +350,12 @@ def _route_boulevard(model: RoadModel, section) -> shapely.Geometry:
     curb, grass, end = (np.broadcast_to(np.asarray(offs[k], float), (n,)) for k in (3, 4, 6))
     seg = section.urban[:-1] & section.urban[1:]
     out = []
-    for sgn, walk in ((1.0, section.walk_left), (-1.0, section.walk_right)):
-        far = np.where(walk, grass, end)
+    end = np.maximum(end, np.broadcast_to(np.asarray(model.shoulder, float), (n,)))
+    for sgn, walk, shift in (
+        (1.0, section.walk_left | (section.path_left > 0), section.shift_left),
+        (-1.0, section.walk_right | (section.path_right > 0), section.shift_right),
+    ):
+        far = np.where(walk, grass + shift, end)
         a = model.centre + model.left * (sgn * (hw + curb))[:, None]
         b = model.centre + model.left * (sgn * (hw + far))[:, None]
         out.append(footprint_polygon(a, b, seg) if sgn < 0 else footprint_polygon(b, a, seg))
