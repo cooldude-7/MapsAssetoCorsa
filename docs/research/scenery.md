@@ -265,6 +265,29 @@ So OSM is fine in Hamilton but **misses most houses at Forks**. Microsoft fills 
 
 ---
 
+### 4.3 Street trees, hydro lines and street lights from the lidar points
+
+The classified Ontario survey keeps poles, wires, lamps, cars and leaves together in class 1.
+`geometry/lidar_objects.py` reads them apart beside the roads (points up to 40 m away):
+
+- **Wires** are long straight rows of points well above the ground with air under them; **poles**
+  are where the conductors sag up to a maximum *and* a narrow column of points stands below.
+- **Lamps** are a narrow post with a short arm in one line at its top (two arms: a median lamp).
+- **Small crowns** are round bunches with leaves at several heights; vans, signs and signals are
+  flat, thin or have too few points (`street_trees.LEAST_POINTS`).
+
+`street_plan.py` and `street_trees.py` place them. Rules fill in only where the survey is missing
+or sparse (lamps: town streets; trees: curbed house streets). An empty spot in a dense survey
+stays empty.
+
+Checked by eye against the shadows in the 2023 aerial photo, 28 random finds each: hydro poles
+23 of 28 clearly right in town and 23 of 28 in the country, lamps along town streets about 24 of
+28. Lone posts on unlit country roads were mostly hydro poles, so a lamp there needs a tall post
+and a long arm over the road. Crowns with 15 to 40 points: about 23 of 28 trees; with fewer,
+about half, hence the least number of points.
+
+`LidarOptions(street_objects=False)` turns the reading off.
+
 ## 5. Guardrails only where they really exist
 
 - **(a) OSM: none (VERIFIED).** There is no `barrier=guard_rail` (nor jersey_barrier) anywhere

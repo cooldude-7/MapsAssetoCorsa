@@ -34,8 +34,10 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage as ndi
 
+from driftmaps.ac import tree_painters as paint
 from driftmaps.ac.model import Texture
 from driftmaps.ac.textures import _dds_header, encode_bc3, encode_png, mip_chain
+from driftmaps.ac.tree_painters import Look
 
 __all__ = [
     "ATLAS_SEED",
@@ -62,7 +64,7 @@ CONIFER = 1
 BUSH = 2
 KIND_NAMES = ("deciduous", "conifer", "bush")
 
-ATLAS_SIZE = 1024
+ATLAS_SIZE = 2048
 ATLAS_SEED = 20261015
 _SS = 2  # supersampling factor while painting
 _MARGIN = 0.035  # transparent margin at the left/right/top of a tile (fraction of tile width)
@@ -92,16 +94,23 @@ class TreeTile:
         return (x1 - x0) / (y1 - y0)
 
 
+# Three rows: spreading trees, upright trees, bushes. The first nine keep their places in the list.
 TREE_TILES: tuple[TreeTile, ...] = (
-    TreeTile("maple", DECIDUOUS, (0.00, 0.00, 0.25, 0.50), 0.92, 0.30),
-    TreeTile("oak", DECIDUOUS, (0.25, 0.00, 0.50, 0.50), 0.93, 0.28),
-    TreeTile("poplar", DECIDUOUS, (0.50, 0.00, 0.75, 0.50), 0.62, 0.16),
-    TreeTile("spruce", CONIFER, (0.75, 0.00, 1.00, 0.50), 0.90, 0.03),
-    TreeTile("white_pine", CONIFER, (0.00, 0.50, 0.25, 1.00), 0.92, 0.30),
-    TreeTile("birch", DECIDUOUS, (0.25, 0.50, 0.50, 1.00), 0.80, 0.34),
-    TreeTile("cedar", CONIFER, (0.50, 0.50, 0.75, 1.00), 0.78, 0.02),
-    TreeTile("shrub_a", BUSH, (0.75, 0.50, 1.00, 0.75), 0.92, 0.0),
-    TreeTile("shrub_b", BUSH, (0.75, 0.75, 1.00, 1.00), 0.92, 0.0),
+    TreeTile("maple", DECIDUOUS, (0.0, 0.0, 0.25, 0.4375), 0.92, 0.20),
+    TreeTile("oak", DECIDUOUS, (0.25, 0.0, 0.53125, 0.4375), 0.93, 0.17),
+    TreeTile("poplar", DECIDUOUS, (0.875, 0.4375, 1.0, 0.8125), 0.80, 0.13),
+    TreeTile("spruce", CONIFER, (0.53125, 0.4375, 0.6875, 0.8125), 0.92, 0.02),
+    TreeTile("white_pine", CONIFER, (0.6875, 0.4375, 0.875, 0.8125), 0.92, 0.22),
+    TreeTile("birch", DECIDUOUS, (0.21875, 0.4375, 0.375, 0.8125), 0.86, 0.24),
+    TreeTile("cedar", CONIFER, (0.5, 0.8125, 0.59375, 1.0), 0.86, 0.0),
+    TreeTile("shrub_a", BUSH, (0.0, 0.8125, 0.25, 1.0), 0.92, 0.0),
+    TreeTile("shrub_b", BUSH, (0.25, 0.8125, 0.5, 1.0), 0.92, 0.0),
+    TreeTile("linden", DECIDUOUS, (0.53125, 0.0, 0.75, 0.4375), 0.92, 0.17),
+    TreeTile("ash", DECIDUOUS, (0.0, 0.4375, 0.21875, 0.8125), 0.92, 0.24),
+    TreeTile("young", DECIDUOUS, (0.375, 0.4375, 0.53125, 0.8125), 0.90, 0.27),
+    TreeTile("edge", DECIDUOUS, (0.75, 0.0, 1.0, 0.4375), 0.93, 0.0),
+    TreeTile("thicket", BUSH, (0.59375, 0.8125, 0.84375, 1.0), 0.95, 0.0),
+    TreeTile("crab", DECIDUOUS, (0.84375, 0.8125, 1.0, 1.0), 0.90, 0.22),
 )
 
 
@@ -129,17 +138,6 @@ def tile_uv(index: int, size: int = ATLAS_SIZE) -> tuple[float, float, float, fl
 # ---------------------------------------------------------------------------------------------
 
 
-def _noise(shape: tuple[int, int], rng: np.random.Generator, sigma: float) -> np.ndarray:
-    """Smooth noise with zero mean and unit standard deviation (blurred white noise)."""
-    n = ndi.gaussian_filter(rng.standard_normal(shape), sigma, mode="wrap")
-    s = n.std()
-    return (n - n.mean()) / (s if s > 0 else 1.0)
-
-
-def _rgb(*c: int) -> np.ndarray:
-    return np.array(c, dtype=np.float64) / 255.0
-
-
 class _Painter:
     """A supersampled RGBA canvas for one tile (float colours 0..1, binary coverage)."""
 
@@ -148,8 +146,8 @@ class _Painter:
         self.rng = rng
         self.rgb = np.zeros((self.h, self.w, 3))
         self.a = np.zeros((self.h, self.w))
-        self.leaf = _noise((self.h, self.w), rng, 1.3 * _SS)  # leaf-sized grain
-        self.mottle = _noise((self.h, self.w), rng, 7.0 * _SS)  # sun patches
+        self.leaf = paint.smooth_noise((self.h, self.w), rng, 1.3 * _SS)  # leaf-sized grain
+        self.mottle = paint.smooth_noise((self.h, self.w), rng, 7.0 * _SS)  # sun patches
         self.margin = _MARGIN * self.w
 
     def _window(self, cx: float, cy: float, rx: float, ry: float):
@@ -164,38 +162,6 @@ class _Painter:
 
     def _clip_margins(self, xs: np.ndarray, ys: np.ndarray, inside: np.ndarray) -> None:
         inside &= (xs > self.margin) & (xs < self.w - self.margin) & (ys > self.margin)
-
-    def blob(
-        self,
-        cx: float,
-        cy: float,
-        rx: float,
-        ry: float,
-        colour: np.ndarray,
-        *,
-        edge: float = 0.35,
-        shade: float = 1.0,
-    ) -> None:
-        """A leaf cluster: an ellipse with a leafy ragged edge, shaded as a lit sphere."""
-        win = self._window(cx, cy, rx * (1 + edge), ry * (1 + edge))
-        if win is None:
-            return
-        sl, xs, ys = win
-        dx = (xs - cx) / rx
-        dy = (ys - cy) / ry
-        d2 = dx * dx + dy * dy
-        leaf = self.leaf[sl]
-        inside = np.sqrt(d2) + edge * 0.5 * leaf < 1.0
-        self._clip_margins(xs, ys, inside)
-        if not inside.any():
-            return
-        nz = np.sqrt(np.clip(1.0 - d2, 0.0, 1.0))
-        norm = np.sqrt(d2 + nz * nz) + 1e-9
-        lam = np.clip((dx * _LIGHT[0] + dy * _LIGHT[1] + nz * _LIGHT[2]) / norm, 0.0, 1.0)
-        tone = shade * (0.58 + 0.52 * lam) * (1.0 + 0.10 * leaf + 0.07 * self.mottle[sl])
-        col = colour[None, None, :] * tone[..., None]
-        self.rgb[sl][inside] = col[inside]
-        self.a[sl][inside] = 1.0
 
     def limb(
         self,
@@ -251,210 +217,54 @@ class _Painter:
         return np.concatenate([rgb, a[..., None]], axis=-1)
 
 
-def _jitter(rng: np.random.Generator, colour: np.ndarray, amount: float) -> np.ndarray:
-    return np.clip(colour * (1.0 + rng.normal(0.0, amount, 3)) * rng.normal(1.0, amount), 0, 1)
-
-
-def _broadleaf(
-    p: _Painter,
-    tile: TreeTile,
-    leaf: np.ndarray,
-    bark: np.ndarray,
-    *,
-    clusters: int,
-    cluster_r: float,
-    top: float = 0.02,
-    squareness: float = 2.0,
-    airy: float = 0.0,
-    trunk_r: float = 0.038,
-    marks: float = 0.0,
-) -> None:
-    """A broadleaf tree: trunk + branches into an elliptical crown of clustered leaf blobs."""
-    rng = p.rng
-    w, h = p.w, p.h
-    cx = w / 2
-    ground = h + 2.0
-    crown_bottom = h * (1.0 - tile.crown_base)
-    crown_top = h * top
-    ecy = 0.5 * (crown_top + crown_bottom)
-    erx = 0.5 * w * tile.fill
-    ery = 0.5 * (crown_bottom - crown_top)
-    # Trunk, slightly leaning, then branches fanning into the crown.
-    lean = rng.normal(0.0, 0.02 * w)
-    trunk_top = (cx + lean, ecy + 0.15 * ery)
-    p.limb(cx, ground, *trunk_top, trunk_r * w, 0.45 * trunk_r * w, bark, marks=marks)
-    for _ in range(rng.integers(5, 8)):
-        f = rng.uniform(0.25, 0.85)
-        sx = cx + lean * f
-        sy = ground + (trunk_top[1] - ground) * rng.uniform(0.75, 1.0)
-        ang = rng.uniform(-0.9 * math.pi, -0.1 * math.pi)  # upwards (image y down)
-        reach = rng.uniform(0.45, 0.85)
-        ex = cx + math.cos(ang) * erx * reach
-        ey = ecy + math.sin(ang) * ery * reach * 0.8
-        p.limb(sx, sy, ex, ey, 0.5 * trunk_r * w, 0.15 * trunk_r * w, bark, marks=marks)
-    # Leaf clusters: centres inside the (super-)ellipse, shrunk by the blob size.
-    r_blob = cluster_r * w
-    pts = []
-    while len(pts) < clusters:
-        u, v = rng.uniform(-1, 1, 2)
-        if abs(u) ** squareness + abs(v) ** squareness > 1.0:
-            continue
-        if airy and rng.random() < airy * (1.0 - abs(u) ** 2 - abs(v) ** 2):
-            continue  # thin the inside of airy crowns (sky gaps)
-        pts.append((cx + u * (erx - r_blob), ecy + v * (ery - 0.7 * r_blob), rng.uniform(-1, 1)))
-    pts.sort(key=lambda q: q[2])  # back to front
-    for x, y, z in pts:
-        base = _jitter(rng, leaf, 0.05)
-        yrel = (y - crown_top) / max(crown_bottom - crown_top, 1.0)
-        shade = (0.70 + 0.30 * (z + 1) / 2) * (1.08 - 0.30 * yrel)
-        for _ in range(rng.integers(3, 6)):
-            ox, oy = rng.normal(0.0, 0.45 * r_blob, 2)
-            rr = r_blob * rng.uniform(0.45, 0.8)
-            p.blob(x + ox, y + oy, rr, rr * rng.uniform(0.8, 1.0), base, edge=0.55, shade=shade)
-
-
-def _conifer_tiers(
-    p: _Painter,
-    tile: TreeTile,
-    leaf: np.ndarray,
-    bark: np.ndarray,
-    *,
-    tiers: int,
-    droop: float,
-    needle_r: float,
-    profile: float,
-    top: float = 0.01,
-    trunk_r: float = 0.03,
-) -> None:
-    """A conical conifer: a trunk and drooping branch tiers from the top down to `crown_base`.
-    `profile` < 1 makes the cone convex (bushier), > 1 concave (spikier)."""
-    rng = p.rng
-    w, h = p.w, p.h
-    cx = w / 2
-    ground = h + 2.0
-    y_top = h * top
-    y_base = h * (1.0 - tile.crown_base)
-    half = 0.5 * w * tile.fill
-    p.limb(cx, ground, cx, y_top + 0.05 * h, trunk_r * w, 0.25 * trunk_r * w, bark)
-    r_n = needle_r * w
-    # A dark core so the cone doesn't look hollow between tiers.
-    for k in range(tiers * 2):
-        f = (k + 0.5) / (tiers * 2)
-        y = y_top + (y_base - y_top) * f
-        hw = half * max(f, 0.05) ** profile * 0.35
-        p.blob(cx, y, max(hw, r_n), 1.6 * r_n, _jitter(rng, leaf, 0.04), edge=0.6, shade=0.55)
-    # Tiers from the bottom up, so upper tiers' drooping tips overlap the ones below.
-    for k in reversed(range(tiers)):
-        f = (k + 0.5 + rng.uniform(-0.25, 0.25)) / tiers
-        y = y_top + (y_base - y_top) * f
-        hw = half * f**profile * rng.uniform(0.88, 1.06)
-        hw = max(hw, 1.5 * r_n)
-        base = _jitter(rng, leaf, 0.05)
-        for side in (-1.0, 1.0):
-            n = max(3, int(hw / (0.9 * r_n)))
-            for j in range(n):
-                t = (j + 0.5) / n
-                bx = cx + side * hw * t
-                by = y + droop * hw * t * t + rng.normal(0.0, 0.25 * r_n)
-                rr = r_n * (1.25 - 0.55 * t) * rng.uniform(0.85, 1.15)
-                shade = (0.72 + 0.35 * t) * (1.05 - 0.25 * f)
-                p.blob(bx, by, rr * 1.35, rr * 0.85, base, edge=0.7, shade=shade)
-
-
-def _white_pine(p: _Painter, tile: TreeTile, leaf: np.ndarray, bark: np.ndarray) -> None:
-    """An eastern white pine: tall bare trunk, irregular horizontal layers of soft needles."""
-    rng = p.rng
-    w, h = p.w, p.h
-    cx = w / 2
-    ground = h + 2.0
-    y_top = 0.03 * h
-    y_base = h * (1.0 - tile.crown_base)
-    half = 0.5 * w * tile.fill
-    p.limb(cx, ground, cx, y_top + 0.06 * h, 0.04 * w, 0.012 * w, bark)
-    layers = 7
-    for k in reversed(range(layers)):
-        f = (k + 0.5) / layers
-        y = y_top + (y_base - y_top) * f
-        reach = half * (0.35 + 0.65 * math.sin(math.pi * min(0.15 + 0.85 * f, 1.0) / 1.15))
-        reach *= rng.uniform(0.75, 1.05)
-        side = -1.0 if k % 2 else 1.0
-        span = (cx - reach * rng.uniform(0.5, 1.0), cx + reach * rng.uniform(0.5, 1.0))
-        if side < 0:
-            span = (cx - reach, cx + reach * rng.uniform(0.3, 0.8))
-        p.limb(cx, y + 0.02 * h, span[0] + 0.1 * reach, y, 0.012 * w, 0.004 * w, bark)
-        p.limb(cx, y + 0.02 * h, span[1] - 0.1 * reach, y, 0.012 * w, 0.004 * w, bark)
-        base = _jitter(rng, leaf, 0.05)
-        pad_h = (y_base - y_top) / layers * 0.75
-        for _ in range(int(14 + 22 * f)):
-            bx = rng.uniform(*span)
-            by = y + rng.normal(0.0, 0.3 * pad_h)
-            rr = 0.055 * w * rng.uniform(0.7, 1.2)
-            shade = rng.uniform(0.75, 1.0) * (1.05 - 0.2 * f)
-            p.blob(bx, by, rr * 1.4, rr * 0.75, base, edge=0.65, shade=shade)
-
-
-def _shrub(p: _Painter, leaf: np.ndarray, *, blobs: int, flat: float) -> None:
-    """A dome-shaped shrub that reaches the ground."""
-    rng = p.rng
-    w, h = p.w, p.h
-    cx = w / 2
-    erx = 0.5 * w * 0.92
-    ery = h * (0.92 - flat)
-    cy = h + 0.05 * h
-    r_b = 0.09 * w
-    pts = []
-    while len(pts) < blobs:
-        u, v = rng.uniform(-1, 1), rng.uniform(-1, 0)
-        if u * u + v * v > 1.0:
-            continue
-        pts.append((cx + u * (erx - r_b), cy + v * (ery - r_b), rng.uniform(-1, 1)))
-    pts.sort(key=lambda q: q[2])
-    for x, y, z in pts:
-        yrel = (y - (cy - ery)) / ery
-        shade = (0.70 + 0.3 * (z + 1) / 2) * (1.08 - 0.35 * yrel)
-        rr = r_b * rng.uniform(0.6, 1.1)
-        p.blob(x, y, rr, rr * 0.9, _jitter(rng, leaf, 0.06), edge=0.6, shade=shade)
-
-
 def _paint_tile(index: int, width: int, height: int, seed: int) -> np.ndarray:
     tile = TREE_TILES[index]
-    rng = np.random.default_rng([seed, index])
-    p = _Painter(width, height, rng)
-    bark = _rgb(92, 78, 64)
+    p = _Painter(width, height, np.random.default_rng([seed, index]))
+    at = {"base": tile.crown_base, "fill": tile.fill}
     match tile.name:
         case "maple":
-            _broadleaf(p, tile, _rgb(78, 112, 42), bark, clusters=60, cluster_r=0.075)
+            paint.crown_tree(p, Look((92, 122, 50)), **at, boughs=170, widest=0.58)
         case "oak":
-            _broadleaf(
-                p, tile, _rgb(62, 92, 38), _rgb(80, 70, 58), clusters=52, cluster_r=0.085,
-                top=0.05, squareness=3.0, trunk_r=0.048,
-            )
+            look = Look((80, 104, 46), (84, 76, 66), gaps=0.4)
+            paint.crown_tree(p, look, **at, boughs=170, bough=0.14, power=2.6, trunk=0.024)
+        case "linden":
+            look = Look((84, 116, 48), (88, 80, 72), gaps=0.12)
+            paint.crown_tree(p, look, **at, boughs=180, bough=0.14, power=1.9, widest=0.66)
+        case "ash":
+            look = Look((98, 124, 56), (112, 104, 92), gaps=0.5)
+            paint.crown_tree(p, look, **at, boughs=130, bough=0.13, power=2.2)
+        case "young":
+            look = Look((94, 126, 52), (104, 92, 80), stroke=0.011, gaps=0.45)
+            paint.crown_tree(p, look, **at, boughs=120, bough=0.15, power=1.8, widest=0.62,
+                             trunk=0.009)  # fmt: skip
+        case "crab":
+            look = Look((94, 116, 52), (86, 72, 64), stroke=0.016, gaps=0.3)
+            paint.crown_tree(p, look, **at, boughs=110, bough=0.15, trunk=0.014)
+        case "edge":
+            look = Look((80, 108, 46), gaps=0.15)
+            paint.crown_tree(p, look, **at, boughs=220, bough=0.13, power=2.6, widest=0.55,
+                             skirt=0.25)  # fmt: skip
         case "poplar":
-            _broadleaf(
-                p, tile, _rgb(88, 118, 48), bark, clusters=70, cluster_r=0.09, squareness=1.6,
-                trunk_r=0.042,
-            )
+            look = Look((102, 126, 58), gaps=0.2)
+            paint.crown_tree(p, look, **at, boughs=170, bough=0.2, power=1.9, trunk=0.013)
         case "birch":
-            _broadleaf(
-                p, tile, _rgb(104, 132, 52), _rgb(222, 220, 208), clusters=52,
-                cluster_r=0.07, airy=0.45, trunk_r=0.032, marks=0.35,
-            )
+            look = Look((112, 134, 58), (222, 220, 208), gaps=0.6)
+            paint.crown_tree(p, look, **at, boughs=110, bough=0.13, power=1.9, trunk=0.011,
+                             marks=0.35, droop=0.05)  # fmt: skip
         case "spruce":
-            _conifer_tiers(
-                p, tile, _rgb(40, 66, 46), bark, tiers=17, droop=0.22, needle_r=0.045,
-                profile=0.95,
-            )
+            paint.spruce(p, Look((62, 84, 62), tint=0.02, stroke=0.011, gaps=0.15), **at)
         case "cedar":
-            _conifer_tiers(
-                p, tile, _rgb(70, 92, 44), bark, tiers=22, droop=0.10, needle_r=0.05,
-                profile=0.6, top=0.02,
-            )
+            paint.cedar(p, Look((82, 104, 52), tint=0.02, stroke=0.02, gaps=0.0), **at)
         case "white_pine":
-            _white_pine(p, tile, _rgb(52, 78, 50), bark)
+            paint.pine(p, Look((74, 98, 66), tint=0.02, stroke=0.011, gaps=0.45), **at)
         case "shrub_a":
-            _shrub(p, _rgb(72, 102, 44), blobs=55, flat=0.15)
+            paint.shrub(p, Look((86, 114, 50), stroke=0.022), fill=tile.fill, tall=0.9)
         case "shrub_b":
-            _shrub(p, _rgb(88, 106, 50), blobs=45, flat=0.3)
+            look = Look((104, 118, 60), stroke=0.022, gaps=0.35)
+            paint.shrub(p, look, fill=tile.fill, tall=0.75, boughs=50)
+        case "thicket":
+            look = Look((84, 106, 50), stroke=0.022, tint=0.07)
+            paint.shrub(p, look, fill=tile.fill, tall=0.92, boughs=150, lumps=5)
         case _:  # pragma: no cover - every tile has a painter
             raise ValueError(f"no painter for tile {tile.name!r}")
     return p.result()
@@ -470,11 +280,14 @@ def _fill_transparent(rgba: np.ndarray) -> np.ndarray:
         return rgba
     mean = (rgb * a[..., None]).sum(axis=(0, 1)) / a.sum()
     filled = np.broadcast_to(mean, rgb.shape).copy()
-    for sigma in (24.0, 8.0, 2.5):  # coarse to fine: nearer foliage wins
-        den = ndi.gaussian_filter(a, sigma)
-        num = np.stack([ndi.gaussian_filter(rgb[..., c] * a, sigma) for c in range(3)], -1)
-        ok = den > 1e-3
-        filled[ok] = num[ok] / den[ok][:, None]
+    pre = np.concatenate([rgb * a[..., None], a[..., None]], axis=-1).astype(np.float32)
+    for sigma, f in ((24.0, 8), (8.0, 4), (2.5, 1)):  # coarse to fine: nearer foliage wins
+        h, w = a.shape[0] // f, a.shape[1] // f  # the wide blurs on a coarser grid
+        low = pre.reshape(h, f, w, f, 4).mean(axis=(1, 3))
+        low = np.stack([ndi.gaussian_filter(low[..., c], sigma / f) for c in range(4)], -1)
+        low = np.repeat(np.repeat(low, f, axis=0), f, axis=1)
+        ok = low[..., 3] > 1e-3
+        filled[ok] = low[ok][:, :3] / low[ok][:, 3:]
     out[todo] = filled[todo]
     return np.concatenate([out, a[..., None]], axis=-1)
 

@@ -119,6 +119,7 @@ class LidarOptions:
     near_levels: int = 3
     buildings: bool = True
     trees: bool = True
+    street_objects: bool = True  # poles, wires, lamps, small trees (geometry.lidar_objects)
     ground: bool = True
     ground_band_m: float = 30.0
     ground_blend_m: float = 10.0
@@ -182,6 +183,9 @@ class LidarScene:
     tiles: list[str] = field(default_factory=list)
     years: list[int] = field(default_factory=list)
     stats: dict[str, object] = field(default_factory=dict)
+    # Hook (geometry.lidar_objects): the unclassified points (class 1) themselves, until
+    # `LidarDetail.street_objects` has read the poles, wires, lamps and small trees from them.
+    loose: list[tuple[np.ndarray, np.ndarray]] = field(default_factory=list, repr=False)
     _g_tree: cKDTree | None = field(default=None, repr=False)
 
     @classmethod
@@ -209,6 +213,7 @@ class LidarScene:
     def from_tiles(cls, tiles: Iterable[LidarPoints]) -> LidarScene:
         """Grid the points of each tile in turn (one tile's points in memory at a time)."""
         g_parts, v_parts, cov, roofs, names, years, n = [], [], [], [], [], set(), 0
+        loose: list[tuple[np.ndarray, np.ndarray]] = []
         for pts in tiles:
             n += len(pts)
             names += [t.name for t in pts.tiles]
@@ -230,6 +235,7 @@ class LidarScene:
             v_parts.append(_reduce(_cell_ids(xz[veg]), y[veg], "max"))
             if classified:
                 cov.append(np.unique(_cell_ids(xz, 4.0)))
+                loose.append((xz[c == 1], y[c == 1].astype(np.float32)))
                 roof = c == BUILDING
             else:  # roofs are in class 1 here: the points well off this tile's ground
                 local = cls(u, (g_parts[-1][1] / np.maximum(g_parts[-1][2], 1)).astype(
@@ -257,7 +263,7 @@ class LidarScene:
         order = np.argsort(cid, kind="stable")
         cov_id = np.unique(np.concatenate(cov)) if cov else np.zeros(0, np.int64)
         return cls(g_id, g_y, v_id, v_y, cov_id, rxz[order], ry[order], cid[order], points=n,
-                   tiles=names, years=sorted(years))  # fmt: skip
+                   tiles=names, years=sorted(years), loose=loose)  # fmt: skip
 
     # -- Ground -------------------------------------------------------------------------------
 
@@ -641,6 +647,8 @@ class LidarDetail:
         self.roof_stats: dict[str, int] = {}
         self.ground_stats: dict[str, object] = {}
         self.canopy = None
+        self._objects = None  # `street_objects`
+        self._centre: cKDTree | None = None  # the route's centreline (`dense`)
 
     def terrain_fn(self, dem_fn, model: RoadModel):
         """The terrain `height_fn` with the lidar ground near the road (`ground_fn`)."""
@@ -658,6 +666,34 @@ class LidarDetail:
 
     def roof_fit(self):
         return roof_fit_fn(self.scene, self.o, self.roof_stats) if self.o.buildings else None
+
+    def street_objects(self, roads: np.ndarray):
+        """Hook: poles, wires, lamps and small crowns beside the roads (`roads` (K, 2) centre
+        points), from `geometry.lidar_objects`; takes the wires, poles and lamps out of the
+        vegetation tops. None without unclassified points or with trees and poles off."""
+        from driftmaps.geometry.lidar_objects import objects_from_scene
+
+        if self._objects is None and self.o.street_objects:
+            self._objects = objects_from_scene(self.scene, roads)
+        self.scene.loose = []
+        return self._objects
+
+    def covered(self, xz: np.ndarray) -> np.ndarray:
+        """True where the classified survey saw the place and its points were read."""
+        if self._objects is None:
+            return np.zeros(len(xz), bool)
+        ids, have = _cell_ids(np.asarray(xz, np.float64), 4.0), self.scene.cov_id  # sorted
+        if not len(have):
+            return np.zeros(len(ids), bool)
+        return have[np.minimum(np.searchsorted(have, ids), len(have) - 1)] == ids
+
+    def dense(self, xz: np.ndarray) -> np.ndarray:
+        """True within the deeper octree level's reach of the route (`near_m`), where a post or
+        a lamp head always has several points."""
+        xz = np.asarray(xz, np.float64)
+        if self._centre is None:
+            return np.zeros(len(xz), bool)
+        return self.covered(xz) & (self._centre.query(xz)[0] < self.o.near_m - 8.0)
 
     def tree_canopy(self, fallback):
         if not self.o.trees or len(self.scene.v_id) == 0:
@@ -714,4 +750,6 @@ def open_lidar(
         warnings.warn(f"lidar point clouds unavailable ({str(e)[:160]}); buildings and trees "
                       "keep the elevation-model heights", stacklevel=2)  # fmt: skip
         return None
-    return LidarDetail(scene, o)
+    detail = LidarDetail(scene, o)
+    detail._centre = cKDTree(model.centre[:, [0, 2]])
+    return detail

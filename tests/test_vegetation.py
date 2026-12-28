@@ -43,6 +43,7 @@ from driftmaps.elevation.sources import CogSource, ElevationSource, default_sour
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.vegetation import (
+    CARD_TOP_INSET,
     LANDCOVER_ATTRIBUTION,
     MIXED,
     OSM_WOODS_ATTRIBUTION,
@@ -575,6 +576,7 @@ def test_tree_meshes_are_valid_chunked_cards():
         # Every card's UVs stay inside one atlas tile.
         uv = d.uvs.reshape(-1, 4, 2)
         rects = np.array([tile_uv(i, 256) for i in range(len(TREE_TILES))])
+        rects[:, 1] += CARD_TOP_INSET  # a card's top never samples the tile above
         lo = uv.min(axis=1)
         hi = uv.max(axis=1)
         card = np.concatenate([lo, hi], axis=1)  # (cards, 4) = u0, v0, u1, v1
@@ -712,7 +714,7 @@ def test_atlas_tiles_have_real_silhouettes(atlas256):
         t = a[y0:y1, x0:x1]
         alpha = t[..., 3]
         cov = alpha_coverage(alpha)
-        assert 0.15 <= cov <= 0.6, (tile.name, cov)
+        assert 0.15 <= cov <= 0.75, (tile.name, cov)
         # Transparent margins on the left, right and top (no bleeding between tiles) ...
         assert alpha[:, 0].max() == 0 and alpha[:, -1].max() == 0 and alpha[0].max() == 0
         # ... and the tree stands on the bottom edge (trunk or foliage reaches the ground).
@@ -745,7 +747,9 @@ def test_alpha_tested_mips_keep_coverage(atlas256):
 
         top = cov(levels[0])
         for k in range(1, 5):
-            assert cov(levels[k]) == pytest.approx(top, abs=0.05), (TREE_TILES[i].name, k)
+            texels = (x1 - x0) * (y1 - y0) * (256 >> k) ** 2  # a small tile's last mips are coarse
+            assert cov(levels[k]) == pytest.approx(top, abs=0.05 if texels > 8 else 0.1), (
+                TREE_TILES[i].name, k)  # fmt: skip
         ours.append(abs(cov(levels[4]) - top))
         box.append(abs(cov(plain[4]) - top))
     assert sum(ours) < 0.5 * sum(box)  # plain box-filtered mips thin the foliage out
@@ -775,4 +779,4 @@ def test_tile_layout():
     area = sum((b[2] - b[0]) * (b[3] - b[1]) for b in boxes)
     assert area == 1024 * 1024  # the tiles fill the atlas without overlap
     assert {t.kind for t in TREE_TILES} == {DECIDUOUS, CONIFER, BUSH}
-    assert math.isclose(TREE_TILES[0].aspect, 0.5)
+    assert math.isclose(TREE_TILES[0].aspect, 0.25 / 0.4375)

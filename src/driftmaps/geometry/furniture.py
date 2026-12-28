@@ -86,6 +86,7 @@ from driftmaps.ac.furniture_textures import (
 )
 from driftmaps.geo.barriers import _project
 from driftmaps.geo.project import LocalProjection
+from driftmaps.geometry import street_lamps, street_plan
 from driftmaps.geometry.clearance import CLEARANCE_M, DrivableSurface, clear_items
 from driftmaps.geometry.primitives import MeshData, merge, split
 from driftmaps.geometry.road import RoadModel
@@ -1854,6 +1855,11 @@ class _Renderer:
     def utility_pole(self, it: StreetItem, along: np.ndarray) -> list[np.ndarray]:
         """A wooden distribution pole; returns its wire attachment points (5, 3)."""
         base = np.array(it.position)
+        if it.ref.startswith("pole:"):  # hook: placed by geometry.street_plan
+            if self.o.collide:
+                self.collider(base, 0.2, always=True)
+            h = street_lamps.pole_height(it, self.o.pole_height_m)
+            return street_lamps.draw_hydro_pole(self.cell(base[0], base[2]), base, along, h)
         h = self.o.pole_height_m
         c = self.cell(base[0], base[2])
         u0, v0, u1, v1 = WOOD.uv
@@ -1881,12 +1887,15 @@ class _Renderer:
             self.collider(base, 0.2)
         return att
 
-    def collider(self, base: np.ndarray, r: float) -> None:
-        """A hidden octagonal cylinder if the pole stands inside the wall corridor."""
+    def collider(self, base: np.ndarray, r: float, always: bool = False) -> None:
+        """A hidden octagonal cylinder if the pole stands inside the wall corridor (`always`:
+        wherever it stands, for poles along the side roads)."""
         if self.walls_lat is None:
             return
         st, off, inside = self.frame.project(base[[0, 2]][None, :])
-        if not inside[0] or abs(off[0]) > self.walls_lat(float(st[0])) + 0.5:
+        if always:
+            pass
+        elif not inside[0] or abs(off[0]) > self.walls_lat(float(st[0])) + 0.5:
             return
         c = self.cell(base[0], base[2])
         c.hidden.prism(base + np.array([0.0, -1.0, 0.0]), 5.0, r, r, 8, (0.5, 0.5), top=False)
@@ -1896,6 +1905,13 @@ class _Renderer:
         (`text` "on_pole"), its arm reaching over the road."""
         base = np.array(it.position)
         c = self.cell(base[0], base[2])
+        lamp = street_plan.parse_ref(it.ref)
+        if lamp is not None:  # hook: placed by geometry.street_plan
+            on_pole = it.text == "on_pole"
+            street_lamps.draw_lamp(c, base, np.array(it.facing), *lamp, on_pole=on_pole)
+            if self.o.collide and not on_pole:
+                self.collider(base, 0.15, always=True)
+            return
         t3 = np.array([toward[0], 0.0, toward[1]])
         t3 /= max(np.linalg.norm(t3), 1e-9)
         mount = 8.2
@@ -2028,6 +2044,8 @@ def furniture_meshes(
             if ka is None or kb is None:
                 continue
             pa, pb = att[ka], att[kb]
+            if len(pb) < len(pa):  # a low pole (street_lamps) carries fewer wires
+                pa, pb = pb, pa
             # pair each attachment with the nearer one on the other pole (crossarms may face
             # either way)
             used = set()

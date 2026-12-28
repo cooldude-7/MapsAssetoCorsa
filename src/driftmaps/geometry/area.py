@@ -65,6 +65,7 @@ FAR_TILE_PX = 512
 QUERY_PITCH_M = 45.0
 WIDE_PITCH_M = 600.0
 BARRIER_H_M = 0.85
+OBJECTS_PAST_M = 15.0  # measured poles and street trees are built this far past the edge
 
 
 @dataclass
@@ -222,9 +223,32 @@ class AreaBuild:
 
     # -- furniture ----------------------------------------------------------------------------
 
+    def clip_objects(self, objects):
+        """The lidar's poles, lamps and small trees (`lidar_objects.StreetObjects`) without
+        those past the area's edge, where no street is built."""
+        if objects is None:
+            return None
+        keep = [bool(self.network.contains(np.array([p.xz], float), OBJECTS_PAST_M)[0])
+                for p in objects.poles]  # fmt: skip
+        new = np.cumsum(keep) - 1
+        objects.spans = [(int(new[a]), int(new[b])) for a, b in objects.spans
+                         if keep[a] and keep[b]]  # fmt: skip
+        objects.poles = [p for p, k in zip(objects.poles, keep, strict=True) if k]
+        objects.lamps = [p for p in objects.lamps
+                         if self.network.contains(np.array([p.xz], float), 0.0)[0]]  # fmt: skip
+        c = objects.crowns
+        if c is not None and len(c):
+            near = self.network.contains(c.xz, OBJECTS_PAST_M)
+            objects.crowns = dataclasses.replace(
+                c, **{f.name: getattr(c, f.name)[near] for f in dataclasses.fields(c)}
+            )
+        return objects
+
     def furniture(self, geo, ground, options, sc, items, osm, mapillary, coverage,
-                  town_at, signal_nodes) -> None:  # fmt: skip
-        """`build._furniture` for every street (`geometry.area_furniture`)."""
+                  town_at, signal_nodes, street_objects=None) -> None:  # fmt: skip
+        """`build._furniture` for every street (`geometry.area_furniture`).
+        `street_objects(plan, surface, ways)`: the measured poles, wires and lights
+        (`build._street_objects`)."""
         from driftmaps.ac.scene import DECAL_FLAGS
         from driftmaps.geometry import furniture as fur
         from driftmaps.geometry.area_furniture import area_furniture
@@ -241,6 +265,8 @@ class AreaBuild:
             surface=surface, options=options.furniture_options, town_at=town_at,
             signal_nodes=sorted(signal_nodes), right_hand=geo.driving_side == "right",
         )  # fmt: skip
+        if street_objects is not None:
+            street_objects(plan, surface, ways)
         sc.furniture = plan
         names = fur.street_names(plan.items, plan.signals)
         sc.furniture_names = tuple(sorted(names, key=names.get))

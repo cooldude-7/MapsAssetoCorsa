@@ -31,6 +31,9 @@ from driftmaps.geo.named_places import parse_named_places
 from driftmaps.geo.overpass import NetworkData, OsmNode, Way
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geometry import area as area_mod
+from driftmaps.geometry.area import AreaBuild
+from driftmaps.geometry.area_network import AreaNetwork
+from driftmaps.geometry.lidar_objects import Crowns, Lamp, Pole, StreetObjects
 from driftmaps.geometry.surface_check import Street, check_streets
 
 ORIGIN = (43.8075, -79.9870)
@@ -336,6 +339,20 @@ def test_raised_islands_are_no_fault():
 # --------------------------------------------------------------------------------------------
 # Places, app, command line
 # --------------------------------------------------------------------------------------------
+
+
+def test_measured_street_objects_are_clipped_to_the_area():
+    area = AreaBuild(None)
+    area.network = AreaNetwork((0.0, 0.0, 100.0, 100.0))
+    poles = [Pole((x, 50.0), 10.0, 0) for x in (-60.0, -10.0, 30.0, 70.0)]
+    got = area.clip_objects(StreetObjects(
+        poles, [(0, 1), (1, 2), (2, 3)],
+        [Lamp((50.0, z), (0.0, 1.0), 9.0, 2.0) for z in (50.0, 120.0)],
+        crowns=Crowns(np.array([[5.0, 5.0], [400.0, 5.0]]), *(np.ones(2) for _ in range(4))),
+    ))  # fmt: skip
+    assert got.poles == poles[1:] and got.spans == [(0, 1), (1, 2)]
+    assert len(got.lamps) == 1 and len(got.crowns) == 1 == len(got.crowns.height)
+    assert area.clip_objects(None) is None
 
 
 def test_named_places():
