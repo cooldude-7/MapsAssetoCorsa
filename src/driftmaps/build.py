@@ -246,6 +246,7 @@ from driftmaps.geometry.aerial_ground import (
     side_width_fn,
     tile_uvs,
 )
+from driftmaps.geometry.ai_ground import rest_on_ground
 from driftmaps.geometry.area import AreaBuild, edge_barriers  # free roam
 from driftmaps.geometry.barriers import (
     ScenePiece,
@@ -330,7 +331,7 @@ from driftmaps.geometry.places import (  # recognized places
     photo_jobs,
     plan_places,
 )
-from driftmaps.geometry.primitives import MeshData, split
+from driftmaps.geometry.primitives import MeshData, split, to_kn5_mesh
 from driftmaps.geometry.road import (
     RoadMeshes,
     RoadModel,
@@ -4091,6 +4092,13 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     (track_dir / MARKER_FILE).write_text(MARKER_TEXT, encoding="utf-8", newline="\n")
     # graphics hook: Custom Shaders Patch lights, grass, signals ... (driftmaps.graphics)
     graphics_stats = _add_graphics(kn5, geo, sc, options, track_dir, notes)
+    ai, fill, stray = rest_on_ground(ai, mapcheck.Tris(kn5))  # or the game crashes on loading
+    if fill is not None:
+        hidden = next(i for i, mat in enumerate(kn5.materials) if mat.name == "wall_hidden")
+        kn5.root.children.append(to_kn5_mesh(fill, "1ROAD_ai_fill", hidden, is_renderable=False,
+                                             cast_shadows=False))  # fmt: skip
+    if stray:
+        log.info("AI line: %d points had no road half a metre below them", stray)
     kn5_path = write_kn5(round_vertices(kn5), track_dir / f"{track_id}.kn5")
     write_ai_files(ai, track_dir)
 
