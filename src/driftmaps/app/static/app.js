@@ -3694,6 +3694,8 @@ function renderUpdateMsg(u, checkedNow) {
   el.textContent = text;
 }
 
+const UPDATE_CHECK_MS = 30 * 60 * 1000;
+
 async function loadUpdate() {
   try {
     applyUpdate(await api(API.update));
@@ -3713,6 +3715,18 @@ async function checkForUpdates() {
     $("upd-msg").textContent = err.message;
   } finally {
     btn.disabled = false;
+  }
+}
+
+/** The header button comes up by itself, also in an app left open for days: look again now and
+ * then (unless the check is switched off, or a newer version is known already). */
+async function checkQuietly() {
+  const u = state.update;
+  if (u && (!u.enabled || u.dev || u.available)) return;
+  try {
+    applyUpdate(await api(API.updateCheck, { method: "POST", body: {} }));
+  } catch {
+    /* next time */
   }
 }
 
@@ -4464,6 +4478,8 @@ function bindUi() {
   $("upd-auto").addEventListener("change", (e) => saveSwitch("check_updates", e.target.checked));
   $("btn-upd-check").addEventListener("click", checkForUpdates);
   $("update-btn").addEventListener("click", onUpdateClick);
+  setTimeout(() => !(state.update && state.update.checked) && checkQuietly(), 15 * 1000);
+  setInterval(checkQuietly, UPDATE_CHECK_MS);
   $("track-name").addEventListener("input", (e) => {
     state.nameTouched = e.target.value.trim() !== "";
   });

@@ -2,8 +2,8 @@
 
 - **Check** (`Updater.check`): one HTTPS GET of GitHub's public "latest release" of
   `REPO` (no account, no cookies, nothing about this PC beyond the request itself), 3 s
-  timeout, remembered for 10 minutes in `<app data>/update-check.json`; any failure is silent. The app
-  starts one in the background unless the `check_updates` setting is off (released versions
+  timeout, remembered for 10 minutes in `<app data>/update-check.json`; any failure is silent.
+  The app starts one in the background unless the `check_updates` setting is off (released versions
   only); "Check for updates" in the settings panel asks again.
 - **Install** (`Updater.install`, only when the user clicks Install, only for the installed
   app): downloads the release's Setup .exe and SHA256SUMS.txt (HTTPS, that repository's

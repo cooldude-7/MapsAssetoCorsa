@@ -71,7 +71,7 @@ gh attestation verify .\{{SETUP}} -R cooldude-7/MapsAssetoCorsa
 - Mapillary works out of the box with the app's built-in shared access. If you prefer, you
   can paste your own free Mapillary token in the settings; it stays on your PC. You can also
   switch Mapillary off.
-- When it starts, it asks GitHub whether there's a newer version (you can switch that off in the
+- When it starts and while it is open, it asks GitHub whether there's a newer version (you can switch that off in the
   settings). Nothing about you or your PC is sent.
 - It only writes tracks into Assetto Corsa's `content\tracks` folder, and only its own tracks.
   Its settings and downloads live in `%LOCALAPPDATA%\AssettoCorsaMapGenerator`.
