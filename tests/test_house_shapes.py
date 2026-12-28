@@ -22,6 +22,7 @@ from driftmaps.geometry.house_shapes import (
     row_front,
     row_units,
     shape_doors,
+    shape_mesh,
 )
 from driftmaps.geometry.roof_levels import split_levels
 
@@ -114,7 +115,7 @@ def test_meshes_are_sound(ring, road, roof):
     area = np.linalg.norm(n, axis=1)
     assert (np.einsum("ij,ij->i", n, m.normals[t[:, 0]])[area > 1e-6] > 0).all()
     assert m.uvs[:, 0].max() < 3 and 0 <= m.uvs[:, 1].min() and m.uvs[:, 1].max() <= 1
-    assert m.vertex_count < 700
+    assert m.vertex_count < 750
     # Looking in from every side, the walls hide the inside: rays at half height hit a face.
     y = G + 1.2
     tri = p[t]
@@ -123,6 +124,18 @@ def test_meshes_are_sound(ring, road, roof):
     for a in np.linspace(0, 2 * np.pi, 48, endpoint=False) + 0.03:
         d = np.array([np.cos(a), np.sin(a)])
         assert _hits(tri[side], n[side], c, d, y), a
+
+
+def test_roof_overhangs_have_an_underside():
+    """Seen from the street, a trim board with nothing behind it hangs loose in the air."""
+    b = building(box(20, 12), 0)
+    b.shape = s = plan_shape(b)
+    assert s.level == 0
+    m = shape_mesh(b, s, 1024)
+    down = m.normals[:, 1] < -0.5
+    assert down.sum() >= 4 * 2
+    far = shapely.distance(b.polygon, shapely.points(m.positions[down][:, [0, 2]]))
+    assert 0.2 < far.max() < 0.6
 
 
 def _hits(tri, n, c, d, y) -> bool:
