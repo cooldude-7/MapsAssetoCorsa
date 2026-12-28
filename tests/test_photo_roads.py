@@ -10,10 +10,11 @@ from scipy.ndimage import gaussian_filter
 
 from driftmaps.geo.attributes import bike_lanes, road_width
 from driftmaps.geometry.lanes import PaintLine, RoadLanes, road_lanes, way_lanes
-from driftmaps.geometry.photo_road import ROW_M, offsets, read_crosswalk, read_strip
+from driftmaps.geometry.photo_road import ROW_M, Track, offsets, read_crosswalk, read_strip
 from driftmaps.geometry.road_fit import (
     PhotoRoads,
     RoadFit,
+    _apart,
     _beside_green,
     _inherit,
     _open_out,
@@ -230,6 +231,14 @@ def test_outer_line_of_a_buffered_bike_lane_beside_the_gutter():
     assert len(found) == 2 and found[1] - found[0] == pytest.approx(1.4, abs=0.35)
     _, fit = fitted((twins[0], twins[2]))  # alone it is the gutter
     assert not near(fit, "white")
+
+
+def test_never_three_lines_side_by_side():
+    n = 200
+    rows = np.ones(n, bool)
+    a, b, c = (Track("white", np.full(n, o), rows, rows.astype(np.int8), h)
+               for o, h in ((5.0, 0.12), (3.7, 0.12), (4.2, 0.10)))  # fmt: skip
+    assert [t.offset[0] for t in _apart([a, b, c])] == [5.0, 3.7]
 
 
 def test_unpainted_country_road_gets_no_edge_lines():

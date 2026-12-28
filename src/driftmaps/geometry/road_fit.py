@@ -425,6 +425,14 @@ def _straight(v: np.ndarray) -> np.ndarray:
     return savgol_filter(out, w, 1, mode="interp")
 
 
+def _third(t: Track, others: list[Track]) -> bool:
+    """A second reading of one of two lines side by side: there are never three."""
+    d = [np.abs(o.offset[t.rows] - t.offset[t.rows]) for o in others if o.colour == "white"]
+    close = [np.mean(np.isfinite(v) & (v < 0.7)) > 0.5 for v in d]
+    beside = [np.mean(np.isfinite(v) & (v < 2.1)) > 0.5 for v in d]
+    return any(close) and sum(beside) > 1
+
+
 def _apart(tracks: list[Track]) -> list[Track]:
     """Without the weaker of two white lines closer than a lane's buffer: only two solid lines
     side by side (a buffered bike lane) are both real."""
@@ -432,15 +440,14 @@ def _apart(tracks: list[Track]) -> list[Track]:
     for t in sorted(tracks, key=lambda t: -len(t.rows) * min(t.height, 0.12)):
         if t.colour == "white":
             i = t.rows
-            drop, twins = False, 0
+            drop = _third(t, out)
             for o in out:
                 d = np.abs(o.offset[i] - t.offset[i])
                 close = np.isfinite(d) & (d < CLOSE_M)
                 if o.colour != "white" or close.sum() < 0.4 * len(i):
                     continue
                 pair = close & (d > 0.4) & (o.style[i] == 1) & (t.style[i] == 1)
-                twins += 1
-                if pair.sum() < 0.55 * close.sum() or pair.sum() < 40 or twins > 1:
+                if pair.sum() < 0.55 * close.sum() or pair.sum() < 40:
                     drop = True
             if drop:
                 continue
