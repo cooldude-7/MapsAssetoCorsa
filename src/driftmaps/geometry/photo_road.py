@@ -80,6 +80,7 @@ class RoadRead:
     tracks: list[Track] = field(default_factory=list)
     outside_left: np.ndarray | None = None  # (N,) share of concrete in the 0.8 m outside
     outside_right: np.ndarray | None = None
+    green: np.ndarray | None = None  # (N, M) green paint (a bike lane at signals)
     gravel_left: np.ndarray | None = None  # (N,) share of ground beyond the outermost white
     gravel_right: np.ndarray | None = None  # line, up to the edge, that is no asphalt
 
@@ -139,7 +140,10 @@ def read_strip(rows: np.ndarray, px: np.ndarray) -> RoadRead:
     mx, mn = f[..., :3].max(axis=2), f[..., :3].min(axis=2)
     sat = (mx - mn) / (mx + 1e-3)
     mid = np.abs(off) <= 2.5
-    grey = (ndvi < 0.10) & (sat < 0.27) & good & (lum > 0.10)
+    # Green paint is brighter and far less infrared than anything that grows.
+    green = (f[..., 1] - np.maximum(f[..., 0], f[..., 2]) > 0.035) & (lum > 0.45) & (ndvi < 0.13)
+    green &= good
+    grey = ((ndvi < 0.10) & (sat < 0.27) & good & (lum > 0.10)) | green
     seen = _smooth(grey[:, mid].astype(float), 6.0, 0, ROW_M).mean(axis=1) > 0.6
     # This road's asphalt: the median grey of its middle, following changes of asphalt.
     lm = np.where(grey[:, mid], lum[:, mid], np.nan)
@@ -156,6 +160,7 @@ def read_strip(rows: np.ndarray, px: np.ndarray) -> RoadRead:
     base = np.interp(k, k[np.isfinite(base)], base[np.isfinite(base)])
     base = median_filter(base, size=21, mode="nearest")
 
+    lum = np.where(green, base[:, None], lum)
     e_l, c_l = _edges(lum, grey, base, off, 1)
     e_r, c_r = _edges(lum, grey, base, off, -1)
     e_l[~seen], e_r[~seen] = np.nan, np.nan
@@ -171,6 +176,7 @@ def read_strip(rows: np.ndarray, px: np.ndarray) -> RoadRead:
     white = _erase(white, tracks, off)
     tracks += _tracks(white, "white", rows, off, WHITE_MIN, seen)
     read = RoadRead(rows, e_l, e_r, seen, tracks, c_l, c_r)
+    read.green = green
     read.gravel_left = _gravel(read, lum, sat, base, off, 1)
     read.gravel_right = _gravel(read, lum, sat, base, off, -1)
     return read
@@ -448,3 +454,72 @@ def _erase(r: np.ndarray, tracks: list[Track], off: np.ndarray) -> np.ndarray:
         d = np.abs(off[None, :] - t.offset[i][:, None]) < 0.4
         r[i] = np.where(d, 0.0, r[i])
     return r
+
+
+# --------------------------------------------------------------------------------------------
+# Crosswalks
+# --------------------------------------------------------------------------------------------
+
+BAR_PERIODS_M = np.arange(0.9, 2.01, 0.1)
+TILTS = np.arange(-4, 5) * 0.04  # a crosswalk is not always square to its road
+LADDER_MIN = 0.075  # mean swing (luminance) of the bars across the road
+LINES_MIN = 0.035
+
+
+def read_crosswalk(px: np.ndarray) -> tuple[str | None, float | None, tuple[float, float]]:
+    """("ladder", "lines" or None, its middle in metres down the strip, the two scores) of a
+    strip across a road's mouth: `px` (T, L, 4) every 0.1 m, rows going away from the
+    intersection, columns across the road. Bars are a regular ripple across the road over the
+    crosswalk's length; plain lines are two bright rows about 3 m apart."""
+    t, w = px.shape[:2]
+    if t < 60 or w < 40 or np.isfinite(px[..., 0]).mean() < 0.9:
+        return None, None, (0.0, 0.0)
+    f = np.nan_to_num(px) / 255.0
+    flat0 = f[..., :3] @ np.array([0.30, 0.59, 0.11])
+    c = np.arange(w)
+    ladder, lines = (0.0, 0), (0.0, 0)
+    for tilt in TILTS:
+        i = np.clip(np.arange(t)[:, None] + np.round(tilt * (c - w / 2)).astype(int), 0, t - 1)
+        lum = flat0[i, c[None, :]]
+        got = _ladder(lum), _two_lines(lum)
+        ladder, lines = max(ladder, got[0]), max(lines, got[1])
+    scores = (ladder[0], lines[0])
+    if ladder[0] > LADDER_MIN:
+        return "ladder", ladder[1] * COL_M, scores
+    if lines[0] > LINES_MIN:
+        return "lines", lines[1] * COL_M, scores
+    return None, None, scores
+
+
+def _ladder(lum: np.ndarray) -> tuple[float, int]:
+    """(strength, row) of the strongest regular ripple across at least half the road."""
+    t, w = lum.shape
+    flat = lum - uniform_filter1d(lum, 21, axis=1, mode="nearest")
+    band = np.clip(uniform_filter1d(flat, 26, axis=0, mode="nearest"), -0.12, 0.12)
+    x = np.arange(w) * COL_M
+    half = max(30, w // 2)
+    ripple = np.zeros(t)
+    for p in BAR_PERIODS_M:
+        wave = band * np.exp(-2j * np.pi * x / p)[None, :]
+        cum = np.concatenate([np.zeros((t, 1)), np.cumsum(wave, axis=1)], axis=1)
+        amp = np.abs(cum[:, half:] - cum[:, :-half]) / half
+        ripple = np.maximum(ripple, 2.0 * np.median(amp, axis=1))
+    ripple = uniform_filter1d(ripple, 15)
+    i = int(np.argmax(ripple))
+    return float(ripple[i]), i
+
+
+def _two_lines(lum: np.ndarray) -> tuple[float, int]:
+    """(strength, middle row) of the best pair of bright rows 2.2-4 m apart."""
+    near = uniform_filter1d(lum, 3, axis=0)
+    side = np.maximum(np.roll(near, 6, axis=0), np.roll(near, -6, axis=0))
+    ridge = np.clip(uniform_filter1d(lum, 2, axis=0) - side, -0.05, 0.12)
+    row = np.percentile(uniform_filter1d(ridge, 15, axis=1), 40, axis=1)
+    row[:8], row[-8:] = 0.0, 0.0
+    row = maximum_filter1d(row, 3)
+    best = (0.0, 0)
+    for gap in range(22, 41, 2):
+        both = np.minimum(row[:-gap], row[gap:])
+        i = int(np.argmax(both))
+        best = max(best, (float(both[i]), i + gap // 2))
+    return best

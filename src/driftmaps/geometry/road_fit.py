@@ -32,7 +32,15 @@ from scipy.spatial import cKDTree
 from driftmaps.geo.aerial import AerialError
 from driftmaps.geometry import lanes as lanes_mod
 from driftmaps.geometry.lanes import LANE_LINE_WIDTH_M, PaintLine, RoadLanes
-from driftmaps.geometry.photo_road import RES_M, RoadRead, Track, read_road
+from driftmaps.geometry.photo_road import (
+    COL_M,
+    RES_M,
+    RoadRead,
+    Track,
+    read_crosswalk,
+    read_road,
+)
+from driftmaps.geometry.photo_road import offsets as read_offsets
 
 __all__ = ["FIT_CLASSES", "PhotoRoads", "RoadFit", "apply_layout", "fit_road", "join_fits",
            "merge_lines"]  # fmt: skip
@@ -59,6 +67,7 @@ LANE_MIN_M = 2.55  # narrower between two lines: a bike lane or a buffer
 SIDE_LANE_MAX_M = 3.1  # beyond a solid line and this narrow: bike, parking or shoulder
 EDGE_WIDTH_M = 0.12
 MOUTH_M = 34.0
+GREEN_MIN_M = 6.0
 CLOSE_M = 1.15
 TRUST_SHARE = 0.45
 TRUST_WINDOW_M = 300.0
@@ -81,6 +90,18 @@ class RoadFit:
     c_hi: np.ndarray | None = None
     n_right: np.ndarray | None = None  # lanes right / left of the centre line, 0 unknown
     n_left: np.ndarray | None = None
+
+    def centre_at(self, i: int) -> tuple[int, float] | None:
+        """(how many yellow lines, their middle's offset) the photo shows around station `i`;
+        None where it is no witness."""
+        n = len(self.half)
+        i = int(np.clip(i % n if i < 0 else i, 0, n - 1))
+        if not self.use[i]:
+            return None
+        a, b = max(i - 12, 0), min(i + 12, n - 1)
+        at = [float(np.median(p.offset[a:b][p.keep[a:b]])) for p in self.lines
+              if p.colour == "yellow" and p.keep[a:b].any()]  # fmt: skip
+        return min(len(at), 2), float(np.mean(at)) if at else 0.0
 
     def part(self, a: int, b: int) -> RoadFit:
         """Stations a..b (inclusive)."""
@@ -380,6 +401,7 @@ def fit_road(
     use |= clearly & (wide > 0.6) & (v2 < NONE_SHARE) & ~one & ~curb
     fit.use = pick(use.astype(float)) > 0.5
     fit.lines = [p for t in tracks for p in _paint(t, r, s, fit, one, mostly_curbed)]
+    fit.lines += _green(read, s, fit)
     _travelled(fit, tracks, r, s, oneway)
     return fit
 
@@ -483,6 +505,34 @@ def _paint(t: Track, r, s, fit: RoadFit, one, curbed: bool) -> list[PaintLine]:
         return [PaintLine("yellow", off, 0.12, keep, "centre")]
     width = LANE_LINE_WIDTH_M if curbed or not solid.any() else EDGE_WIDTH_M
     return [PaintLine("white", off, width, keep, "lane")]
+
+
+def _green(read: RoadRead, s: np.ndarray, fit: RoadFit) -> list[PaintLine]:
+    """The green stretches of the bike lanes (at signals), as wide lines."""
+    if read.green is None or not read.green.any():
+        return []
+    r, off = read.s, read_offsets()
+    m = 0.5 * (s[:-1] + s[1:])
+    lat = off[None, :] - np.interp(r, s, fit.shift)[:, None]
+    inside = read.green & (np.abs(lat) < np.interp(r, s, fit.half)[:, None] - 0.1)
+    out = []
+    for side in (1, -1):
+        g = inside & (lat * side > 1.5)
+        width = g.sum(axis=1) * COL_M
+        on = median_filter((width > 0.7).astype(np.uint8), 9, mode="nearest") > 0
+        d = np.diff(np.concatenate([[0], on.astype(np.int8), [0]]))
+        for a, b in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1), strict=True):
+            k = np.arange(a, b)[width[a:b] > 0.7]
+            if r[b - 1] - r[a] < GREEN_MIN_M or len(k) < 5:
+                continue
+            mid = np.where(g[k], off[None, :], 0.0).sum(axis=1) / g[k].sum(axis=1)
+            w = float(np.clip(np.percentile(width[k], 60), 1.0, 2.2))
+            c = np.interp(s, r[k], median_filter(mid, 15, mode="nearest")) - fit.shift
+            c = side * np.minimum(side * c, fit.half - 0.5 * w - 0.05)
+            keep = (m > r[a]) & (m < r[b - 1])
+            if keep.any():
+                out.append(PaintLine("green", c, w, keep, "lane"))
+    return out
 
 
 def _travelled(fit: RoadFit, tracks, r, s, oneway) -> None:
@@ -682,6 +732,25 @@ class PhotoRoads:
             m, half_width=half, centre=m.centre + m.left * shift[:, None]
         )
         self.route_fit = fit
+
+    def crosswalk(self, arm) -> tuple[str, float] | None:
+        """The crosswalk the photo shows on an `intersections.Arm`: (kind, metres along its
+        axis), or None."""
+        side = np.array([-arm.axis[1], arm.axis[0]])
+        lat = []
+        for lg in arm.legs:
+            d = abs(lg.clear_s - lg.s0)
+            p, _, n = lg.at(d)
+            lat += [float((p + n * h - arm.origin) @ side) for h in (lg.half(d), -lg.half(d))]
+        t = arm.clear_t - 5.0 + np.arange(0.0, 21.0, COL_M)
+        a = np.arange(min(lat), max(lat), COL_M)
+        q = arm.origin + t[:, None, None] * arm.axis + a[None, :, None] * side
+        try:
+            px = self.ground.sample_at(q.reshape(-1, 2), RES_M).reshape(len(t), len(a), 4)
+        except AerialError:
+            return None
+        kind, at, _ = read_crosswalk(px)
+        return None if kind is None else (kind, float(t[0] + at))
 
     def median_parts(self, poly, kind: str) -> list[tuple[object, str]]:
         """A median (`divided.median_kind` by its width) as the photo shows it: bright

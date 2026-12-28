@@ -449,7 +449,7 @@ def _surface(w: Writer, names: Names, files: set[str], high: bool) -> None:
         use("gfx_pavers_nm.dds")
         _replace(w, ["pavers"], "ksPerPixelNM", {"ksSpecular": 0.06, "ksSpecularEXP": 10,
                  **matte}, {"txNormal": "gfx_pavers_nm.dds"})  # fmt: skip
-    paint = _have(names, "paint_white", "paint_yellow")
+    paint = _have(names, "paint_white", "paint_yellow", "paint_green")
     _replace(w, paint, "ksPerPixelNM", {"ksSpecular": 0.12, "ksSpecularEXP": 20, **matte,
              "extBounceBack": 0.35})  # fmt: skip
     signs = _have(names, "dm_signs", "dm_places_sign")
@@ -515,7 +515,7 @@ def grass_kinds(kn5: Kn5, houses: Sequence[House]) -> dict[str, list[str]]:
 # Everything drawn flat on or over the lawns; checked against the KN5 before use.
 GRASS_OCCLUDERS = (
     *ROADS, ROAD_TAR, *STONE, *WALKS, "concrete", "pavers", "paint_white", "paint_yellow",
-    "dm_buildings", "dm_house",
+    "paint_green", "dm_buildings", "dm_house",
     "dm_places", "dm_pl_artturf", "dm_pl_clay", "dm_pl_rubber", "dm_pl_turf", "dm_pl_water",
 )  # fmt: skip
 
@@ -559,7 +559,7 @@ def _rain(w: Writer, names: Names, decks: Sequence[np.ndarray]) -> None:
         "SMOOTH_MATERIALS": _have(names, "steel", "dm_signs", "dm_places_sign", "dm_pl_glass"),
         "ROUGH_MATERIALS": _have(names, "grass", "dirt", *STONE, "dm_trees", "dm_pl_artturf",
                                  "dm_pl_clay", "dm_pl_turf") + _aerial(names),
-        "LINES_MATERIALS": _have(names, "paint_white", "paint_yellow"),
+        "LINES_MATERIALS": _have(names, "paint_white", "paint_yellow", "paint_green"),
     }  # fmt: skip
     if any(lists.values()):
         w.section("RAIN_FX", {k: v for k, v in lists.items() if v})

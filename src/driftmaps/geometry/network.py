@@ -660,6 +660,7 @@ MATERIALS: dict[str, tuple[str, str, str, dict]] = {
     "gravel": ("1GRAVEL_net", "gravel", "gravel", {}),
     "paint_white": ("paint_white_net", "paint_white", "paint_white", dict(DECAL_FLAGS)),
     "paint_yellow": ("paint_yellow_net", "paint_yellow", "paint_yellow", dict(DECAL_FLAGS)),
+    "paint_green": ("paint_green_net", "paint_green", "paint_green", dict(DECAL_FLAGS)),
     "curb": ("1KERB_curb", "concrete", "concrete", {}),
     # The urban section around curbed side roads (geometry.streetscape).
     "kerb": ("1KERB_net", "concrete", "concrete", {}),
@@ -1615,8 +1616,9 @@ def build_network(
     painted = _union([p for p, kind in medians if kind == "paved"]).buffer(0.06)
     medians = [(p, kind) for p, kind in medians if kind != "paved"]
     net.intersections = _plan_intersections(
-        junctions, here, graph, connectors, nodes, signs_seen, route_urban
-    )
+        junctions, here, graph, connectors, nodes, signs_seen, route_urban,
+        photo_roads.crosswalk if photo_roads is not None else None,
+    )  # fmt: skip
     medians, nose_fill = _cut_noses(medians, net.intersections)
     raised = [(p, k) for p, k in medians if k != "grass"]
 
@@ -1838,7 +1840,10 @@ def build_network(
         if j.node in stopped:
             continue
         legs = _legs(j, here)
-        line, style = _crossing_line(j, legs, sides, model, others_for_lines, centre_off)
+        line, style = _crossing_line(
+            j, legs, sides, model, others_for_lines, centre_off,
+            photo_roads.route_fit if photo_roads is not None else None,
+        )  # fmt: skip
         if line is not None:
             g = CENTRE_GAP_M / 2 + CENTRE_LINE_WIDTH_M / 2
             for off in (g, -g) if style == CENTRE_DOUBLE else (0.0,):
@@ -1871,7 +1876,7 @@ def build_network(
                     driving_side == "right")  # fmt: skip
 
     if hard:
-        batch.drape(("paint_white", "paint_yellow"), np.concatenate(hard))
+        batch.drape(("paint_white", "paint_yellow", "paint_green"), np.concatenate(hard))
 
     for d in net.decks:  # the other carriageway's bridge: its own surface, over the ground
         own = HeightField(None, [CentreLine(d.xz, d.model.centre[:, 1], d.model.outer)])
@@ -2555,6 +2560,7 @@ def _plan_intersections(
     nodes: Sequence[NetNode],
     seen: Sequence[SignSeen],
     route_urban: np.ndarray | None,
+    crosswalk_seen=None,
 ) -> list[Intersection]:
     """Every intersection (`geometry.intersections`): its arms, its control and where its
     crosswalks and stop lines go. Fills each junction's `road_legs` and `controls`."""
@@ -2602,7 +2608,7 @@ def _plan_intersections(
         x.kind = ix.decide_control(
             arms, node_ev, urban=urban, infer_signals=signals_mapped < SIGNALS_MAPPED_MIN
         )
-        ix.lay_out(x, crossed_roads(arms, inner), crossings)
+        ix.lay_out(x, crossed_roads(arms, inner), crossings, crosswalk_seen)
         out.append(x)
     for j in junctions:
         j.controls = [(lg.kind, lg.highway, lg.ctrl) for lg in j.road_legs]
@@ -2897,6 +2903,7 @@ def _crossing_line(
     model: RoadModel,
     block: shapely.Geometry,
     centre_off: list[tuple[float, float]],
+    route_fit: RoadFit | None = None,
 ) -> tuple[np.ndarray | None, int]:
     """Where a side road is the through road (the route is the stem, crosses it or turns
     onto it), its centre line across the junction: a curve (K, 2) joining where its two legs'
@@ -2927,13 +2934,16 @@ def _crossing_line(
             free = ~shapely.contains_xy(block, pts[:, 0], pts[:, 1])
             if not free.any():
                 return None, CENTRE_NONE
-            ends.append(pts[int(np.argmax(free))])
+            seen = None if sr.fit is None else sr.fit.centre_at(0 if lg.end == "start" else -1)
+            k = int(np.argmax(free))
+            ends.append(pts[k] + _aside(m, float(ss[k]), seen))
         else:
             if j.route_s is None or not model.centre_line[i]:
                 return None, CENTRE_NONE
             s_end = j.route_s + (reach if lg.kind == "route_out" else -reach)
             s_end = float(np.clip(s_end, model.s[0], model.s[-1]))
-            ends.append(np.asarray(model.at(s_end)[0])[[0, 2]])
+            seen = None if route_fit is None else route_fit.centre_at(model.index_at(s_end))
+            ends.append(np.asarray(model.at(s_end)[0])[[0, 2]] + _aside(model, s_end, seen))
             centre_off.append((min(s_end, j.route_s), max(s_end, j.route_s)))
     if j.route_s is not None:  # the route's own line also stops short of the through road
         centre_off.append((j.route_s - reach, j.route_s + reach))
@@ -2948,10 +2958,21 @@ def _crossing_line(
     return (1 - t) ** 2 * p0 + 2 * (1 - t) * t * ctrl + t**2 * p1, styles[0]
 
 
+def _aside(m: RoadModel, s: float, seen: tuple[int, float] | None) -> np.ndarray:
+    """From the road's middle to the centre line the aerial photo shows there."""
+    if seen is None:
+        return np.zeros(2)
+    left = np.asarray(m.left[m.index_at(s)])[[0, 2]]
+    return left / max(float(np.linalg.norm(left)), 1e-9) * seen[1]
+
+
 def _side_style(sr: SideRoad, end: str) -> int:
     """The style of a side road's centre line at its "start" or "end"."""
     from driftmaps.geometry import lanes as lanes_mod
 
+    seen = None if sr.fit is None else sr.fit.centre_at(0 if end == "start" else -1)
+    if seen is not None:  # as the aerial photo shows it
+        return {0: CENTRE_NONE, 2: CENTRE_DOUBLE}.get(seen[0], lanes_mod.CENTRE_SINGLE)
     n = len(sr.model)
     styles = lanes_mod.centre_styles(
         _side_lanes(sr), urban=np.zeros(n, bool) if sr.urban is None else sr.urban,

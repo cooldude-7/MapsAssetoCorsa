@@ -895,6 +895,7 @@ class TrackGeometry:
     lane_layout: RoadLanes | None = None
     paint: list[PaintLine] | None = None
     photo_fit: RoadFit | None = None  # width and lines from the photo (geometry.road_fit)
+    query_centre: np.ndarray | None = None  # the centre line map data is asked along
     section: RouteSection | None = None  # the urban section's sidewalks (geometry.streetscape)
     area: AreaBuild | None = None  # free roam (`BuildOptions.area`)
 
@@ -1403,6 +1404,7 @@ _IMAGES = {
     "dirt": _dirt_texture,
     "paint_white": lambda: solid_texture((235, 235, 230), 16),
     "paint_yellow": lambda: solid_texture((235, 180, 20), 16),
+    "paint_green": lambda: solid_texture((96, 160, 104), 16),
     "wall_hidden": lambda: solid_texture((255, 0, 255), 16),
     "concrete": concrete_texture,  # bridges, parapets, jersey barriers, walls
     "steel": steel_texture,  # W-beam guardrails, steel bridge rails
@@ -1653,6 +1655,10 @@ def _assemble_kn5(
         _add_split(
             scene, y, f"paint_yellow_c{k:03d}", mats["paint_yellow"], counts, "paint", **DECAL_FLAGS
         )
+    for k, mesh in enumerate(roads.paint_green):
+        if mesh is not None:
+            mat_id = scene.material("paint_green", _texture_name("paint_green", ext))
+            _add_split(scene, mesh, f"paint_green_c{k:03d}", mat_id, counts, "paint", **DECAL_FLAGS)
     groups = (
         ("1GRASS_t", terrain.near & ~terrain.dirt, "grass", 200.0, {}),
         ("1DIRT_t", terrain.near & terrain.dirt, "dirt", 200.0, {}),
@@ -1835,7 +1841,7 @@ def _route_lonlat(geo: TrackGeometry, step: int = 5, wide: bool = False) -> np.n
     """The built centreline (with run-up and run-off) as (N, 2) lon/lat, every `step` m."""
     if geo.area is not None:  # free roam: a line sweeping the whole area
         return geo.area.lonlat(wide)
-    c = geo.model.centre[::step]
+    c = (geo.model.centre if geo.query_centre is None else geo.query_centre)[::step]
     lon, lat = geo.projection.to_lonlat(c[:, 0], -c[:, 2])
     return np.stack([np.asarray(lon), np.asarray(lat)], axis=1)
 
@@ -3495,6 +3501,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             progress("Reading the aerial photo", 0.2)
             centre0 = geo.model.centre
             _route_edges(geo, aerial, edge_fix)
+            geo.query_centre = geo.model.centre  # (downloads stay cached as the fit improves)
             photo_roads = _photo_roads(geo, aerial, osm_net, centre0)
             _route_lanes(geo, urban_ctx)
             _route_section(geo, walk_index)
@@ -4125,9 +4132,10 @@ def _draw_network(dr, px, a: np.ndarray, b: np.ndarray, net: RoadNetwork) -> Non
                 for hole in poly.interiors:
                     dr.polygon(px(np.asarray(hole.coords)), fill=(150, 150, 150))
     for piece in net.pieces:
-        if piece.material not in ("paint_white", "paint_yellow"):
+        if piece.material not in ("paint_white", "paint_yellow", "paint_green"):
             continue
-        colour = (250, 250, 250) if piece.material == "paint_white" else (250, 200, 30)
+        colour = {"paint_white": (250, 250, 250), "paint_green": (96, 160, 104)}.get(
+            piece.material, (250, 200, 30))  # fmt: skip
         pos = piece.mesh.positions
         inside = np.all((pos[:, [0, 2]] >= a - 5) & (pos[:, [0, 2]] <= b + 5), axis=1)
         if not inside.any():
