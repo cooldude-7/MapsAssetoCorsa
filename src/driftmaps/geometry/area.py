@@ -23,7 +23,7 @@ import shapely
 from PIL import Image
 from scipy.spatial import cKDTree
 
-from driftmaps.geo.area import AreaPlan
+from driftmaps.geo.area import TOWN_KM_PER_KM2, AreaPlan
 from driftmaps.geometry.aerial_ground import (
     MASK_PX,
     AerialGround,
@@ -193,8 +193,12 @@ class AreaBuild:
         keep cars away from get walls of their own."""
         share = max(self.plan.spec.km2 / 4.0, 0.25)
         size = int(BUILDING_BYTES * share)
-        return BuildingOptions(max_buildings=int(7000 * share), budget_bytes=size,
-                               town_budget_bytes=size, collide_within_m=4.5)  # fmt: skip
+        out = BuildingOptions(max_buildings=int(7000 * share), budget_bytes=size,
+                              town_budget_bytes=size, collide_within_m=4.5)  # fmt: skip
+        if self.plan.street_km / self.plan.spec.km2 >= TOWN_KM_PER_KM2:
+            # A plaza among its parking lots has few neighbours, but it is no barn.
+            out = dataclasses.replace(out, urban_min_neighbours=0, urban_town=0.5)
+        return out
 
     def driveways(self, net: RoadNetwork, pieces: Sequence, roads) -> None:
         streets = [p.mesh for p in pieces if p.name.startswith(STREET_MESHES)

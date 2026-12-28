@@ -45,6 +45,7 @@ __all__ = [
 M_PER_DEG = 111_320.0
 MIN_SIDE_M = 400.0
 MAX_AREA_KM2 = 6.25  # refused above this: everything is loaded at once
+TOWN_KM_PER_KM2 = 4.0  # residential streets: a town, not farmland
 WARN_AREA_KM2 = 4.2  # 2 x 2 km is what the size budget is made for
 FETCH_MARGIN_M = 200.0  # streets fetched this far outside: they carry on past the edge
 EDGE_SETBACK_M = 1.0  # the spine's ribbon stops this far inside the edge
@@ -698,6 +699,29 @@ def _own_ends(spine: Spine, ways: list[Way], proj: LocalProjection) -> tuple[Spi
     return spine, ways
 
 
+def paved_streets(
+    ways: Sequence[Way], inside, proj: LocalProjection, km2: float
+) -> tuple[Way, ...]:
+    """`ways` with stale surfaces corrected: subdivision streets are often mapped while they are
+    built and stay tagged `surface=unpaved` for years. In a dense street grid a named
+    residential street is asphalt, unless the tag names what else it is (gravel, dirt)."""
+    metres = 0.0
+    for w in ways:
+        if w.tags.get("highway") == "residential":
+            xy = proj.to_xy(w.lonlat)
+            mid = inside(w.lonlat)
+            metres += float((np.linalg.norm(np.diff(xy, axis=0), axis=1) * mid[1:]).sum())
+    if metres / 1000.0 / km2 < TOWN_KM_PER_KM2:
+        return tuple(ways)
+    return tuple(
+        replace(w, tags={**w.tags, "surface": "asphalt"})
+        if w.tags.get("highway") == "residential" and w.tags.get("name")
+        and w.tags.get("surface") == "unpaved"
+        else w
+        for w in ways
+    )  # fmt: skip
+
+
 def plan_area(
     spec: AreaSpec,
     *,
@@ -724,6 +748,8 @@ def plan_area(
     def closed(tags: Mapping[str, str]) -> bool:
         return tags.get("access") in ("private", "no") and tags.get("highway") == "service"
 
+    osm = replace(osm, ways=paved_streets(osm.ways, lambda ll: inside(proj.to_xy(ll)), proj,
+                                          spec.km2))  # fmt: skip
     ways = []
     for w in osm.ways:
         if closed(w.tags) and way_kind(w.tags) == "road":

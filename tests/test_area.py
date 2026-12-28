@@ -6,6 +6,7 @@ goes through the real pipeline without any download and the written folder is re
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import warnings
@@ -25,7 +26,7 @@ from driftmaps.app.server import ApiError, _parse_area
 from driftmaps.area import build_area
 from driftmaps.build import BuildOptions
 from driftmaps.elevation.sources import CogSource, SourceInfo
-from driftmaps.geo.area import AreaError, AreaSpec, parse_area, plan_area
+from driftmaps.geo.area import AreaError, AreaSpec, parse_area, paved_streets, plan_area
 from driftmaps.geo.named_places import parse_named_places
 from driftmaps.geo.overpass import NetworkData, OsmNode, Way
 from driftmaps.geo.project import LocalProjection
@@ -155,6 +156,18 @@ def test_plan():
     assert plan.loop_nodes[0] != 0 and plan.loop_lonlat is not None
     assert plan.run_up_m >= 150.0
     assert plan.street_km > 2.5
+
+
+def test_stale_unpaved_tags_in_a_town():
+    def surfaces(km2, surface):
+        ways = [dataclasses.replace(w, tags={**w.tags, "surface": surface}) for w in town().ways]
+        got = paved_streets(ways, lambda ll: np.ones(len(ll), bool), PROJ, km2)
+        return {w.tags["name"]: w.tags["surface"] for w in got}
+
+    dense, farmland = surfaces(0.3, "unpaved"), surfaces(3.0, "unpaved")
+    assert dense["West Street"] == "asphalt" and dense["Main Street"] == "unpaved"
+    assert farmland["West Street"] == "unpaved"
+    assert surfaces(0.3, "gravel")["West Street"] == "gravel"
 
 
 # --------------------------------------------------------------------------------------------
