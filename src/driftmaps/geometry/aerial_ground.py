@@ -71,7 +71,9 @@ from __future__ import annotations
 
 import functools
 import math
+import queue
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -281,6 +283,52 @@ class AerialGround:
 
         with ThreadPoolExecutor(self.threads) as ex:
             list(ex.map(warm, todo))
+
+    def prefetch_within(self, jobs: Sequence[tuple[np.ndarray, float]], budget_s: float,
+                        tick: Callable[[int, int], None] | None = None) -> int:  # fmt: skip
+        """Download (into the cache) the blocks under many (XZ points, metres per pixel), in
+        parallel, for `budget_s` seconds at most: how many had not arrived by then (a late one
+        still lands in the cache). `tick(done, all)` tells how far it is."""
+        if self.src.cache is None or self.src.offline or self.src.dead:
+            return 0
+        todo: dict[tuple, int] = {}
+        for xz, res in jobs:
+            level = self.level(res)
+            px = self.block_px(level)
+            for k in self._keys(xz, level).tolist():
+                box = self._bbox(level, *k)
+                if (level, *k) not in self._blocks and not self.src.have(box, px, px):
+                    todo[box] = px
+        work: queue.SimpleQueue = queue.SimpleQueue()
+        done: queue.SimpleQueue = queue.SimpleQueue()
+        for job in todo.items():
+            work.put(job)
+        end = time.monotonic() + budget_s
+
+        def run() -> None:
+            while time.monotonic() < end:
+                try:
+                    box, px = work.get_nowait()
+                except queue.Empty:
+                    return
+                try:
+                    self.src.fetch(box, px, px)
+                except Exception:  # noqa: BLE001 - no photo there: the caller does without
+                    pass
+                done.put(box)
+
+        for _ in range(min(self.threads, len(todo))):  # daemons: a hung one holds nobody up
+            threading.Thread(target=run, daemon=True, name="aerial").start()
+        got = 0
+        while got < len(todo):
+            if tick is not None:
+                tick(got, len(todo))
+            try:
+                done.get(timeout=max(0.0, end - time.monotonic()))
+            except queue.Empty:
+                break
+            got += 1
+        return len(todo) - got
 
     def sample_at(self, xz: np.ndarray, res: float) -> np.ndarray:
         """(N, 4) float R, G, B, NIR (0-255) at XZ points from the blocks of the level for

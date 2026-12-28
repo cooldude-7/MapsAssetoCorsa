@@ -317,6 +317,7 @@ from driftmaps.geometry.places import (  # recognized places
     PlacesBuild,
     add_places,
     drivable_corridor,
+    photo_jobs,
     plan_places,
 )
 from driftmaps.geometry.primitives import MeshData, split
@@ -1886,7 +1887,9 @@ NETWORK_MISSING_WARNING = (
     "could not be downloaded ({reason}). Check the internet connection (or download the "
     "region's roads in the app) and build again."
 )
-_ALERT_PREFIXES = (NETWORK_MISSING_WARNING[:40], "CSP graphics failed")
+PLACE_PHOTOS_S = 240.0  # longest wait for the photos of fields, lots and ponds
+SLOW_PHOTOS = "aerial photos of places were slow to download"
+_ALERT_PREFIXES = (NETWORK_MISSING_WARNING[:40], "CSP graphics failed", SLOW_PHOTOS)
 TILE_NETWORK_PAD_M = 40.0  # tiles are taken this much beyond the network radius
 
 
@@ -2803,7 +2806,9 @@ def _places_osm(geo: TrackGeometry, options: BuildOptions) -> Places | None:
         return None
 
 
-def _places(geo, terrain, ground, osm: Places, aerial, walks, lot_ids, options, sc) -> PlacesBuild:
+def _places(
+    geo, terrain, ground, osm: Places, aerial, walks, lot_ids, options, sc, tick=None
+) -> PlacesBuild:
     """Plan the recognized places on the final terrain (`geometry.places.plan_places`)."""
     m = geo.model
     paved = corridor_polygon(m, m.outer)
@@ -2818,7 +2823,18 @@ def _places(geo, terrain, ground, osm: Places, aerial, walks, lot_ids, options, 
         paved=paved, surface=surface, aerial=aerial, buildings=[b.ring for b in sc.buildings],
         walks=walks, reachable=lot_ids,
     )  # fmt: skip
-    return plan_places(osm, ctx, options.place_options)
+    if aerial is None:
+        return plan_places(osm, ctx, options.place_options)
+    late = aerial.prefetch_within(photo_jobs(osm, ctx, options.place_options), PLACE_PHOTOS_S, tick)
+    if late:  # do without them rather than wait for a slow server one photo at a time
+        aerial.src.hold = "the aerial photo server is slow"
+        warnings.warn(f"{SLOW_PHOTOS}: {late} did not arrive in time, so some fields and parking "
+                      "lots are plainer. The map works; build it again later for the full look.",
+                      stacklevel=2)  # fmt: skip
+    try:
+        return plan_places(osm, ctx, options.place_options)
+    finally:
+        aerial.src.hold = ""
 
 
 def _places_summary(pl: dict) -> str:
@@ -3542,9 +3558,17 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     check_track_folder(track_dir, force=options.force)  # fail before the slow part
     notes: list[str] = []
 
+    now: list = ["", 0.0]  # the step under way, for the photo count
+
     def progress(step: str, fraction: float) -> None:
+        now[:] = [step, fraction]
         if options.progress is not None:
             options.progress(step, fraction)
+
+    def photo_came(n: int) -> None:  # so that a slow download doesn't look like a frozen app
+        step, fraction = now
+        if not step.endswith(")"):
+            options.progress(f"{step} ({n} photos downloaded)", fraction)
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -3572,6 +3596,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         _route_section(geo, walk_index)
         t_aerial = time.perf_counter()
         aerial = _aerial(geo, options)
+        if aerial is not None and options.progress is not None:
+            aerial.src.notify = photo_came
         edge_fix = EdgeFix() if aerial is not None and options.aerial.edges else None
         if edge_fix is not None:
             progress("Reading the aerial photo", 0.2)
@@ -3772,10 +3798,12 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             progress("Adding signs, poles and lights", 0.62)
             _furniture(geo, item_ground, options, sc, street_items, feats, lidar, objects, mly)
         if places_osm is not None:  # recognized places (geometry.places)
-            progress("Adding fields, tracks, parking lots, bus stops and ponds", 0.66)
+            step = "Adding fields, tracks, parking lots, bus stops and ponds"
+            progress(step, 0.66)
             sc.places = _places(
-                geo, terrain, ground, places_osm, aerial, walks, lot_ids, options, sc
-            )
+                geo, terrain, ground, places_osm, aerial, walks, lot_ids, options, sc,
+                lambda n, of: progress(f"{step} (photo {n + 1} of {of})", 0.66 + 0.01 * n / of),
+            )  # fmt: skip
         if options.parked_cars and net is not None:  # hook: geometry.parked_cars
             progress("Parking cars", 0.67)
             sc.parked = parked_cars.for_build(

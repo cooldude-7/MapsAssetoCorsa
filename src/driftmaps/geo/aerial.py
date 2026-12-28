@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import io
 import math
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -110,8 +111,20 @@ def export_url(bbox: tuple[float, float, float, float], width: int, height: int,
 
 
 def _open(req: urllib.request.Request, timeout: float) -> bytes:
+    """The body of the answer within `timeout` seconds in all: urlopen's own limit is per read,
+    so a server that sends a few bytes now and then would never run into it."""
+    end = time.monotonic() + timeout
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+        parts = []
+        while part := resp.read1(1 << 16):
+            parts.append(part)
+            if time.monotonic() > end:
+                raise TimeoutError(f"the photo took more than {timeout:.0f} s")
+        want = resp.headers.get("Content-Length")
+    data = b"".join(parts)
+    if want is not None and want.isdigit() and len(data) < int(want):
+        raise OSError("the photo arrived incomplete")
+    return data
 
 
 def decode(data: bytes) -> np.ndarray:
@@ -150,6 +163,8 @@ class AerialSource:
         self.bytes = 0
         self.dead = ""  # set once the service failed: later requests fail at once
         self.failures = 0
+        self.hold = ""  # set for a while: only the cache answers, the rest fails with this
+        self.notify: Callable[[int], None] | None = None  # called with the photos got so far
 
     def _path(self, url: str) -> Path | None:
         if self.cache is None:
@@ -164,6 +179,8 @@ class AerialSource:
             return path.read_bytes()
         if self.offline:
             raise AerialError("aerial imagery not in the cache (offline)")
+        if self.hold:
+            raise AerialError(self.hold)
         if self.dead:
             raise AerialError(self.dead)
         err: Exception | None = None
@@ -194,10 +211,31 @@ class AerialSource:
         self.bytes += len(data)
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".part")
+            tmp = path.with_suffix(f".{threading.get_ident()}.part")
             tmp.write_bytes(data)
             tmp.replace(path)
+        if self.notify is not None:
+            self.notify(self.requests)
         return data
+
+    def _parts(self, bbox: tuple[float, float, float, float], width: int, height: int):
+        """The requests `fetch` makes: (url, first and last column, first and last row)."""
+        x0, y0, x1, y1 = bbox
+        nx = max(1, math.ceil(width / MAX_REQUEST_PX))
+        ny = max(1, math.ceil(height / MAX_REQUEST_PX))
+        cols = np.linspace(0, width, nx + 1).round().astype(int)
+        rows = np.linspace(0, height, ny + 1).round().astype(int)
+        dx, dy = (x1 - x0) / width, (y1 - y0) / height
+        for r in range(ny):
+            for c in range(nx):
+                c0, c1, r0, r1 = cols[c], cols[c + 1], rows[r], rows[r + 1]
+                part = (x0 + c0 * dx, y1 - r1 * dy, x0 + c1 * dx, y1 - r0 * dy)
+                yield export_url(part, c1 - c0, r1 - r0, self.base_url), c0, c1, r0, r1
+
+    def have(self, bbox: tuple[float, float, float, float], width: int, height: int) -> bool:
+        """Is all of it in the cache already?"""
+        paths = [self._path(url) for url, *_ in self._parts(bbox, width, height)]
+        return all(p is not None and p.is_file() for p in paths)
 
     def fetch(self, bbox: tuple[float, float, float, float], width: int, height: int) -> np.ndarray:
         """(height, width, 4) uint8 R, G, B, NIR covering `bbox` (3857), row 0 at the top."""
@@ -206,19 +244,11 @@ class AerialSource:
         lon1, lat1 = from_mercator(x1, y1)
         if not (covers(float(lon0), float(lat0)) and covers(float(lon1), float(lat1))):
             raise AerialError("outside the Ontario imagery")
-        nx = max(1, math.ceil(width / MAX_REQUEST_PX))
-        ny = max(1, math.ceil(height / MAX_REQUEST_PX))
-        cols = np.linspace(0, width, nx + 1).round().astype(int)
-        rows = np.linspace(0, height, ny + 1).round().astype(int)
         out = np.zeros((height, width, 4), np.uint8)
-        dx, dy = (x1 - x0) / width, (y1 - y0) / height
-        for r in range(ny):
-            for c in range(nx):
-                c0, c1, r0, r1 = cols[c], cols[c + 1], rows[r], rows[r + 1]
-                sub = (x0 + c0 * dx, y1 - r1 * dy, x0 + c1 * dx, y1 - r0 * dy)
-                arr = decode(self.get(export_url(sub, c1 - c0, r1 - r0, self.base_url)))
-                h, w = min(arr.shape[0], r1 - r0), min(arr.shape[1], c1 - c0)
-                out[r0 : r0 + h, c0 : c0 + w] = arr[:h, :w]
+        for url, c0, c1, r0, r1 in self._parts(bbox, width, height):
+            arr = decode(self.get(url))
+            h, w = min(arr.shape[0], r1 - r0), min(arr.shape[1], c1 - c0)
+            out[r0 : r0 + h, c0 : c0 + w] = arr[:h, :w]
         rgb = out[..., :3]
         if int(rgb.max()) - int(rgb.min()) < 3:  # one flat colour: no data there
             raise AerialError("no imagery in this area")

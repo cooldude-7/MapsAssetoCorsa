@@ -4,22 +4,27 @@ small fixtures, no network."""
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import math
+import urllib.parse
 
 import numpy as np
 import pytest
 import shapely
+from PIL import Image
 from scipy.spatial import Delaunay
 
 from driftmaps.ac.model import Texture
 from driftmaps.ac.place_textures import ATLAS, GLASS, MESH, place_texture, swatch_uv
 from driftmaps.ac.scene import Scene
 from driftmaps.geo import places as gp
+from driftmaps.geo.aerial import AerialSource
 from driftmaps.geo.overpass import _cache_path, query_cache_key
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geometry import place_layouts as lay
 from driftmaps.geometry import place_photo as photo
+from driftmaps.geometry.aerial_ground import AerialGround
 from driftmaps.geometry.clearance import DrivableSurface, _Road
 from driftmaps.geometry.places import (
     Drape,
@@ -28,6 +33,7 @@ from driftmaps.geometry.places import (
     add_places,
     area_polygons,
     drivable_corridor,
+    photo_jobs,
     plan_places,
 )
 from driftmaps.geometry.terrain import Terrain
@@ -354,6 +360,28 @@ def test_plan_places_end_to_end_with_photo():
         if m.name.startswith(("places_props", "1WALL")):
             z = m.mesh.positions[:, 2]
             assert (np.abs(z) > 5.0).all()
+
+
+def test_the_photos_are_downloaded_before_the_planning(tmp_path):
+    """Everything `plan_places` looks at is in `photo_jobs`, so nothing is fetched one by one."""
+    calls = []
+
+    def server(req, timeout):
+        calls.append(req.full_url)
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(req.full_url).query)
+        w, h = (int(v) for v in q["size"][0].split(","))
+        rgbn = np.random.default_rng(len(calls)).integers(40, 160, (h, w, 4), np.uint8)
+        buf = io.BytesIO()
+        Image.fromarray(rgbn, "RGBA").save(buf, format="TIFF")
+        return buf.getvalue()
+
+    aerial = AerialGround(AerialSource(tmp_path, opener=server), PROJ)
+    places, ctx = gp.parse_places(_payload()), _ctx(aerial)
+    assert aerial.prefetch_within(photo_jobs(places, ctx), 60.0) == 0
+    n = len(calls)
+    assert n > 0
+    plan_places(places, ctx)
+    assert len(calls) == n
 
 
 def test_plan_places_skips_what_the_photo_contradicts():

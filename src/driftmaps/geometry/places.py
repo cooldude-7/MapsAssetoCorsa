@@ -868,6 +868,33 @@ class _Planner:
             self.out.built["bus_stop"] += 1
 
 
+def photo_jobs(
+    places: Places, ctx: PlaceContext, options: PlaceOptions | None = None
+) -> list[tuple[np.ndarray, float]]:
+    """The photos `plan_places` will look at, to download them side by side beforehand:
+    (XZ points, metres per pixel) for `AerialGround.prefetch_within`."""
+    o = options or PlaceOptions()
+    route = shapely.LineString(ctx.route_xz)
+    used = {"pitch": o.pitches, "track": o.tracks, "parking": o.parking, "water": o.water}
+    out = []
+    for a, p in area_polygons(places, ctx.projection):
+        if not used.get(a.kind) or route.distance(p) > o.max_distance_m:
+            continue
+        x0, z0, x1, z1 = p.bounds
+        looks = [(0.0, 0.8)]
+        if a.kind == "pitch":  # the pitch, a running track around it, the bases of a diamond
+            looks = [(0.0, 0.4), (30.0, 0.4)]
+            if any(s in a.tags.get("sport", "") for s in DIAMOND_SPORTS):
+                looks.append((0.0, 0.2))
+        for pad, res in looks:
+            size = max(x1 - x0, z1 - z0) + 2 * pad
+            t = np.linspace(-0.5, 0.5, max(2, math.ceil(size / 200.0) + 1)) * size
+            gx, gz = np.meshgrid((x0 + x1) / 2 + t, (z0 + z1) / 2 + t)
+            at = np.stack([gx.ravel(), gz.ravel()], axis=1)
+            out.append((at, max(res, size / 1024)))  # as in place_photo.patch
+    return out
+
+
 def plan_places(
     places: Places, ctx: PlaceContext, options: PlaceOptions | None = None
 ) -> PlacesBuild:

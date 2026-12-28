@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import io
 import math
+import threading
+import time
 import urllib.parse
 from types import SimpleNamespace
 
@@ -19,6 +21,7 @@ from driftmaps.geo import aerial as ae
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geometry import aerial_ground as ag
 
+REAL_OPEN = ae._open  # conftest blocks the network by replacing it
 PROJ = LocalProjection(43.4790, -79.7620)  # King's Christian Collegiate, Oakville
 
 
@@ -286,3 +289,66 @@ def test_ghost_road_beside_the_built_one_is_erased():
     assert np.abs(out[row, 64, :3].astype(int) - GRASS[:3]).max() < 25  # now ground colour
     far = int((-15.0 + 20.0) / 40 * 128)
     assert np.array_equal(out[far], img[far])  # grass far away untouched
+
+
+def _spots(n: int) -> list[tuple[np.ndarray, float]]:
+    return [(np.array([[900.0 * k, 0.0]]), 0.4) for k in range(n)]
+
+
+def test_photos_come_side_by_side_and_only_once(tmp_path):
+    server, busy, most, lock = FakeServer(), [0], [0], threading.Lock()
+
+    def slow(req, timeout):
+        with lock:
+            busy[0] += 1
+            most[0] = max(most[0], busy[0])
+        time.sleep(0.05)
+        with lock:
+            busy[0] -= 1
+        return server(req, timeout)
+
+    src = ae.AerialSource(tmp_path, opener=slow)
+    ground, ticks = ag.AerialGround(src, PROJ), []
+    assert ground.prefetch_within(_spots(6), 30.0, lambda n, of: ticks.append((n, of))) == 0
+    calls = server.calls
+    assert calls >= 6 and most[0] > 1 and ticks[0] == (0, calls) and len(ticks) == calls
+    assert ground.prefetch_within(_spots(6), 30.0) == 0 and server.calls == calls
+
+
+def test_a_slow_photo_server_is_not_waited_for(tmp_path):
+    gate = threading.Event()
+
+    def stuck(req, timeout):
+        gate.wait(20)
+        raise OSError("gone")
+
+    src = ae.AerialSource(tmp_path, opener=stuck, retries=0)
+    ground = ag.AerialGround(src, PROJ)
+    t0 = time.monotonic()
+    assert ground.prefetch_within(_spots(5), 0.3) >= 5
+    src.hold = "slow"  # what the build does then: no more waiting in this step
+    assert np.isnan(ground.sample_at(np.array([[0.0, 0.0]]), 0.4)).all()
+    assert time.monotonic() - t0 < 5
+    gate.set()
+
+
+def test_a_trickling_answer_ends_at_the_time_limit(monkeypatch):
+    class Trickle(io.BytesIO):
+        headers = {"Content-Length": "9999"}
+
+        def read1(self, n=-1):
+            time.sleep(0.02)
+            return b"x"
+
+    monkeypatch.setattr(ae.urllib.request, "urlopen", lambda req, timeout: Trickle())
+    with pytest.raises(TimeoutError):
+        REAL_OPEN(None, 0.2)
+
+
+def test_a_cut_off_answer_is_an_error(monkeypatch):
+    class Short(io.BytesIO):
+        headers = {"Content-Length": "9999"}
+
+    monkeypatch.setattr(ae.urllib.request, "urlopen", lambda req, timeout: Short(b"II*"))
+    with pytest.raises(OSError):
+        REAL_OPEN(None, 5)
