@@ -136,6 +136,14 @@ def test_spread_keeps_distance_and_mixes_roads(rc):
     assert rc.choose.spread(xy, score, 0, 200.0) == []
 
 
+def test_on_route_needs_place_and_direction(rc):
+    route = np.c_[np.zeros(101), np.arange(0, 1010, 10.0)]
+    on = rc.choose.on_route
+    assert on(np.array([3.0, 500.0]), 4.0, route) and on(np.array([3.0, 500.0]), 184.0, route)
+    assert not on(np.array([3.0, 500.0]), 90.0, route)  # on the crossing road
+    assert not on(np.array([80.0, 500.0]), 0.0, route)
+
+
 def test_camera_view_matches_field_of_view(rc):
     v = rc.views.camera_view((1, 2, 3), 90.0, 0.0, 90.0, (800, 400))
     assert v["fov"] == pytest.approx(2 * math.degrees(math.atan(0.5)))
@@ -203,6 +211,16 @@ def test_paved_and_driveways(rc):
     assert d["real_paved_we_have"] == 0.5 and d["our_paved_that_is_real"] == 0.5
 
 
+def test_posts_counts_separate_tall_objects(rc):
+    def post(x, h):
+        return [[x, 5 + y, z] for y in (0, h / 2, h) for z in (-0.1, 0.1)]
+
+    v = np.array(post(0, 8.2) + post(20, 8.2) + post(40, 2.5), float)
+    got = rc.measure.posts(v, 7.0, 12.0)
+    assert sorted(np.round(got[:, 0]).tolist()) == [0, 20]
+    assert len(rc.measure.posts(np.zeros((0, 3)), 7.0, 12.0)) == 0
+
+
 def _review(**views):
     return {"reviewer": "test", "views": views}
 
@@ -217,8 +235,10 @@ def test_scorecard_counts_and_compare(rc):
     assert s["street objects"]["lamps"]["views_judged"] == 2
     assert s["life"]["cars"]["views_judged"] == 1
     assert s["roadside"]["sidewalk_sides"]["right"] == 1
-    points = [{"date": "2019-10"}, {"date": "2016-09"}]
+    points = [{"n": "01", "date": "2019-10", "on_route": True}, {"n": "02", "date": "2016-09"}]
     old = card.build(points, r, {"trees": {"cover": 0.2}}, "t", "a")
+    assert old["seen"]["street objects"]["lamps"]["on_route"] == [1, 1]
+    assert old["views_on_route"] == 1
     assert "overall" not in old and old["photo_dates"] == ["2016", "2019"]
     new = card.build(points, _review(**{"01": {}, "02": {}}), {"trees": {"cover": 0.3}}, "t", "b")
     lines = card.compare(old, new)

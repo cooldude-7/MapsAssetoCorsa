@@ -185,3 +185,15 @@ def choose(
             out.append({"photo": photos[idx[k]], "setting": name, "road": rows[k][1],
                         "xy": xy[idx[k]].tolist()})  # fmt: skip
     return out
+
+
+def on_route(xy: np.ndarray, heading: float, route_xy: np.ndarray, max_m: float = 25.0) -> bool:
+    """Whether a camera drives along the route (either way), not on a side road near it."""
+    d = np.hypot(*(route_xy - xy).T)
+    i = int(d.argmin())
+    if d[i] > max_m:
+        return False
+    a, b = route_xy[max(0, i - 3)], route_xy[min(len(route_xy) - 1, i + 3)]
+    along = math.degrees(math.atan2(b[0] - a[0], b[1] - a[1]))
+    off = abs((heading - along + 90.0) % 180.0 - 90.0)
+    return off <= 35.0

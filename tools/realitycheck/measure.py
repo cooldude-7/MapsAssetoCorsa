@@ -237,3 +237,24 @@ def widths(real: np.ndarray, ours: np.ndarray) -> dict:
             "median_difference_m": round(float(np.median(d)), 1),
             "within_1_m": ratio((np.abs(d) <= 1.0).sum(), len(d)),
             "over_2_m_too_narrow": ratio((d < -2.0).sum(), len(d))}  # fmt: skip
+
+
+def posts(vertices: np.ndarray, low: float, high: float, join_m: float = 0.35) -> np.ndarray:
+    """(n, 2) east, north of the separate objects between `low` and `high` metres tall in a
+    merged furniture mesh: vertices closer than `join_m` in plan belong to one object."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    if not len(vertices):
+        return np.zeros((0, 2))
+    xy = np.c_[vertices[:, 0], -vertices[:, 2]]
+    pairs = cKDTree(xy).query_pairs(join_m, output_type="ndarray")
+    links = coo_matrix((np.ones(len(pairs)), pairs.T), shape=(len(xy), len(xy)))
+    n, label = connected_components(links, directed=False)
+    out = []
+    for i in range(n):
+        y = vertices[label == i, 1]
+        if low <= np.ptp(y) <= high:
+            out.append(xy[label == i][y < y.min() + 0.3].mean(0))
+    return np.array(out).reshape(-1, 2)

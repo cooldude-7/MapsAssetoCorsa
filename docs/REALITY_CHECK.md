@@ -30,6 +30,10 @@ Use the same cameras, so only the map differs:
 Review the new pairs without looking at the old review first. If you can, let someone else (or
 another agent) do it: the person who made a fix sees it everywhere.
 
+Side roads near the route are photographed too. The card counts them apart (`on_route`), because
+the generator builds the driven road and the side roads with different code. `--max-off 15` keeps
+to the driven road.
+
 ## How the street views are matched
 
 - Photos come from Mapillary (the app's own client and token), by day, reasonably sharp, and

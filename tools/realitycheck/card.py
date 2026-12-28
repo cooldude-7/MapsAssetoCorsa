@@ -9,7 +9,7 @@ dark, built since the photo, not in view). Everything not listed was judged fine
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 
 # code: (category, what the reviewer looks for: ours compared with the photo)
 FAULTS: dict[str, tuple[str, str]] = {
@@ -58,8 +58,10 @@ def check_review(review: Mapping, views: list[str]) -> list[str]:
     return out
 
 
-def review_scores(review: Mapping) -> dict[str, dict]:
-    """category -> code -> how many of the views that could show it have the fault."""
+def review_scores(review: Mapping, on_route: Collection[str] = ()) -> dict[str, dict]:
+    """category -> code -> how many of the views that could show it have the fault; `on_route`
+    names the views on the driven route (the others are on side roads near it), counted apart
+    as [with the fault, judged]."""
     out: dict[str, dict] = {}
     views = review["views"]
     for code, (cat, text) in FAULTS.items():
@@ -67,6 +69,7 @@ def review_scores(review: Mapping) -> dict[str, dict]:
         bad = sorted(n for n in judged if code in views[n].get("faults", []))
         out.setdefault(cat, {})[code] = {
             "views_with_fault": len(bad), "views_judged": len(judged), "views": bad,
+            "on_route": [sum(n in on_route for n in bad), sum(n in on_route for n in judged)],
             "definition": text, "source": "reviewer, real photo against ours",
             "independence": "independent",
         }  # fmt: skip
@@ -94,11 +97,12 @@ def review_scores(review: Mapping) -> dict[str, dict]:
 def build(points: list[dict], review: Mapping | None, measured: Mapping | None,
           track: str, label: str) -> dict:  # fmt: skip
     card: dict = {"version": 1, "track": track, "label": label, "views": len(points),
+                  "views_on_route": sum(bool(p.get("on_route")) for p in points),
                   "photo_dates": sorted({p["date"][:4] for p in points}),
                   "note": "no overall score on purpose: read each category with its sample size"}
     if review:
         card["reviewer"] = review.get("reviewer", "?")
-        card["seen"] = review_scores(review)
+        card["seen"] = review_scores(review, {p["n"] for p in points if p.get("on_route")})
     if measured:
         card["measured"] = {k: v for k, v in measured.items() if isinstance(v, dict)}
     return card
@@ -110,6 +114,8 @@ def _flat(d: Mapping, path: str = "") -> dict[str, float]:
         p = f"{path}/{k}" if path else str(k)
         if isinstance(v, Mapping):
             out.update(_flat(v, p))
+        elif isinstance(v, list) and k == "on_route":
+            out[p] = v[0]
         elif isinstance(v, int | float) and not isinstance(v, bool):
             out[p] = v
     return out

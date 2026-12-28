@@ -87,7 +87,7 @@ def cmd_views(a) -> None:
     else:
         good = [p for p in every if ph.usable(p) and p.id not in a.skip]
         quota = json.loads(a.quota) if a.quota else QUOTA
-        points = choose.choose(good, track.proj, roads, track.xy, quota)
+        points = choose.choose(good, track.proj, roads, track.xy, quota, a.max_off)
         for i, q in enumerate(points):
             q["n"] = f"{i + 1:02d}"
         print(f"{len(every)} photos near the route, {len(good)} usable, {len(points)} chosen")
@@ -113,6 +113,7 @@ def cmd_views(a) -> None:
                      "xy": q["xy"], "heading": round(p.heading, 1), "pitch": round(p.pitch, 1),
                      "date": p.date, "user": p.user, "url": p.url, "stem": stem,
                      "ground": info["ground"],
+                     "on_route": choose.on_route(np.array(q["xy"]), p.heading, track.xy),
                      "moved_to_lane_m": round(q["moved_m"], 1)})  # fmt: skip
         print(f"  {stem}  {p.date}  {q['road']}")
     _save(out / "points.json", rows)
@@ -296,28 +297,26 @@ def cmd_measure(a) -> None:
     r, c, ok = grid.rc(pos)
     close = np.zeros(len(feats), bool)
     close[ok] = dist[r[ok], c[ok]] < 30
-    furniture = _furniture(track)
     result["street objects"] = {
         "source": "Mapillary map features (photo recognition), 0-30 m from the route",
         "independence": "same source",
         **{k: {"seen_by_mapillary": int(sum(close[i] and f.value.startswith(v)
                                             for i, f in enumerate(feats)))}
            for k, v in kinds.items()},
-        "our furniture": furniture,
+        "our street lights": len(ms.posts(_vertices(track, "furn_"), 7.0, 12.0)),
     }  # fmt: skip
     _save(out / "measurements.json", result)
     print(json.dumps(result, indent=1))
 
 
-def _furniture(track: Track) -> dict:
-    """What the build says it placed (street_items debug file next to the track, if kept)."""
-    path = track.folder.parent / "debug" / f"{track.folder.name}_street_items.json"
-    if not path.is_file():
-        return {}
-    from collections import Counter
+def _vertices(track: Track, prefix: str) -> np.ndarray:
+    """(n, 3) AC vertices of the meshes whose name starts with `prefix`."""
+    from driftmaps.ac.kn5 import Mesh, read_kn5
 
-    rows = json.loads(path.read_text(encoding="utf-8"))
-    return dict(Counter(f"{q['kind']} ({q['source']})" for q in rows).most_common())
+    got = [np.asarray(m.positions, np.float64).reshape(-1, 3)
+           for m in read_kn5(track.kn5).iter_nodes()
+           if isinstance(m, Mesh) and m.name.startswith(prefix)]  # fmt: skip
+    return np.vstack(got) if got else np.zeros((0, 3))
 
 
 def _widths(track: Track, fine, hard: np.ndarray, fm: dict[str, np.ndarray]) -> dict:
@@ -359,9 +358,14 @@ def _load(path: Path):
 
 def cmd_card(a) -> None:
     import card
+    import choose
 
     out = outside_git(a.work) / a.name
     points = _load(out / "points.json") or []
+    route_xy = Track(a.track).xy
+    for q in points:
+        if "on_route" not in q:
+            q["on_route"] = choose.on_route(np.array(q["xy"]), q["heading"], route_xy)
     review = _load(a.review or out / "review.json")
     if review is None:
         blank = {q["n"]: {"faults": [], "na": []} for q in points}
@@ -379,7 +383,8 @@ def cmd_card(a) -> None:
     for cat, rows in (result.get("seen") or {}).items():
         for code, r in rows.items():
             if "views_with_fault" in r:
-                print(f"{cat:15s} {code:15s} {r['views_with_fault']:3d} of {r['views_judged']}")
+                print(f"{cat:15s} {code:15s} {r['views_with_fault']:3d} of {r['views_judged']:2d}"
+                      f"   on the route {r['on_route'][0]} of {r['on_route'][1]}")  # fmt: skip
     print(out / "scorecard.json")
 
 
@@ -401,6 +406,8 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--label", default="generated map in kn5view (not the game's lighting)")
         if name == "views":
             s.add_argument("--points", type=Path, help="points.json of an earlier round")
+            s.add_argument("--max-off", type=float, default=150.0,
+                           help="metres from the route; 15 keeps to the driven road")
             s.add_argument("--quota", help='JSON, e.g. {"house street": 8}')
             s.add_argument("--skip", nargs="*", default=[], help="photo ids to leave out")
         if name == "plans":
