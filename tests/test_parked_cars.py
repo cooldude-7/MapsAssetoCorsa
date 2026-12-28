@@ -223,20 +223,21 @@ def test_only_cars_in_reach_can_be_hit(full):
 
 
 @pytest.mark.parametrize("kind", sorted(C.KINDS))
-def test_the_simple_car_is_small_closed_and_as_big(kind):
+def test_the_near_car_is_round_closed_and_as_big_as_the_far_one(kind):
     near, far = P._model(kind, "car_red", False), P._model(kind, "car_red", True)
-    assert far.triangle_count < 70 < near.triangle_count < 420
-    for a, b in ((near, far),):
-        assert np.allclose(np.ptp(a.positions, axis=0), np.ptp(b.positions, axis=0), atol=0.35)
+    assert far.triangle_count < 420 < 1000 < near.triangle_count < 1800
+    assert len(near.positions) * P.MESH_CARS < 65535
+    assert np.allclose(np.ptp(near.positions, axis=0), np.ptp(far.positions, axis=0), atol=0.12)
+    assert np.isfinite(near.positions).all() and np.isfinite(near.normals).all()
+    assert np.allclose(np.linalg.norm(near.normals, axis=1), 1.0, atol=1e-3)
     # Every side faces outwards: the paint's area as seen from left, right, front, back, above.
-    p = far.positions[far.triangles]
+    p = near.positions[near.triangles]
     n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]) / 2
-    mid = p.mean(axis=1)
     for axis, sign in ((0, 1), (0, -1), (2, 1), (2, -1), (1, 1)):
         out = np.maximum(sign * n[:, axis], 0).sum()
         assert out > {0: 3.0, 2: 1.5, 1: 6.0}[axis]
-    assert not np.any(n[:, 0] * mid[:, 0] < -1e-3)
-    assert far.uvs.min() > 0 and far.uvs.max() < 1
+    assert np.all((n * near.normals[near.triangles].mean(axis=1)).sum(axis=1) > -1e-6)
+    assert near.uvs.min() > 0 and near.uvs.max() < 1
 
 
 def test_data_file(full, tmp_path):

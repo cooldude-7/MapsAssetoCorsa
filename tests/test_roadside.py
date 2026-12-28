@@ -21,6 +21,7 @@ from driftmaps.geometry.roadside_fences import (
     EdgeDistance,
     Fence,
     FenceSite,
+    finish_yards,
     osm_kind,
     plan_fences,
     rule_fences,
@@ -380,3 +381,41 @@ def test_span_lines_and_summary():
     line, = span_lines(model, [span])  # fmt: skip
     assert line[:, 1] == pytest.approx(5.0)  # driving east (+x), right is south (+z)
     assert "12 m of fence by lidar" in roadside_summary({"fence_m": {"lidar": 12, "wood": 12}})
+
+
+def _yards():
+    """Three houses in a row (10 m wide, 3 m apart), the fences between their yards behind."""
+    houses = [shapely.box(x, 0.0, x + 10.0, 12.0) for x in (0.0, 13.0, 26.0)]
+    lines = [[(11.5, 8.0), (11.5, 24.0)], [(24.5, 10.0), (24.5, 23.4)]]
+    return houses, [Fence(np.array(q, float), "wood", 1.8, "lidar") for q in lines]
+
+
+def test_yards_are_closed_by_a_back_fence_and_gates():
+    houses, fences = _yards()
+    out = finish_yards(fences, shapely.Polygon(), site(solid=shapely.union_all(houses)))
+    walls = shapely.union_all(houses)
+    lines = [shapely.LineString(f.xz) for f in out]
+    for i, line in enumerate(lines):
+        others = shapely.union_all([*(q for j, q in enumerate(lines) if j != i), walls])
+        for p in (line.coords[0], line.coords[-1]):
+            assert others.distance(shapely.Point(p)) < 0.36
+        assert line.intersection(walls.buffer(-0.2)).length == 0.0
+    back = [q for q in lines if min(q.coords[0][1], q.coords[-1][1]) > 23.0]
+    assert len(back) == 1 and back[0].length == pytest.approx(13.0, abs=0.1)
+    assert sum(q.length < 2.0 for q in lines) == 4  # a gate on both sides of each fence
+
+
+def test_no_yard_fence_across_a_driveway_and_no_lonely_piece():
+    houses, fences = _yards()
+    fences.append(Fence(np.array([(80.0, 5.0), (89.0, 5.0)]), "wood", 1.8, "lidar"))
+    drive = shapely.box(16.0, 12.0, 20.0, 60.0)
+    out = finish_yards(fences, drive, site(solid=shapely.union_all(houses)))
+    assert all(not shapely.LineString(f.xz).intersects(drive) for f in out)
+    assert all(f.xz[:, 0].max() < 40.0 for f in out)
+
+
+def test_a_fence_goes_on_to_the_wall_ahead():
+    wall = shapely.box(0.0, 0.0, 10.0, 10.0)
+    f = Fence(np.array([(5.0, 14.0), (5.0, 30.0)]), "iron", 1.4, "lidar")
+    out = finish_yards([f], shapely.Polygon(), site(solid=wall))
+    assert out[0].xz[0] == pytest.approx([5.0, 10.0], abs=0.01) and len(out) == 1

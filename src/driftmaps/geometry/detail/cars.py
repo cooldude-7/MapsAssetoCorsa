@@ -238,7 +238,14 @@ def build_car(kind: str, colour: str) -> Kit:
             _disc(kit, f, r, r, 0.02, "wheel")
             _tread(kit, f, r, 0.02, -0.2)
 
-    # Lights, grille, plate and bumper, on the closed ends.
+    fittings(kit, kind, colour)
+    return kit
+
+
+def fittings(kit: Kit, kind: str, colour: str) -> None:
+    """Lights, grille, plate, bumpers and mirrors."""
+    c = KINDS[kind]
+    half, lo, s0 = 0.5 * c.length, 0.5 * c.width - 0.13, c.screen[0]
     front, rear = Frame(0.0, -half, (-1.0, 0.0), (0.0, -1.0)), Frame(0.0, half, (1.0, 0.0),
                                                                      (0.0, 1.0))  # fmt: skip
     wf, wr = 0.40 * c.width, 0.43 * c.width
@@ -259,7 +266,6 @@ def build_car(kind: str, colour: str) -> Kit:
         x0, x1 = sorted((sgn * (lo + 0.02), sgn * (lo + 0.22)))
         z = s0 + 0.42 - half
         kit.box(f, x0, x1, c.belt + 0.03, c.belt + 0.16, z - 0.07, z + 0.05, colour, "fkrlt")
-    return kit
 
 
 _SIDES = 10

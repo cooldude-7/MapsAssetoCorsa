@@ -27,8 +27,8 @@ and never the same pair twice within `ALIKE_M`, nor the same colour side by side
 
 **Cost.** At most `MAX_PER_KM` cars per km of street; when there are more, chance picks, with the
 ones beside the driven route `ROUTE_WEIGHT` times as likely to stay. Up to
-`NEAR_M` a car is the full shape, beyond it `simple_car`, about 50 triangles, up to `FAR_M`;
-one farther than `REACH_M` from every place the player can drive has only the simple shape. All
+`NEAR_M` a car is `detail.fine_car`, about 1,400 triangles, beyond it `cars.build_car` with 300
+up to `FAR_M`; one farther than `REACH_M` from every place the player can drive has only that. All
 meshes of a cell share one bounding sphere, so the two swap at the same moment.
 
 **Collision.** The hidden walls keep the player within a few metres of the roads. Only a car
@@ -65,11 +65,11 @@ from driftmaps.ac.scene import HIDDEN_WALL_FLAGS, Scene
 from driftmaps.ac.textures import kn5_texture
 from driftmaps.geometry.buildings import _u01
 from driftmaps.geometry.detail import cars as C
+from driftmaps.geometry.detail.fine_car import fine_car
 from driftmaps.geometry.detail.kit import PARTS as PARTS_MATERIAL
-from driftmaps.geometry.detail.kit import Kit
 from driftmaps.geometry.primitives import MeshData, merge
 
-__all__ = ["CAR_TEXTURE", "KerbStreet", "ParkedCars", "SeenCars", "plan_parked", "simple_car"]
+__all__ = ["CAR_TEXTURE", "KerbStreet", "ParkedCars", "SeenCars", "plan_parked"]
 
 SHARE = {"driveway": 0.42, "second": 0.15, "lot": 0.35, "street": 0.22}
 EMPTY = {"driveway": 0.32, "second": 0.1, "lot": 0.3, "street": 0.22}  # the survey saw no car
@@ -79,8 +79,9 @@ ROUTE_M, ROUTE_WEIGHT = 120.0, 4.0
 MIN_CARS = 60  # a short track may have this many
 MAX_CARS = 1200
 CELL_M = 80.0
-NEAR_M = 115.0  # from the middle of the cell: 58 m or more from every car in it
-FAR_M = 360.0
+NEAR_M = 230.0  # from the middle of the cell: 170 m or more from every car in it
+FAR_M = 700.0
+MESH_CARS = 24  # in one mesh: KN5 counts a mesh's vertices in 16 bits
 REACH_M = 45.0
 LOT_M = 90.0  # stalls this close to a road
 ALIKE_M = 22.0
@@ -452,7 +453,8 @@ class ParkedCars:
             r = float(np.linalg.norm(c - mid, axis=1).max()) + 3.6
             sphere = (tuple(float(v) for v in mid), r)
             full = [s for s in cars if near_zone.intersects(shapely.Point(s.x, s.z))]
-            groups = [[s] for s in full] if self.single else [full] if full else []
+            step = 1 if self.single else MESH_CARS
+            groups = [full[k : k + step] for k in range(0, len(full), step)]
             for g in groups:
                 name = f"{C.MESH_PREFIX}{n:04d}"
                 n += 1
@@ -675,43 +677,9 @@ def _own_uvs(uvs: np.ndarray) -> np.ndarray:
     return out
 
 
-def simple_car(kind: str, colour: str) -> Kit:
-    """The car of `cars.build_car` from far away: a body, a cabin and four dark wheels."""
-    c = C.KINDS[kind]
-    kit = Kit()
-    half, w = 0.5 * c.length, 0.5 * c.width
-
-    def at(x: float, y: float, side: float):
-        return (side, y, x - half)
-
-    y0, tail = c.clearance + 0.04, c.tail
-    deck = c.bed or c.back[1]
-    prof = [(0.06, y0), (0.0, c.hood - 0.16), (0.2, c.hood), (c.screen[0], c.belt),
-            (deck, max(c.belt, tail)), (c.length - 0.06, tail - 0.02), (c.length, y0 + 0.1)]
-    for sgn in (1.0, -1.0):
-        pts = [at(x, y, sgn * w) for x, y in prof]
-        kit.flat(pts if sgn > 0 else pts[::-1], colour)
-    for (xa, ya), (xb, yb) in zip(prof[:-1], prof[1:], strict=True):
-        kit.flat([at(xa, ya, w), at(xa, ya, -w), at(xb, yb, -w), at(xb, yb, w)], colour)
-    lo, hi = w - 0.12, w - 0.3
-    y1, y2 = c.belt - 0.02, c.height - 0.03
-    a, b, d, e = c.screen[0], c.screen[1], c.back[0], c.back[1]
-    kit.flat([at(a, y1, lo), at(a, y1, -lo), at(b, y2, -hi), at(b, y2, hi)], "glass")
-    kit.flat([at(e, y1, -lo), at(e, y1, lo), at(d, y2, hi), at(d, y2, -hi)], "glass")
-    kit.flat([at(b, y2, hi), at(b, y2, -hi), at(d, y2, -hi), at(d, y2, hi)], colour)
-    for sgn in (1.0, -1.0):
-        q = [at(e, y1, sgn * lo), at(a, y1, sgn * lo), at(b, y2, sgn * hi), at(d, y2, sgn * hi)]
-        kit.flat(q if sgn > 0 else q[::-1], "glass")
-        for x in c.axles:
-            r, z = c.wheel, sgn * (w + 0.02)
-            q = [at(x + r, 0.0, z), at(x - r, 0.0, z), at(x - r, 1.9 * r, z), at(x + r, 1.9 * r, z)]
-            kit.flat(q if sgn > 0 else q[::-1], "tire")
-    return kit
-
-
 @functools.lru_cache(maxsize=256)
 def _model(kind: str, colour: str, far: bool) -> MeshData:
-    m = (simple_car if far else C.build_car)(kind, colour).mesh(PARTS_MATERIAL)
+    m = (C.build_car if far else fine_car)(kind, colour).mesh(PARTS_MATERIAL)
     return MeshData(m.positions, m.normals, _own_uvs(m.uvs), m.tangents, m.indices)
 
 

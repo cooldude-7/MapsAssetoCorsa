@@ -26,6 +26,7 @@ __all__ = [
     "EdgeDistance",
     "Fence",
     "FenceSite",
+    "finish_yards",
     "measured_fences",
     "osm_fences",
     "plan_fences",
@@ -42,6 +43,12 @@ PICKET_PER_M = 0.9  # fewer returns than this from a tall fence: pickets, not bo
 CLEAR_M = 0.35  # a fence keeps this far from pavement, sidewalks and driveways
 SHORT_M = 3.5  # pieces shorter than this are left out
 CAR_TOP_M, CAR_ROW_M, PAVED_NDVI = 1.85, 16.0, 0.065
+YARD_KINDS = ("wood", "wood_grey", "iron", "board", "link")  # these close a yard
+TOUCH_M = 0.35
+AHEAD_M = 7.0  # an end goes straight on to a wall or fence this far ahead
+GATE_M = 4.5  # from a fence beside a house to its wall
+YARD_MOST_M = 19.0  # between the fences of two neighbours
+ALONE_M = 14.0  # a shorter fence that leads from nothing to nothing is left out
 STRAY_M = 10.0  # a fence this short does not stand alone
 WHITE_BY = (10.0, 22.0)  # `whiteness` of a painted fence: country, town
 RAIL_M = 3.0  # guide rails stand this near the pavement
@@ -414,6 +421,212 @@ def _join_corners(fences: list[Fence], away: shapely.Geometry, reach: float = 1.
                 f.xz = np.insert(f.xz, k, [best.x, best.y], axis=0)
 
 
+class _Yards:
+    """Closes the yards (`finish_yards`): the cloud shows most fences between two yards, but
+    seldom the one behind them (shrubs hide it) or the gate beside the house."""
+
+    def __init__(self, fences: list[Fence], block: shapely.Geometry, site: FenceSite) -> None:
+        self.f = fences
+        self.block = block
+        shapely.prepare(block)
+        self.walls = np.array([]) if site.solid is None else shapely.get_parts(site.solid)
+        self.wall_tree = shapely.STRtree(self.walls)
+        self.index()
+
+    def index(self) -> None:
+        self.lines = [shapely.LineString(f.xz) for f in self.f]
+        self.tree = shapely.STRtree(self.lines)
+
+    def free(self, a, b) -> bool:
+        line = shapely.LineString([a, b])
+        if self.block.intersects(line):
+            return False
+        inside = self.wall_tree.query(line, predicate="intersects")
+        return all(self.walls[k].buffer(-0.15).disjoint(line) for k in inside)
+
+    def way(self, i: int, end: int) -> np.ndarray:
+        """Outward direction of fence i at its end, over its last 3 m."""
+        q = self.lines[i]
+        at = min(3.0, 0.5 * q.length)
+        a = q.interpolate(at if end == 0 else q.length - at)
+        d = self.f[i].xz[end] - np.array([a.x, a.y])
+        return d / max(float(np.hypot(*d)), 1e-9)
+
+    def loose(self) -> list[tuple[int, int]]:
+        """(fence, end) of the ends that touch neither a house nor another fence."""
+        out = []
+        for i, f in enumerate(self.f):
+            if f.kind not in YARD_KINDS:
+                continue
+            for end in (0, -1):
+                p = shapely.Point(f.xz[end])
+                if len(self.wall_tree.query(p, predicate="dwithin", distance=TOUCH_M)):
+                    continue
+                if len(self.tree.query(p, predicate="dwithin", distance=TOUCH_M)) > 1:
+                    continue
+                out.append((i, end))
+        return out
+
+    def draw_to(self, i: int, end: int, q) -> None:
+        f = self.f[i]
+        q = np.asarray(q, float)
+        d = q - f.xz[end]
+        if float(d @ self.way(i, end)) > 0.95 * float(np.hypot(*d)) or len(f.xz) == 2 and float(
+            np.hypot(*d)
+        ) < 0.3:
+            f.xz = f.xz.copy()
+            f.xz[end] = q  # straight on
+        else:
+            f.xz = np.insert(f.xz, 0 if end == 0 else len(f.xz), q, axis=0)
+
+    def straight_on(self) -> None:
+        """Ends go on to the wall or fence just ahead of them."""
+        for i, end in self.loose():
+            p, d = self.f[i].xz[end], self.way(i, end)
+            ray = shapely.LineString([p + 0.02 * d, p + AHEAD_M * d])
+            hits = [self.walls[k].boundary.intersection(ray)
+                    for k in self.wall_tree.query(ray, predicate="intersects")]  # fmt: skip
+            hits += [self.lines[j].intersection(ray)
+                     for j in self.tree.query(ray, predicate="intersects") if j != i]  # fmt: skip
+            pts = np.concatenate([np.zeros((0, 2)), *(shapely.get_coordinates(h) for h in hits)])
+            if len(pts):
+                q = pts[int(np.argmin(np.hypot(*(pts - p).T)))]
+                if self.free(p, q):
+                    self.draw_to(i, end, q)
+        self.index()
+
+    def corners(self) -> None:
+        """Two loose ends that run towards one corner meet there."""
+        ends = self.loose()
+        done: set[tuple[int, int]] = set()
+        for a, (i, ei) in enumerate(ends):
+            for j, ej in ends[a + 1 :]:
+                if i == j or (i, ei) in done or (j, ej) in done:
+                    continue
+                p, q = self.f[i].xz[ei], self.f[j].xz[ej]
+                if float(np.hypot(*(p - q))) > 1.5 * AHEAD_M:
+                    continue
+                u, v = self.way(i, ei), self.way(j, ej)
+                det = u[0] * v[1] - u[1] * v[0]
+                w = q - p
+                if abs(det) < 0.5:
+                    if float(u @ v) < -0.95 and abs(u[0] * w[1] - u[1] * w[0]) < 0.8 and (
+                        float(w @ u) > 0.0 and self.free(p, q)
+                    ):  # one fence with a gap
+                        self.draw_to(i, ei, q)
+                        done |= {(i, ei), (j, ej)}
+                    continue
+                s = (w[0] * v[1] - w[1] * v[0]) / det
+                t = (w[0] * u[1] - w[1] * u[0]) / det
+                if -1.0 < s < AHEAD_M and -1.0 < t < AHEAD_M:
+                    c = p + s * u
+                    if self.free(p, c) and self.free(q, c):
+                        self.draw_to(i, ei, c)
+                        self.draw_to(j, ej, c)
+                        done |= {(i, ei), (j, ej)}
+        self.index()
+
+    def backs(self) -> None:
+        """The fence behind a row of yards: through the ends of the fences between them."""
+        ends = self.loose()
+        if len(ends) < 2:
+            return
+        p = np.array([self.f[i].xz[e] for i, e in ends])
+        d = np.array([self.way(i, e) for i, e in ends])
+        links = []
+        for a, b in cKDTree(p).query_pairs(YARD_MOST_M):
+            w = p[b] - p[a]
+            n = float(np.hypot(*w))
+            if ends[a][0] == ends[b][0] or n < 2.5 or float(d[a] @ d[b]) < 0.85:
+                continue
+            if abs(float(w @ d[a])) < 0.5 * n and abs(float(w @ d[b])) < 0.5 * n:
+                links.append((n, a, b))
+        side: set[tuple[int, bool]] = set()  # one neighbour on each side
+        mate: dict[int, list[int]] = {}
+        for _, a, b in sorted(links):
+            right = float((p[b] - p[a]) @ np.array([-d[a][1], d[a][0]])) > 0.0
+            if (a, right) in side or (b, not right) in side:
+                continue
+            side |= {(a, right), (b, not right)}
+            mate.setdefault(a, []).append(b)
+            mate.setdefault(b, []).append(a)
+        seen: set[int] = set()
+        for first in [k for k in mate if len(mate[k]) == 1] + list(mate):
+            row = []
+            k = first
+            while k is not None and k not in seen:
+                seen.add(k)
+                row.append(k)
+                k = next((m for m in mate[k] if m not in seen), None)
+            if len(row) > 1:
+                self._back(row, ends, p, d)
+        self.index()
+
+    def _back(self, row, ends, p, d) -> None:
+        """One straight back fence where the ends lie on a line, else from end to end."""
+        q = p[row]
+        c = q.mean(axis=0)
+        u = np.linalg.svd(q - c)[2][0]
+        out = d[row].mean(axis=0)
+        off = (q - c) - ((q - c) @ u)[:, None] * u
+        if float(np.hypot(*off.T).max()) < 2.0:  # as far out as the farthest of them
+            c = c + off[int(np.argmax(off @ out))]
+            t = np.array([_meet(p[k], d[k], c, u) for k in row])
+            if np.all(np.abs(t) < 5.0):
+                q = p[row] + t[:, None] * d[row]
+        near = self.f[ends[row[0]][0]]
+        for a in range(len(row)):
+            i, e = ends[row[a]]
+            if a and self.free(q[a - 1], q[a]):
+                self.f.append(Fence(np.array([q[a - 1], q[a]]), near.kind,
+                                    min(near.height, self.f[i].height), "yard"))  # fmt: skip
+        for a, k in enumerate(row):
+            if float(np.hypot(*(q[a] - p[k]))) > 0.05 and self.free(p[k], q[a]):
+                self.draw_to(*ends[k], q[a])
+
+    def gates(self) -> None:
+        """A fence beside a house ends at a gate or panel to its wall, on both sides."""
+        more = []
+        for i, end in self.loose():
+            f = self.f[i]
+            p = shapely.Point(f.xz[end])
+            for k in self.wall_tree.query(p, predicate="dwithin", distance=GATE_M):
+                q = shapely.get_coordinates(shapely.shortest_line(p, self.walls[k]))[1]
+                if self.free(f.xz[end], q):
+                    more.append(Fence(np.array([f.xz[end], q]), f.kind, f.height, "yard"))
+        self.f += more
+        self.index()
+
+    def drop(self) -> None:
+        """Without the short pieces that still lead nowhere."""
+        for _ in range(3):
+            n: dict[int, int] = {}
+            for i, _ in self.loose():
+                n[i] = n.get(i, 0) + 1
+            gone = {i for i, k in n.items() if self.lines[i].length < (0.0, 6.0, ALONE_M)[k]}
+            if not gone:
+                return
+            self.f = [f for i, f in enumerate(self.f) if i not in gone]
+            self.index()
+
+
+def _meet(p, d, c, u) -> float:
+    """How far along `d` from `p` the line through `c` along `u` lies."""
+    det = d[0] * u[1] - d[1] * u[0]
+    w = c - p
+    return float((w[0] * u[1] - w[1] * u[0]) / det) if abs(det) > 0.3 else math.inf
+
+
+def finish_yards(fences: list[Fence], block: shapely.Geometry, site: FenceSite) -> list[Fence]:
+    """The fences of the cloud drawn on to the walls and fences they belong to, the back fence
+    of a row of yards and the gate beside a house added (source "yard"), and the short pieces
+    that then still touch nothing left out. Nothing is drawn across `block`."""
+    y = _Yards(fences, block, site)
+    for step in (y.straight_on, y.corners, y.gates, y.backs, y.straight_on, y.gates, y.drop):
+        step()
+    return y.f
+
+
 def plan_fences(
     site: FenceSite, low: tuple[np.ndarray, np.ndarray] | None = None,
     osm: Sequence[tuple[np.ndarray, dict[str, str]]] = (), reach_m: float = 40.0,
@@ -462,6 +675,12 @@ def plan_fences(
         roads = cKDTree(site.road_xz)
         fences = [f for f in fences if roads.query(f.xz)[0].min() < reach_m]
     _join_corners(fences, away)
+    block = [site.hard.buffer(CLEAR_M - 0.1)]
+    if site.drives is not None and not site.drives.is_empty:
+        block.append(site.drives.buffer(CLEAR_M - 0.1))
+    if site.views is not None and not site.views.is_empty:
+        block.append(site.views.buffer(SIGN_VIEW_HALF_M - 0.1))
+    fences = finish_yards(fences, shapely.union_all(block), site)
     metres: dict[str, float] = {}
     for f in fences:
         for key in (f.source, f.kind):
