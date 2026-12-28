@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import shapely
 
 from driftmaps.geometry.furniture import arrow_kind
+from driftmaps.geometry.intersections import ARROW_LEN_M, arrow_pieces, arrow_polygons
 from driftmaps.geometry.lanes import (
     BROKEN_GAP_M,
     BROKEN_LINE_M,
@@ -139,3 +141,15 @@ def test_arrow_kinds():
     assert arrow_kind("through;right") == "arrow:straight_right"
     assert arrow_kind("left;through") == "arrow:left_straight"
     assert arrow_kind("") is None and arrow_kind("none") is None
+
+
+def test_turn_arrows_curve_to_their_side():
+    left, right = np.vstack(arrow_pieces("left")), np.vstack(arrow_pieces("right"))
+    assert left[:, 0].min() == 0.0 and left[:, 0].max() == pytest.approx(ARROW_LEN_M)
+    assert left[np.argmax(left[:, 1]), 0] == pytest.approx(ARROW_LEN_M - 0.5)  # the head's tip
+    assert left[:, 1].min() == pytest.approx(-left[:, 1].max(), abs=0.05)  # in the lane's middle
+    assert np.sort(right[:, 1]) == pytest.approx(np.sort(-left[:, 1]))
+    both = shapely.union_all(arrow_polygons("left_straight", np.zeros(2), np.array([1.0, 0.0])))
+    assert both.geom_type == "Polygon" and both.is_valid  # one shaft, two heads
+    for turn in ("left", "right", "straight", "straight_right"):
+        assert all(shapely.Polygon(p).is_valid for p in arrow_pieces(turn))

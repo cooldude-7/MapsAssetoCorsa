@@ -56,6 +56,7 @@ BROKEN_LINE_M = 3.0
 BROKEN_GAP_M = 6.0
 BROKEN_GAP_RURAL_M = 9.0
 LANE_LINE_WIDTH_M = 0.10
+LANE_LEAST_M, LANE_MOST_M = 2.3, 5.5  # room between two lines that is one lane
 
 _TURN_ONLY = frozenset({"left", "right", "sharp_left", "sharp_right", "slight_left",
                         "slight_right", "reverse", "merge_to_left", "merge_to_right"})  # fmt: skip
@@ -144,6 +145,7 @@ class RoadLanes:
     hi: np.ndarray | None = None
     c_lo: np.ndarray | None = None
     c_hi: np.ndarray | None = None
+    lines: Sequence[PaintLine] = ()  # what is painted, where the photo shows it
 
     def __len__(self) -> int:
         return len(self.n_fwd)
@@ -176,6 +178,24 @@ class RoadLanes:
         w = (sp[1] - sp[0]) / n
         centres = [sp[1] - (k + 0.5) * w for k in range(n)]  # left to right, driving +s
         return centres if forward else centres[::-1]
+
+    def lane_middles(self, i: int, forward: bool) -> list[float]:
+        """`lane_centres`, in the middle between the painted lines where those are known (real
+        lanes are not equally wide). NaN: a line runs there, an arrow would stand on it."""
+        centres = self.lane_centres(i, forward)
+        a, b = max(i - 12, 0), min(i + 12, len(self) - 1)
+        at = [float(np.median(p.offset[a:b][p.keep[a:b]])) for p in self.lines
+              if p.colour != "green" and p.keep[a:b].any()]  # fmt: skip
+        if not at:
+            return centres
+        hw = float(self.half_width[i])
+        at = np.unique(np.clip([-hw, *at, hw], -hw, hw))
+        wide = np.diff(at)
+        mids = (0.5 * (at[1:] + at[:-1]))[(wide > LANE_LEAST_M) & (wide < LANE_MOST_M)]
+        out = [float(mids[np.argmin(np.abs(mids - c))]) if len(mids) else c for c in centres]
+        near = all(abs(o - c) < 1.8 for o, c in zip(out, centres, strict=True))
+        out = out if near and len(set(out)) == len(out) else centres
+        return [c if np.min(np.abs(at - c)) > 0.5 * LANE_LEAST_M - 0.05 else np.nan for c in out]
 
 
 def road_lanes(

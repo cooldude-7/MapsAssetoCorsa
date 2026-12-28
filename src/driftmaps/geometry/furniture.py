@@ -89,6 +89,12 @@ from driftmaps.geo.barriers import _project
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geometry import street_lamps, street_plan
 from driftmaps.geometry.clearance import CLEARANCE_M, DrivableSurface, clear_items
+from driftmaps.geometry.intersections import (
+    ARROW_LEN_M,
+    ARROW_REPEAT_M,
+    ARROW_SETBACK_M,
+    arrow_pieces,
+)
 from driftmaps.geometry.pole_lines import line_directions, pair_wires
 from driftmaps.geometry.primitives import MeshData, merge, split
 from driftmaps.geometry.road import RoadModel
@@ -600,13 +606,24 @@ class _Planner:
             return
         i = self.m.index_at(up)
         turns = self.lanes.turn_fwd[i] if forward else self.lanes.turn_bwd[i]
-        centres = self.lanes.lane_centres(i, forward)
+        centres = self.lanes.lane_middles(i, forward)
         if not turns or len(turns) != len(centres) or not any(turns):
             return
         base = s_bar - d * (ARROW_SETBACK_M + ARROW_LEN_M)
         for t, c in zip(turns, centres, strict=True):
             kind = arrow_kind(t)
-            if kind:
+            if kind and np.isfinite(c):
+                self.markings.append(Marking(kind, base, c - 0.5, c + 0.5, "osm", forward))
+        # A turn lane's arrow is painted again where the lane is already there further back.
+        base -= d * ARROW_REPEAT_M
+        if not self.frame.s0 <= base <= self.frame.s1:
+            return
+        i = self.m.index_at(base)
+        if turns != (self.lanes.turn_fwd[i] if forward else self.lanes.turn_bwd[i]):
+            return
+        for t, c in zip(turns, self.lanes.lane_middles(i, forward), strict=True):
+            kind = arrow_kind(t)
+            if kind in ("arrow:left", "arrow:right") and np.isfinite(c):
                 self.markings.append(Marking(kind, base, c - 0.5, c + 0.5, "osm", forward))
 
     def _speed_at(self, s: float) -> int | None:
@@ -2371,11 +2388,9 @@ def street_names(items: Sequence[StreetItem], signals: SignalPlan | None = None)
 STOP_BAR_M = 0.45  # OTM Book 11: stop lines 0.30-0.60 m wide (ASSUMED 0.45)
 # Signalized junctions (docs/research/intersections.md): the crosswalk's near edge this far
 # beyond the crossing road's edge (its curb-return tangent), the stop line this far behind
-# the crosswalk (OTM Book 11: at least 1.0 m), and turn arrows this far behind the stop line.
+# the crosswalk (OTM Book 11: at least 1.0 m); turn arrows: `intersections.ARROW_SETBACK_M`.
 CROSSWALK_EDGE_M = 1.0
 STOP_LINE_SETBACK_M = 1.0
-ARROW_SETBACK_M = 6.0
-ARROW_LEN_M = 4.2
 CLUSTER_M = 40.0  # route nodes this close with the same crossing road are one junction
 CROSSWALK_LINE_M = 0.2  # two lines 0.1-0.2 m wide ...
 CROSSWALK_GAP_M = 3.0  # ... about 2.5-3.0 m apart (ASSUMED)
@@ -2403,39 +2418,14 @@ def marking_meshes(
         b.quad(*q, (0.5, 0.5), out_hint=_UP)
 
     def arrow(mk: Marking) -> None:
-        c = (mk.l0 + mk.l1) / 2
-        d = 1.0 if mk.forward else -1.0
-        s = mk.s
-        # Shaft 0.15 x 3.0 m, head 0.6 wide x 1.2 m (OTM Book 11 arrows ~5 m; ASSUMED).
-        rect(min(s, s + d * 3.0), max(s, s + d * 3.0), c - 0.08, c + 0.08)
-        tip = s + d * 4.2
-        heads = mk.kind[len("arrow:") :].split("_")
-        if len(heads) > 1:  # a shared lane: one shaft, a head per movement
-            for hd in heads:
-                arrow(Marking(f"arrow:{hd}", mk.s, mk.l0, mk.l1, mk.source, mk.forward))
-            return
-        if mk.kind == "arrow:straight":
-            base_s = s + d * 3.0
-            pa = model.at(base_s)
-            pt = model.at(tip)
-            y = pa[0][1] + MARK_LIFT_M
-            p0 = np.array([pa[0][0], y, pa[0][2]]) + pa[2] * (c - 0.3)
-            p1 = np.array([pa[0][0], y, pa[0][2]]) + pa[2] * (c + 0.3)
-            p2 = np.array([pt[0][0], pt[0][1] + MARK_LIFT_M, pt[0][2]]) + pt[2] * c
-            b = cells.setdefault(int(s // cell_m), _Builder())
-            b.polygon([p0, p1, p2], _UP, (0.5, 0.5))
-        else:
-            turn = 1.0 if mk.kind == "arrow:left" else -1.0
-            turn *= d  # left of the arrow's own direction
-            rect(min(s + d * 2.4, s + d * 3.0), max(s + d * 2.4, s + d * 3.0), c, c + turn * 0.6)
-            pa = model.at(s + d * 2.7)
-            y = pa[0][1] + MARK_LIFT_M
-            o = np.array([pa[0][0], y, pa[0][2]])
-            p0 = o + pa[2] * (c + turn * 0.6) + pa[1] * 0.35
-            p1 = o + pa[2] * (c + turn * 0.6) - pa[1] * 0.35
-            p2 = o + pa[2] * (c + turn * 1.1)
-            b = cells.setdefault(int(s // cell_m), _Builder())
-            b.polygon([p0, p1, p2], _UP, (0.5, 0.5))
+        c, d = (mk.l0 + mk.l1) / 2, 1.0 if mk.forward else -1.0
+        b = cells.setdefault(int(mk.s // cell_m), _Builder())
+        for piece in arrow_pieces(mk.kind[len("arrow:") :]):
+            q = []
+            for ahead, left in piece:
+                p, _, side = model.at(mk.s + d * ahead)
+                q.append(np.array([p[0], p[1] + MARK_LIFT_M, p[2]]) + side * (c + d * left))
+            b.polygon(q, _UP, (0.5, 0.5))
 
     for mk in marks:
         if mk.kind == "stop_bar":
