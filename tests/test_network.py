@@ -366,6 +366,26 @@ def test_no_driveway_opens_the_side_of_a_bridge(t_junction):
         assert len(build_driveways(with_way, [], flat, OPTS).driveways) == count
 
 
+def test_two_widths_of_one_street_meet_without_a_jog():
+    model = _model(np.array([[-200.0, 0.0], [200.0, 0.0]]))
+    street = {"highway": "residential", "name": "Bend Street"}
+    ways = [
+        NetWay(1, (1, 2, 3), np.array([[-200, 0], [0, 0], [200, 0.0]]), {"highway": "tertiary"}),
+        NetWay(2, (2, 10), np.array([[0, 0], [0, 80.0]]), {**street, "width": "6"}),
+        NetWay(3, (10, 11), np.array([[0, 80], [0, 160.0]]), {**street, "width": "9"}),
+        NetWay(4, (10, 12), np.array([[0, 80], [70, 80.0]]), {"highway": "residential"}),
+    ]
+    net = build_network(model, ways, route_nodes={1, 2, 3}, route_segments={(1, 2), (2, 3)},
+                        dtm=flat, options=OPTS)  # fmt: skip
+    a, b = (next(r for r in net.side_roads if set(r.way_ids.tolist()) == {k}) for k in (2, 3))
+    at_a, at_b = (r.model.half_width[-1 if r.end == ("road", 10) else 0] for r in (a, b))
+    assert at_a == pytest.approx(at_b) == pytest.approx(3.75, abs=0.05)
+    for r in (a, b):
+        assert np.abs(np.diff(r.model.half_width) / np.diff(r.model.s)).max() < 0.12
+    assert a.model.half_width.min() == pytest.approx(3.0)
+    assert b.model.half_width.max() == pytest.approx(4.5)
+
+
 def test_the_strip_beside_a_window_street_is_not_paved():
     """A narrow street that leaves an intersection and runs on beside the main road."""
     main = shapely.LineString([(-60, 0), (60, 0)]).buffer(5.9, cap_style="flat")

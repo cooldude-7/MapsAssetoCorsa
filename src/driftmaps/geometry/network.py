@@ -1433,6 +1433,7 @@ def build_network(
         built[i] = sr.index
         sides.append(sr)
         owners.append(CentreLine(xz, y, m0.half_width, f"side{sr.index}"))
+    _meet_widths(sides)
     net.side_roads = sides
     ends = {}  # (chain, station) -> the side road piece that ends there, and which end
     for i, k in built.items():
@@ -2835,6 +2836,8 @@ def _box_fill(
     return _union([h for h in out if h.area <= BOX_FILL_MAX_M2])
 
 
+MEET_MAX_M = 2.5  # half widths further apart than this are a real change of the road
+MEET_TAPER = 20.0  # metres along the street per metre of curb moved
 UNDER_BRIDGE_M = 3.0  # a road this far below the deck passes under the bridge
 UNDER_REACH_M = 60.0  # ... looked for this near the bridge
 MIN_PIECE_M2 = 0.0005  # smaller polygons are not drawn (5 cm2)
@@ -2842,6 +2845,42 @@ ISLAND_TUCK_M = 0.03  # the asphalt runs this far under an island's curb
 CORNER_ROAD_M = 6.0
 CORNER_REACH = 3.0  # a corner's fill reaches at most this many radii past the roads' width
 CORNER_AREA = 1.0  # and covers at most this many radii squared (0.2 at a right angle)
+
+
+def _meet_widths(sides: Sequence[SideRoad]) -> None:
+    """Two pieces of one street that meet at a junction with different widths taper to their
+    mean there: without it the curb jumps sideways where one ends and the other starts."""
+    at: dict[int, list[tuple[int, int, np.ndarray, int]]] = defaultdict(list)
+    for sr in sides:
+        if sr.highway == "service" or not sr.paved or len(sr.model.s) < 3:
+            continue
+        c = sr.xz
+        for (kind, node), e in ((sr.start, 0), (sr.end, -1)):
+            if kind == "road":
+                d = c[min(4, len(c) - 1)] - c[0] if e == 0 else c[-min(5, len(c))] - c[-1]
+                flow = sr.oneway if e == 0 else -sr.oneway  # 1: traffic leaves the junction
+                at[node].append((sr.index, e, d / max(float(np.hypot(*d)), 1e-9), flow))
+    own = {sr.index: sr.model.half_width.copy() for sr in sides}
+    for legs in at.values():
+        pairs = []
+        for i, a in enumerate(legs):
+            for b in legs[:i]:
+                dot = float(a[2] @ b[2])
+                gap = abs(own[a[0]][a[1]] - own[b[0]][b[1]])
+                # (Two one-way pieces: one comes in, the other goes on. A street that splits
+                # round an island has its own rule, `road_fit._open_out`.)
+                if a[0] != b[0] and dot < -0.95 and a[3] == -b[3] and 0.02 < gap < MEET_MAX_M:
+                    pairs.append((dot, a, b))
+        used: set[tuple[int, int]] = set()
+        for _, a, b in sorted(pairs, key=lambda p: p[0]):
+            if a[:2] in used or b[:2] in used:
+                continue
+            used |= {a[:2], b[:2]}
+            ha, hb = own[a[0]][a[1]], own[b[0]][b[1]]
+            for (k, e, _, _), move in ((a, (hb - ha) / 2), (b, (ha - hb) / 2)):
+                m = sides[k].model
+                reach = min(max(MEET_TAPER * abs(move), 8.0), float(m.s[-1]))
+                m.half_width += move * np.clip(1.0 - np.abs(m.s - m.s[e]) / reach, 0.0, 1.0)
 
 
 def _roads_below(
