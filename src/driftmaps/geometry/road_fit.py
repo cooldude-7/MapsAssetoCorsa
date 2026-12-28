@@ -231,6 +231,8 @@ def _good_tracks(
         i = t.rows
         # Near a median the curb itself is yellowish: only strong yellow counts.
         o = t.offset
+        if curbed and _buffer(t, read.tracks, left, right):
+            o = np.clip(o, -right + margin + 0.05, left - margin - 0.05)
         near = (o > left - margin) | (o < -right + margin)
         gone = np.where(np.isfinite(left) & np.isfinite(right), near, False)
         low = WHITE_HEIGHT if t.colour == "white" else YELLOW_HEIGHT
@@ -259,6 +261,27 @@ def _good_tracks(
     for t in out:
         t.offset[t.rows] = _straight(t.offset[t.rows])
     return out
+
+
+def _buffer(t: Track, tracks: list[Track], left: np.ndarray, right: np.ndarray) -> bool:
+    """The outer line of a buffered bike lane: right at the gutter, where a "line" is otherwise
+    the gutter itself, but clear, long and solid, and so is its twin a buffer's width inside."""
+    i = t.rows
+
+    def clear(u: Track) -> bool:
+        return u.colour == "white" and u.height >= 0.09 and (u.style[i] == 1).mean() > 0.6
+
+    if len(i) < 120 or not clear(t):
+        return False
+    for side, edge in ((1, left), (-1, right)):
+        room = edge[i] - side * t.offset[i]
+        if np.isfinite(room).mean() < 0.5 or not -0.6 < np.nanmedian(room) <= SNAP_CURB_M:
+            continue
+        for u in tracks:
+            d = side * (t.offset[i] - u.offset[i])
+            if u is not t and clear(u) and (np.isfinite(d) & (d > 0.7) & (d < 2.1)).mean() > 0.5:
+                return True
+    return False
 
 
 def _askew(t: Track) -> bool:
@@ -416,7 +439,7 @@ def _apart(tracks: list[Track]) -> list[Track]:
                 if o.colour != "white" or close.sum() < 0.4 * len(i):
                     continue
                 pair = close & (d > 0.4) & (o.style[i] == 1) & (t.style[i] == 1)
-                if pair.sum() < 0.7 * close.sum() or pair.sum() < 40:
+                if pair.sum() < 0.55 * close.sum() or pair.sum() < 40:
                     drop = True
             if drop:
                 continue

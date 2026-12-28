@@ -223,6 +223,15 @@ def test_wear_between_wheel_tracks_is_no_line():
     assert near(fit, "white") == pytest.approx([-1.6, 1.6], abs=0.25)
 
 
+def test_outer_line_of_a_buffered_bike_lane_beside_the_gutter():
+    twins = ((WHITE, 5.8, 0.15, 0), (WHITE, 4.2, 0.15, 0), (YELLOW, 0.0, 0.15, 0))
+    _, fit = fitted(twins)
+    found = near(fit, "white")
+    assert len(found) == 2 and found[1] - found[0] == pytest.approx(1.4, abs=0.35)
+    _, fit = fitted((twins[0], twins[2]))  # alone it is the gutter
+    assert not near(fit, "white")
+
+
 def test_unpainted_country_road_gets_no_edge_lines():
     _, fit = fitted((), left=3.6, right=3.6, curb=0.0, half=3.4, curbed=False)
     assert fit.lines == []
