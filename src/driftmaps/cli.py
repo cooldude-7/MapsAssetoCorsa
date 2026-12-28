@@ -337,6 +337,12 @@ def build(
         help="Recognized places from OSM, checked against the aerial photo: sports fields, "
         "running tracks, parking lots, bus stops, ponds and playgrounds.",
     ),
+    graphics: str = typer.Option(
+        "off",
+        help="Custom Shaders Patch graphics: off, normal or high. 3D grass, street lights, lit "
+        "windows, changing traffic signals, wet roads and surface detail. Not tested in the "
+        "game yet; deleting the track's extension folder turns them off again.",
+    ),
     guardrails_file: Path = typer.Option(
         None,
         exists=True,
@@ -362,6 +368,8 @@ def build(
         raise typer.BadParameter("--aerial must be off, normal or high")
     if aerial_colours.replace("-", "_") not in ("summer", "as_is"):
         raise typer.BadParameter("--aerial-colours must be summer or as-is")
+    if graphics not in ("off", "normal", "high"):
+        raise typer.BadParameter("--graphics must be off, normal or high")
     from driftmaps.config import find_ac_root, tracks_dir
     from driftmaps.geo.barriers import USER_SPANS_FILE
     from driftmaps.geo.router import Route
@@ -416,6 +424,7 @@ def build(
         aerial=AerialOptions(quality=aerial, colours=aerial_colours.replace("-", "_")),
         lidar=LidarOptions(on=lidar),
         places=places,
+        graphics=graphics,
     )
     if dem_file is not None:
         from driftmaps.elevation.sources import local_dem_source
