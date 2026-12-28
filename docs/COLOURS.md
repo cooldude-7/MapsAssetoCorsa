@@ -24,6 +24,8 @@ values without a measurement. All pictures are made by our own code.
 | Curb and gutter | in section | 1 x 3 m | gutter a little darker than the face and the top |
 | Sidewalk | 150, 148, 141 | 1.5 m | a joint every 1.5 m |
 
+The three asphalts (2048 px) and the shoulder are always DDS files; they add about 9 MB to a track.
+
 `ROAD_GREY` sets the three asphalt levels and is the one knob for road brightness.
 
 **Age per street** (`street_ages`): the median tone of a street in the aerial photo against the

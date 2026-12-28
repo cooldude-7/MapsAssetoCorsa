@@ -1328,6 +1328,12 @@ _IMAGES = {
 }
 
 
+def _texture_name(stem: str, ext: str) -> str:
+    """The big ground textures are always DDS, like the atlases: a third of the size of the PNG,
+    an eighth of the video memory, and our own mipmaps."""
+    return stem + (".dds" if stem.startswith(("asphalt", "shoulder")) else ext)
+
+
 @functools.cache
 def _texture_data(name: str) -> bytes:
     stem = name.rsplit(".", 1)[0]
@@ -1493,7 +1499,7 @@ def _assemble_kn5(
     tree/building statistics."""
     scene = Scene(track_id, _texture)
     mats = {
-        name: scene.material(name, f"{tex}{ext}")
+        name: scene.material(name, _texture_name(tex, ext))
         for name, tex in (
             ("road", "asphalt"),
             ("gravel", "gravel"),
@@ -1515,7 +1521,7 @@ def _assemble_kn5(
     for k, mesh in enumerate(roads.road):
         parts = look.road(mesh) if look is not None else [("road", "asphalt", "", mesh)]
         for mat, tex, tag, part in parts:
-            mat_id = scene.material(mat, f"{tex}{ext}")
+            mat_id = scene.material(mat, _texture_name(tex, ext))
             _add_split(scene, part, f"1ROAD_c{k:03d}{tag}", mat_id, counts, "road")
     for k, mesh in enumerate(roads.gravel):
         _add_split(scene, mesh, f"1GRAVEL_c{k:03d}", mats["shoulder"], counts, "gravel")
@@ -1590,7 +1596,7 @@ def _assemble_kn5(
                 key = "bridges"
             else:
                 key = "barriers"
-            mat = scene.material(piece.material, f"{piece.texture}{ext}")
+            mat = scene.material(piece.material, _texture_name(piece.texture, ext))
             _add_split(scene, piece.mesh, piece.name, mat, counts, key, **piece.flags)
         for name, mesh, key in grass:
             for tile, part in look.lawn.split(mesh) if look.lawn is not None else [(None, mesh)]:
