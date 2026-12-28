@@ -149,7 +149,8 @@ def curb(width: int = 256, height: int = 512) -> Image.Image:
     road, a shaded foot, then the face and the light top."""
     rng = _rng(143)
     u = (np.arange(width) + 0.5) / width
-    knots = [0.0, 0.03, 0.07, 0.27, 0.295, 0.32, 0.40, 0.47, 0.50, 0.60, 0.63, 0.66, 0.88, 0.95, 1.0]
+    knots = [0.0, 0.03, 0.07, 0.27, 0.295, 0.32, 0.40, 0.47, 0.50, 0.60, 0.63, 0.66, 0.88,
+             0.95, 1.0]  # fmt: skip
     # The end is the gutter's colour again: the texture repeats, and u = 0 blends with u = 1.
     level = [96, 104, 121, 124, 100, 108, 132, 143, 152, 152, 140, 146, 146, 96, 96]
     lum = np.interp(u, knots, level)[None, :] + _concrete_lum((height, width), rng)

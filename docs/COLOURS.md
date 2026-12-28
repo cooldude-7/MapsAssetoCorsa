@@ -39,7 +39,8 @@ photo's own curb and sidewalk are painted over with the lawn around them (`lawn_
 grass in the photo is tinted by `SUMMER` in `geometry/aerial_ground.py`.
 
 **Curbs** keep their shape (0.30 m gutter, 0.18 m face, 0.15 m top), because car physics and other
-modules use it. They look narrower because the gutter now reads as part of the road.
+modules use it. They look narrower because the gutter now reads as part of the road. The gutter's road edge goes
+3 cm under the asphalt (`TUCK_M`): the network leaves a hairline hole there.
 
 ## Houses: `geometry/building_colours.py`
 
@@ -48,7 +49,7 @@ brick on the front's ground floor, roof, trim, garage and door. It depends on th
 and the house's id only, never on the track's name, so a street looks the same on every map.
 
 - A street draws one family: tan, brown, grey or red brick in newer areas; older streets mix brick
-  and siding. ASSUMED shares: tan 45 %, brown 33 %, red 12 %, grey 10 %.
+  and siding. ASSUMED shares: tan 46 %, brown 34 %, red 12 %, grey 8 %.
 - No open data has the building years here. Row houses and tall walls count as "new", streets of
   mostly low houses as "older", houses outside towns as "country" (no family).
 - Houses are matched to the street their front wall faces.

@@ -160,7 +160,9 @@ def test_pieces_get_their_materials():
     got = look.pieces(ScenePiece("1ROAD_net000", "road", mesh, texture="asphalt"))
     assert {p.texture for p in got} >= {"asphalt_old"}
     assert all(p.name.startswith("1ROAD_net000") for p in got)
-    assert sum(plan_area(p.mesh) for p in got) == pytest.approx(400.0, abs=1e-2)
+    tris = np.concatenate([p.mesh.positions[p.mesh.triangles] for p in got])
+    cover = shapely.union_all(shapely.polygons(tris[:, :, [0, 2]]))
+    assert cover.area == pytest.approx(400.0, abs=1e-3)  # cut, but whole
     [g] = look.pieces(ScenePiece("1GRAVEL_net000", "gravel", mesh))
     assert g.texture == "shoulder"
     [k] = look.pieces(ScenePiece("1KERB_net000", "concrete", mesh))
@@ -194,3 +196,33 @@ def test_cut_mesh_leaves_no_slivers():
     region = shapely.box(-5, -5, x - 1e-4, 50)  # leaves 0.1 mm over
     inside, rest = cut_mesh(mesh, region)
     assert rest is None and plan_area(inside) == pytest.approx(2400.0, abs=0.01)
+
+
+def test_the_gutter_goes_under_the_asphalt():
+    """The network leaves up to 2 cm between asphalt and gutter: no hole may show."""
+    base = shapely.box(0, -4, 100, 4)
+    asphalt = mesh_polygon(shapely.box(0, -3.985, 100, 3.985), slope)
+    band = mesh_polygon(shapely.box(0, 4, 100, 4.63), slope)
+    look = SurfaceLook.plan([straight("Side Street", 0, "residential", 100.0)], base,
+                            curb_base=base)  # fmt: skip
+    [curb] = look.pieces(ScenePiece("1KERB_net000", "concrete", band))
+    z = curb.mesh.positions[:, 2]
+    assert z.min() == pytest.approx(3.97) and z.max() == pytest.approx(4.63)
+    low = np.abs(z - 3.97) < 1e-6
+    xz = curb.mesh.positions[low][:, [0, 2]]
+    assert (curb.mesh.positions[low, 1] < slope(xz) - 0.002).all()  # below the asphalt
+    assert (up(curb.mesh) > 0).all() == (up(band) > 0).all()
+    assert z.min() < asphalt.positions[:, 2].max()
+
+
+def test_a_sliver_leaves_no_hole():
+    mesh = mesh_polygon(shapely.box(0, 0, 60, 40), slope)
+    region = shapely.box(-5, -5, 59.999, 50)  # leaves 1 mm over: too thin to keep, not to see
+    inside, rest = cut_mesh(mesh, region)
+    parts = [m for m in (inside, rest) if m is not None]
+    tris = np.concatenate([m.positions[m.triangles] for m in parts])
+    cover = shapely.union_all(shapely.polygons(tris[:, :, [0, 2]]))
+    assert cover.area == pytest.approx(2400.0, abs=1e-6)
+    xz = np.concatenate([m.positions[:, [0, 2]] for m in parts])
+    y = np.concatenate([m.positions[:, 1] for m in parts])
+    assert ((slope(xz) - y) < 0.0021).all() and ((slope(xz) - y) > -1e-9).all()

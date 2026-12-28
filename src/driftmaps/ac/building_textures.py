@@ -899,7 +899,7 @@ _BRICK = {
     "brick_taupe": _rgb(146, 126, 108),
     "brick_orange": _rgb(158, 96, 68),
     "brick_charcoal": _rgb(92, 84, 82),
-    "brick_grey": _rgb(166, 160, 150),
+    "brick_grey": _rgb(172, 161, 144),
     "brick_pale_red": _rgb(160, 110, 94),
 }
 # Light bricks are laid with grey mortar, darker than the brick; blends vary more per brick.

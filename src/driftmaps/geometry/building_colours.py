@@ -96,7 +96,7 @@ FAMILIES: dict[str, _Family] = {
     "red": _Family((("brick_red", 50), ("brick_pale_red", 35), ("brick_brown", 15)),
                    (("", 80), ("stone_tan", 20)), _GREY_ROOFS, garages=(("white", 70),
                    ("almond", 30))),
-    "grey": _Family((("brick_grey", 50), ("brick_taupe", 25), ("brick_charcoal", 15),
+    "grey": _Family((("brick_taupe", 40), ("brick_grey", 38), ("brick_charcoal", 12),
                      ("stucco", 10)), (("stone", 50), ("", 50)), _GREY_ROOFS,
                     trims=(("white", 60), ("black", 40)), garages=(("white", 50),
                     ("charcoal", 50))),
@@ -111,7 +111,7 @@ FAMILIES: dict[str, _Family] = {
                            ("siding_tan", 15)), (("", 70), ("brick_buff", 30)), _GREY_ROOFS),
 }  # fmt: skip
 ERAS: dict[str, tuple[tuple[str, float], ...]] = {
-    "new": (("tan", 45), ("brown", 33), ("grey", 10), ("red", 12)),
+    "new": (("tan", 46), ("brown", 34), ("grey", 8), ("red", 12)),
     "older": (("older_brown", 38), ("older_red", 34), ("older_buff", 28)),
 }
 _COUNTRY = _Family(
@@ -287,7 +287,7 @@ _COLOURS = {
 }  # fmt: skip
 WALL_RGB = {
     "eifs_light": (222, 214, 196), "eifs_tan": (196, 176, 146), "brick_buff": (190, 164, 122),
-    "brick_tan": (178, 154, 122), "brick_taupe": (146, 126, 108), "brick_grey": (166, 160, 150),
+    "brick_tan": (178, 154, 122), "brick_taupe": (146, 126, 108), "brick_grey": (172, 161, 144),
     "brick_red": (134, 82, 68), "brick_brown": (114, 82, 64), "metal_panel": (186, 190, 192),
     "metal_panel_blue": (104, 124, 146), "precast": (184, 180, 170),
     "steel_white": (226, 226, 222), "institutional_buff": (190, 164, 124),

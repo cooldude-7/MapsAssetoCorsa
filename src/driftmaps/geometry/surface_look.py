@@ -61,6 +61,11 @@ SEAM_M = 0.7  # a street's asphalt reaches this far past its modelled edge (gutt
 
 
 SLIVER_M = 0.0015
+_HOLE_M = 0.00015  # a sliver at least this wide leaves a hole one can see
+_UNDER_M = 0.002  # the whole triangle this far below closes it (`cut_mesh`)
+# The network's asphalt and gutter are simplified separately, which leaves holes of 1-2 cm between
+# them. They were lost in the pale curb of old; the gutter's edge now goes this far under the road.
+TUCK_M = 0.03
 
 
 def _take(mesh: MeshData, tri: np.ndarray) -> MeshData | None:
@@ -78,9 +83,12 @@ def _join(a: MeshData | None, b: MeshData | None) -> MeshData | None:
     return merge(parts) if parts else None
 
 
-def _pieces(mesh: MeshData, tri: np.ndarray, polys: np.ndarray, owner: np.ndarray):
+def _pieces(
+    mesh: MeshData, tri: np.ndarray, polys: np.ndarray, owner: np.ndarray, lost: set[int]
+) -> MeshData | None:
     """Triangles of the polygons `polys` (XZ), each a part of triangle `tri[owner]`, with every
-    attribute interpolated in it."""
+    attribute interpolated in it. Triangles too thin to keep are left out; the owners of the
+    visible ones are added to `lost`."""
     keep = ~shapely.is_empty(polys)
     polys, owner = polys[keep], owner[keep]
     parts, idx = shapely.get_parts(polys, return_index=True)
@@ -97,7 +105,9 @@ def _pieces(mesh: MeshData, tri: np.ndarray, polys: np.ndarray, owner: np.ndarra
     xz = shapely.get_coordinates(shapely.get_exterior_ring(tris)).reshape(-1, 4, 2)[:, :3]
     # Slivers narrower than the KN5's 32-bit coordinates can hold would fold over: leave them out.
     longest = np.linalg.norm(np.roll(xz, -1, axis=1) - xz, axis=2).max(axis=1)
-    ok = 2.0 * shapely.area(tris) > SLIVER_M * longest
+    width = 2.0 * shapely.area(tris) / longest
+    ok = width > SLIVER_M
+    lost.update(owner[~ok & (width > _HOLE_M)].tolist())
     xz, owner = xz[ok], owner[ok]
     if not len(xz):
         return None
@@ -123,7 +133,8 @@ def cut_mesh(
     mesh: MeshData | None, region: shapely.Geometry | None, cell_m: float = 25.0
 ) -> tuple[MeshData | None, MeshData | None]:
     """(the part of an up-facing mesh inside `region` (XZ), the rest). Triangles across the
-    border are cut along it; the surface itself does not change."""
+    border are cut along it; the surface itself does not change. Where a cut leaves a sliver too
+    thin to keep, the uncut triangle goes 2 mm below, so that no hairline shows the sky."""
     if mesh is None or region is None or region.is_empty:
         return None, mesh
     tri = mesh.triangles
@@ -144,6 +155,7 @@ def cut_mesh(
     inside[hit] = shapely.covers(region, polys[hit])
     cross = np.flatnonzero(hit & ~inside)
     in_parts, out_parts, whole_out = [], [], ~hit
+    lost: set[int] = set()
     cen = p[cross].mean(axis=1)
     cell = np.floor(cen / cell_m).astype(np.int64)
     for c in np.unique(cell, axis=0):
@@ -155,8 +167,13 @@ def cut_mesh(
         if near.is_empty:
             whole_out[own] = True
             continue
-        in_parts.append(_pieces(mesh, tri, shapely.intersection(polys[own], near), own))
-        out_parts.append(_pieces(mesh, tri, shapely.difference(polys[own], near), own))
+        in_parts.append(_pieces(mesh, tri, shapely.intersection(polys[own], near), own, lost))
+        out_parts.append(_pieces(mesh, tri, shapely.difference(polys[own], near), own, lost))
+    if lost:
+        under = _take(mesh, tri[sorted(lost)])
+        under = replace(under, positions=under.positions - [0.0, _UNDER_M, 0.0])
+        (out_parts if out_parts and any(m is not None for m in out_parts) else in_parts).append(
+            under)  # fmt: skip
     from driftmaps.geometry.primitives import merge
 
     def total(first: MeshData | None, rest: list) -> MeshData | None:
@@ -424,6 +441,21 @@ class EdgeUV:
                        mesh.tangents[flat], np.arange(len(flat)))  # fmt: skip
         return _join(_take(good, tri[ok]), own)
 
+    def pull(self, mesh: MeshData, move: np.ndarray, drop_m: float) -> MeshData:
+        """`mesh` with the vertices `move` put on this edge and `drop_m` lower (those farther
+        than 15 cm from it stay)."""
+        k = np.flatnonzero(move)
+        if self.tree is None or not len(k):
+            return mesh
+        pts = shapely.points(mesh.positions[k][:, [0, 2]])
+        line = self.lines[self.tree.nearest(pts)]
+        at = shapely.line_interpolate_point(line, shapely.line_locate_point(line, pts))
+        near = shapely.distance(at, pts) < 0.15
+        pos = mesh.positions.copy()
+        pos[k[near]] = np.column_stack([shapely.get_x(at), mesh.positions[k, 1] - drop_m,
+                                        shapely.get_y(at)])[near]  # fmt: skip
+        return replace(mesh, positions=pos)
+
 
 # --------------------------------------------------------------------------------------------
 # Curbside grass on the aerial photo
@@ -536,6 +568,7 @@ class SurfaceLook:
     drive_cuts: list[tuple[str, shapely.Geometry]] = field(default_factory=list)
     shoulder: EdgeUV | None = None
     curb: EdgeUV | None = None
+    under: EdgeUV | None = None  # the curbed asphalt less TUCK_M
     lawn: LawnDrape | None = None
     ages: dict[str, str] = field(default_factory=dict)
 
@@ -576,6 +609,7 @@ class SurfaceLook:
             look.shoulder = EdgeUV(outer)
         if curb_base is not None and not curb_base.is_empty:
             look.curb = EdgeUV(curb_base)
+            look.under = EdgeUV(curb_base.buffer(-TUCK_M, join_style="mitre"))
         return look
 
     def road(self, mesh: MeshData | None, driveway: bool = False):
@@ -603,6 +637,8 @@ class SurfaceLook:
         if name.startswith("1KERB_net") and self.curb is not None:
             tu, tv = TILE_M["curb"]
             mesh = self.curb.apply(mesh, tu, tv, snap=(0.0, 0.30, 0.63))
+            if self.under is not None:  # close the hairline between asphalt and gutter
+                mesh = self.under.pull(mesh, mesh.uvs[:, 0] < 1e-6, 0.004)
             return [replace(piece, material="curb", texture="curb", mesh=mesh)]
         if name.startswith("1ROAD_sw_net") and self.curb is not None:
             t = TILE_M["walk"]
