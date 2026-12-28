@@ -304,6 +304,16 @@ def test_measured_street_trees_stand_off_the_road_walk_and_posts():
     assert len(walls[0][1].positions) == 40
 
 
+def test_no_street_tree_hides_a_sign():
+    st = street()
+    sign = StreetItem("sign:stop", (60.0, 0.0, 6.0), (1.0, 0.0))  # read by drivers from +x
+    rows = [(68, 6.0, 5, 1.1, 2), (50, 6.0, 5, 1.1, 2)]
+    got, _ = refine_trees(TreeSet.empty(), [], surface(st), [sign], crowns=Measured(rows),
+                          covered=seen)  # fmt: skip
+    ahead = got.xz[:, 0] > 60
+    assert (~ahead).sum() == 1 and (np.abs(got.xz[ahead, 1] - 6.0) >= 0.8).all()
+
+
 def test_a_few_points_are_a_tree_on_a_lawn_but_not_in_a_median():
     st = street()
     rows = [(40, 8, 4, 1, 2, 6), (80, 8, 6, 1, 2, 6), (120, 8, 6, 1, 2, 12), (200, 12, 6, 1, 2, 12),
