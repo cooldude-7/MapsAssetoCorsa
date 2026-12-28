@@ -324,7 +324,7 @@ from driftmaps.geometry.roundabouts import pavers_texture
 from driftmaps.geometry.seams import step_faces
 from driftmaps.geometry.street_items import POLE_UTILITY, StreetItem
 from driftmaps.geometry.street_plan import plan_street_objects, street_surface, streets_of
-from driftmaps.geometry.street_trees import refine_trees, trunk_colliders
+from driftmaps.geometry.street_trees import refine_trees, sign_views, trunk_colliders
 from driftmaps.geometry.streetscape import (
     RouteSection,
     SidewalkIndex,
@@ -3051,7 +3051,6 @@ def _footprint_polygon(fp: Footprint, projection: LocalProjection) -> shapely.Ge
     return shapely.make_valid(shapely.Polygon(np.stack([e, -n], axis=1)))
 
 
-SIGN_VIEW_M = 14.0  # no tree this far in front of a sign
 
 
 def _tree_exclusion(geo: TrackGeometry, sc: _Scenery) -> shapely.Geometry | None:
@@ -3072,14 +3071,12 @@ def _tree_exclusion(geo: TrackGeometry, sc: _Scenery) -> shapely.Geometry | None
         polys.append(sc.details.porches)
     if sc.network is not None:  # no tree on a driveway (2 m clear, like buildings)
         polys += [d.polygon for d in (*sc.network.driveways, *sc.network.decks)]
-    polys = [p for p in polys if p is not None and not p.is_empty]
     if sc.furniture is not None:  # no tree through a hydro pole or its wires' first metres
         polys += [shapely.Point(it.position[0], it.position[2]) for it in sc.furniture.items
                   if it.kind == POLE_UTILITY]  # fmt: skip
         # ... nor in front of a sign, as its drivers see it.
-        polys += [shapely.LineString([(x, z), (x + f[0] * SIGN_VIEW_M, z + f[1] * SIGN_VIEW_M)])
-                  for x, z, f in ((it.position[0], it.position[2], it.facing)
-                                  for it in sc.furniture.items if it.kind.startswith("sign:"))]
+        polys.append(sign_views(sc.furniture.items))
+    polys = [p for p in polys if p is not None and not p.is_empty]
     if not polys:
         return None
     return shapely.union_all(shapely.buffer(np.array(polys), TREE_BUILDING_BUFFER_M))

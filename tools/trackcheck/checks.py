@@ -139,7 +139,8 @@ def _road_locator(ctx, pattern=SURFACE):
 def _kind(name):
     import re
 
-    return re.sub(r"\d+$", "", name.lstrip("1"))
+    # 1ROAD_c013_old -> ROAD_c: the number is the chunk, the word the age of the asphalt.
+    return re.sub(r"\d*(_(new|old|tar|a?\d+))*$", "", name.lstrip("1"))
 
 
 # ------------------------------------------------------------------ paint

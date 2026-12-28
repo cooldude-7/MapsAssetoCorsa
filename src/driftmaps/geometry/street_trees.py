@@ -127,6 +127,9 @@ def _join(a: TreeSet, b: TreeSet) -> TreeSet:
     return TreeSet(**cols, attributions=list(a.attributions))
 
 
+SIGN_VIEW_M = 14.0  # no tree this far in front of a sign ...
+SIGN_VIEW_HALF_M = 0.8  # ... and this far beside the line
+
 # Two trunks stand at least this share of both crowns' radii apart, and a trunk this deep inside
 # a bigger crown (a share of its radius) goes: one tree would grow through the other.
 CROWNS_APART = 0.45
@@ -255,6 +258,15 @@ def _dress_edges(
     return _join(trees, bush), int(leafy.sum()), len(p)
 
 
+def sign_views(items: Sequence[StreetItem]) -> shapely.Geometry:
+    """The lines from every sign to the drivers it speaks to."""
+    return shapely.union_all([
+        shapely.LineString([(x, z), (x + f[0] * SIGN_VIEW_M, z + f[1] * SIGN_VIEW_M)])
+        for x, z, f in ((it.position[0], it.position[2], it.facing) for it in items
+                        if it.kind.startswith("sign:"))
+    ])  # fmt: skip
+
+
 def refine_trees(
     trees: TreeSet, streets: Sequence[Street], surface: DrivableSurface,
     items: Sequence[StreetItem], *,
@@ -281,6 +293,7 @@ def refine_trees(
         return g
 
     buildings, walks, driveways = ready(buildings), ready(walks), ready(driveways)
+    views = ready(sign_views(items))
     posts = np.array([(it.position[0], it.position[2]) for it in items
                       if it.kind in (POLE_UTILITY, LIGHT_STREET, SIGNAL_TRAFFIC, HYDRANT)
                       or it.kind.startswith("sign:")]).reshape(-1, 2)  # fmt: skip
@@ -289,7 +302,8 @@ def refine_trees(
     def ok(p: np.ndarray) -> np.ndarray:
         good = surface.distance(p) >= TRUNK_CLEAR_M
         pt = shapely.points(p)
-        for g, off in ((buildings, 0.7), (walks, WALK_CLEAR_M), (driveways, 0.5)):
+        for g, off in ((buildings, 0.7), (walks, WALK_CLEAR_M), (driveways, 0.5),
+                       (views, SIGN_VIEW_HALF_M)):  # fmt: skip
             if g is not None:
                 good &= ~shapely.dwithin(g, pt, off)
         if post_tree is not None:

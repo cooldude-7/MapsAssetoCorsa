@@ -406,6 +406,7 @@ class HeightField:
         self.owners = list(owners)
         self.planes = list(planes)
         self.blend_m = blend_m
+        self._box = np.zeros((0, 2, 2))
 
     def route_height(self, p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(distance beyond the route's outer edge, route height) from the nearest piece."""
@@ -418,11 +419,22 @@ class HeightField:
             h_best = np.where(better, h, h_best)
         return d_best, h_best
 
+    def _boxes(self) -> np.ndarray:
+        """(owners, 2, 2) corners of the owners' bounding boxes (owners may be added later)."""
+        if len(self._box) != len(self.owners):
+            self._box = np.array([(o.lo, o.hi) for o in self.owners]).reshape(-1, 2, 2)
+        return self._box
+
     def others(self, p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(blend of the side roads and planes, weight sum) at the points."""
         num = np.zeros(len(p))
         den = np.zeros(len(p))
-        for o in self.owners:
+        near = np.zeros(0, np.int64)
+        if self.owners and len(p):  # (a town has hundreds of side roads: skip the far ones)
+            box = self._boxes()
+            near = np.flatnonzero(np.all((p.max(axis=0) >= box[:, 0] - self.REACH_M)
+                                         & (p.min(axis=0) <= box[:, 1] + self.REACH_M), axis=1))
+        for o in (self.owners[i] for i in near):
             d, h = o.project(p, self.REACH_M)
             ok = np.isfinite(d) & np.isfinite(h)
             w = np.where(ok, 1.0 / (np.where(ok, d, 0.0) + 0.2) ** 3, 0.0)
@@ -1606,7 +1618,12 @@ def build_network(
         idx = np.flatnonzero(near & ~hidden_seg)
         if len(idx):
             area = shapely.area(shapely.intersection(quads[idx], cover))
-            gone[idx] = area > 0.05 * np.maximum(shapely.area(quads[idx]), 1e-9)
+            # An urban section ends where the corner's curve leaves the road's edge: any later
+            # and its curb meets the corner's with a jog.
+            share = np.full(len(idx), 0.05)
+            if route_urban is not None and len(route_urban) == n_st:
+                share[(route_urban[:-1] & route_urban[1:])[idx]] = 0.003
+            gone[idx] = area > share * np.maximum(shapely.area(quads[idx]), 1e-9)
         removed[side] = gone
     masks.shoulder_left = ~(removed["left"] | hidden_seg)
     masks.shoulder_right = ~(removed["right"] | hidden_seg)
