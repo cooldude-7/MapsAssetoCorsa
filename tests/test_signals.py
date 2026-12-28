@@ -1,4 +1,4 @@
-"""Ontario traffic signals: every approach of a signalised junction, heads per lane, no stop sign
+"""Ontario traffic signals: every approach of a signalised junction, two heads each, no stop sign
 under a signal, poles off the road with their arms over it."""
 
 from __future__ import annotations
@@ -19,7 +19,8 @@ from driftmaps.geometry.signals import (
     ARM_Y_M,
     HEAD_CLEAR_M,
     MAX_ARM_M,
-    MIN_ARM_M,
+    SIDE_ARM_M,
+    STANDARD_ARM_M,
     SignalApproach,
     SignalPlan,
     SignalPole,
@@ -107,31 +108,25 @@ def test_approach_lanes_from_osm_tags():
     assert approach_lanes({}, None) == (1, 0)
 
 
-def test_signals_on_every_approach_with_a_head_per_lane():
+def test_two_heads_on_every_approach():
     plan, m = _plan()
     sig = plan.signals
     assert len(sig.junctions) == 1 and sig.approaches == 4
-    arms = [p for p in sig.poles if not p.post]
+    arms = [p for p in sig.poles if p.heads]
     assert len(arms) == 4  # one corner pole per approach, side streets included
     by_axis = {tuple(np.round(p.axis).astype(int)): p for p in arms}
-    for axis in ((1, 0), (-1, 0)):  # the route's approaches: 2 through + 1 left arrow, green
+    for axis, go, name in (((1, 0), True, "Caroline Street"), ((-1, 0), True, "Caroline Street"),
+                           ((0, 1), False, "Brant Street"), ((0, -1), False, "Brant Street")):
         p = by_axis[axis]
-        assert sorted(k for _, k in p.heads) == ["left", "through", "through"]
-        assert p.go and p.name == "Caroline Street"
-    for axis in ((0, 1), (0, -1)):  # the side street's: 1 through lane each way, red
-        p = by_axis[axis]
-        assert [k for _, k in p.heads] == ["through"] and not p.go
-        assert p.name == "Brant Street"
+        assert len(p.heads) == 1 and p.go == go and p.name == name
     stats = sig.stats()
-    assert stats["heads"] == 2 * 3 + 2 * 1 + 4  # overhead + one pole-mounted per approach
-    # The secondary head is on the FAR LEFT: each corner pole carries the one of the approach
-    # from its left, not its own approach's.
+    assert stats["heads"] == 8  # on the far right's arm and on the far left's pole
+    # Each corner pole carries the second head of the approach from its left, not its own's.
     assert all(len(p.side) == 1 for p in arms)
-    assert all(float(p.side[0] @ -p.axis) < 0.5 for p in arms)
     assert all(abs(float(p.side[0] @ p.axis)) < 0.1 for p in arms)  # a crossing approach
     # ... and shows that approach's colour: green when it is the route's (it travels along X).
     assert all(p.side_go == [abs(float(p.side[0][0])) > 0.5] for p in arms)
-    assert stats["arrow_heads"] == 2 and stats["ped_heads"] == 8 and stats["push_buttons"] == 8
+    assert stats["ped_heads"] == 8 and stats["push_buttons"] == 8
     items = [it for it in plan.items if it.kind == SIGNAL_TRAFFIC]
     assert len(items) == len(sig.poles)
     assert sum(1 for it in plan.items if it.kind == LIGHT_STREET and it.text == "on_pole") == 4
@@ -215,7 +210,7 @@ def test_t_junction_gets_poles_for_all_three_approaches():
         SignalApproach(np.array([0.0, 1.0]), 3.5, SIDE),
     ]
     poles, reach = plan_junction(7, np.array([0.0, 0.0]), legs)
-    arms = [p for p in poles if not p.post]
+    arms = [p for p in poles if p.heads]
     assert len(arms) == 3 and reach > 0
     side = next(p for p in arms if p.axis[1] < -0.5)  # the side street's approach (going -Z)
     # its far-right pole stands across the arterial (z < -7) on the driver's right (x > 0)
@@ -242,7 +237,7 @@ def test_a_divided_road_crossing_is_one_intersection():
                              way_id=np.full(len(m), 11), osm=feats)  # fmt: skip
     sig = plan.signals
     assert len(sig.junctions) == 1 and sig.nodes == {2, 3}
-    arms = [p for p in sig.poles if not p.post]
+    arms = [p for p in sig.poles if p.heads]
     assert len(arms) == 4  # EB, WB on the route; NB, SB on the divided road
     for p in arms:
         if abs(p.axis[1]) < 0.5:
@@ -251,93 +246,91 @@ def test_a_divided_road_crossing_is_one_intersection():
         xs = [float((p.origin + r * off)[0]) for off, _ in p.heads]
         # Southbound (+Z) traffic keeps right, on the west carriageway; northbound on the east.
         want = 492.0 if p.axis[1] > 0 else 508.0
-        assert len(xs) == 2 and all(abs(x - want) <= 3.6 for x in xs)
+        assert len(xs) == 1 and abs(xs[0] - want) <= 3.6
         assert p.name == "Caroline Street"
 
 
-def test_mast_arms_stay_ontario_length_on_a_wide_divided_road():
-    # A divided arterial (four lanes each way, 34 m of pavement across both carriageways)
-    # crossing a two-lane road: the far-right pole cannot reach the inner lanes with any real
-    # arm (the user's Oakville check: arms "stretched super far"), so a median pole carries
-    # them; every head hangs from an arm of MIN_ARM_M .. MAX_ARM_M (4.5-12 m).
-    four = {"highway": "primary", "lanes": "4", "oneway": "yes", "name": "Dundas Street"}
+DIVIDED = {"highway": "primary", "lanes": "4", "oneway": "yes", "name": "Dundas Street"}
+
+
+def _wide(median=(-2.0, 1.0)):
+    """A divided arterial along X (34 m of pavement, four lanes each way) and a side road."""
     side = {"highway": "secondary", "lanes": "2", "name": "Third Line"}
-    wide = ((-16.0, 18.0), (1.0, 15.0))  # the paved span, the arriving lanes
-    legs = [
-        SignalApproach(np.array([-1.0, 0.0]), 18.0, four, None, 0, True, *wide),
-        SignalApproach(np.array([1.0, 0.0]), 18.0, four, None, 0, True, *wide),
+    wide = dict(extent=(-16.0, 18.0), span=(1.0, 15.0), median=median)
+    return [
+        SignalApproach(np.array([-1.0, 0.0]), 18.0, DIVIDED, None, 0, True, **wide),
+        SignalApproach(np.array([1.0, 0.0]), 18.0, DIVIDED, None, 0, True, **wide),
         SignalApproach(np.array([0.0, 1.0]), 3.5, side),
         SignalApproach(np.array([0.0, -1.0]), 3.5, side),
     ]
-    poles, _ = plan_junction(7, np.zeros(2), legs)
-    arms = [p for p in poles if not p.post]
-    assert any(p.right_arm for p in arms)  # the median poles
-    assert MIN_ARM_M <= 4.5 and MAX_ARM_M == pytest.approx(12.0)
+
+
+def test_a_divided_road_has_its_second_head_in_the_far_median():
+    poles, _ = plan_junction(7, np.zeros(2), _wide())
     for axis in ((1.0, 0.0), (-1.0, 0.0)):
-        mine = [p for p in arms if np.allclose(p.axis, axis)]
-        hung = []
-        for p in mine:
-            along = [a for a, _ in p.arm_heads(p.xz)]
-            assert all(0.6 <= a <= MAX_ARM_M for a in along)
-            assert len(along) == len(p.heads)  # nothing planned out of reach
-            hung += along
-        assert len(hung) == 4  # a head over every lane of the approach
+        t = np.array(axis)
+        r = np.array([-t[1], t[0]])
+        arm = next(p for p in poles if p.heads and np.allclose(p.axis, t))
+        ((along, _),) = arm.arm_heads(arm.xz)
+        assert along <= STANDARD_ARM_M  # never "stretched super far" across the road
+        assert 1.0 < float(arm.xz @ r) - along < 15.0  # over the arriving lanes
+        second = next(p for p in poles if p.median and np.allclose(p.axis, t))
+        assert float(second.xz @ t) > 3.5 and -1.0 <= float(second.xz @ r) <= 2.0
+        assert np.allclose(second.side[0], -t) and second.side_arm(0, second.xz) == 0.0
 
 
-def test_an_approach_keeps_a_head_where_its_median_has_no_room_for_a_pole():
-    """The corner pole stands 15 m from the only lane (a big corner) and the median is too
-    narrow for a pole: the corner pole's arm gets longer instead of losing its head."""
+def test_no_head_goes_to_a_corner_a_driver_does_not_look_at():
+    """Without a median the far-left corner is 18 m from the lanes: both on the right pole."""
+    poles, _ = plan_junction(7, np.zeros(2), _wide(None))
+    for p in (p for p in poles if p.heads and abs(p.axis[0]) > 0.5):
+        assert [np.allclose(f, -p.axis) for f in p.side].count(True) == 1
 
-    def fit(median):
-        pole = SignalPole("sig:1:a", np.array([20.0, 15.0]), np.zeros(2),
-                          axis=np.array([1.0, 0.0]), heads=[(1.0, "through")],
-                          median_lat=-1.5)  # fmt: skip
-        road = shapely.box(-50, 0, 50, 13).union(shapely.box(-50, -20, 50, -3))
-        if not median:
-            road = shapely.box(-50, -20, 50, 13)
+
+def test_a_far_left_head_hangs_from_a_short_arm():
+    pole = SignalPole("sig:1:0", np.array([20.0, -12.0]), np.zeros(2), axis=np.array([0.0, -1.0]),
+                      side=[np.array([-1.0, 0.0])], side_go=[True], side_lat=[-1.0])  # fmt: skip
+    assert pole.side_arm(0, pole.xz) == SIDE_ARM_M[1]
+    assert pole.side_arm(0, np.array([20.0, -5.0])) == 4.0
+    assert pole.side_arm(0, np.array([20.0, -2.0])) == 0.0
+
+
+def test_a_head_hangs_over_its_lanes_or_at_the_end_of_the_longest_arm():
+    pole = SignalPole("sig:1:0", np.zeros(2), np.zeros(2), axis=np.array([1.0, 0.0]),
+                      heads=[(5.0, "through")], edge=6.0)  # fmt: skip
+    assert pole.arm_heads(np.array([20.0, 9.0])) == [(4.0, "through")]
+    assert pole.arm_heads(np.array([20.0, 15.0])) == [(9.0, "through")]
+    assert pole.arm_heads(np.array([20.0, 30.0])) == [(MAX_ARM_M, "through")]
+
+
+def test_a_median_pole_without_room_goes_to_the_corner():
+    def fit(road):
+        pole = SignalPole("sig:1:0m", np.array([12.0, 0.0]), np.zeros(2), np.array([1.0, 0.0]),
+                          side=[np.array([-1.0, 0.0])], side_go=[True], side_lat=[1.0],
+                          median=True, corner=np.array([12.0, -14.0]))  # fmt: skip
         plan = SignalPlan([pole])
         fu._fit_poles(plan, DrivableSurface(road, road, [], []))
-        return plan.poles
+        return plan.poles[0]
 
-    (median,) = fit(True)
-    assert median.right_arm and median.arm_heads(median.xz)
-    (alone,) = fit(False)
-    assert [round(a) for a, _ in alone.arm_heads(alone.xz)] == [14]
-    assert not alone.right_arm
+    road = shapely.box(-50, -12, 60, 12)
+    inside = fit(road.difference(shapely.box(18, -1, 60, 1)))
+    assert inside.median and inside.xz[0] > 18.0 and abs(inside.xz[1]) < 1.0
+    corner = fit(road)
+    assert not corner.median and corner.xz[1] < -12.0
 
 
-def test_a_far_median_right_of_the_lanes_gets_the_pole_with_its_arm_to_the_left():
-    """Turn lanes shift the median beyond the junction to the right of the arriving lanes, and
-    no corner arm reaches those: the heads hang from that median's pole all the same."""
-
-    def fit(road):
-        corner = SignalPole("sig:1:a", np.array([20.0, 21.0]), np.zeros(2),
-                            axis=np.array([1.0, 0.0]), median_lat=-4.0)  # fmt: skip
-        planned = SignalPole("sig:1:am", np.array([20.0, -4.0]), np.zeros(2), right_arm=True,
-                             axis=np.array([1.0, 0.0]), heads=[(-1.0, "through")])  # fmt: skip
-        plan = SignalPlan([corner, planned])
-        fu._fit_poles(plan, DrivableSurface(road, road, [], []))
-        return plan.poles
-
-    road = shapely.box(-50, -20, 60, 20)
-    (median,) = fit(road.difference(shapely.box(28, 2, 60, 5)))
-    assert 2.0 < median.xz[1] < 5.0 and not median.right_arm
-    assert len(median.arm_heads(median.xz)) == 1
-    # No median at all: the corner pole's longest arm, with the head at its end.
-    (corner,) = fit(road)
-    assert corner.ref == "sig:1:a"
-    assert [round(a) for a, _ in corner.arm_heads(corner.xz)] == [16]
+def test_side_roads_that_leave_along_the_road_keep_its_signals():
+    legs = _wide()[:2] + [SignalApproach(np.array([0.95, 0.31]), 3.5, SIDE)]
+    poles, _ = plan_junction(7, np.zeros(2), legs)
+    assert sum(bool(p.heads) for p in poles) == 3
 
 
 def test_one_pole_on_a_median_nose():
     far = SignalPole("sig:1:0m", np.array([0.0, 0.0]), np.zeros(2), axis=np.array([1.0, 0.0]),
-                     heads=[(3.0, "through")], right_arm=True)  # fmt: skip
+                     side=[np.array([-1.0, 0.0])], median=True)  # fmt: skip
     posts = [SignalPole(f"sig:1:p{k}", np.array([0.5 + k, 0.3]), np.zeros(2), post=True,
                         ped=[np.array([0.0, 1.0])], buttons=[np.array([0.0, 1.0])])
              for k in range(2)]  # fmt: skip
-    idle = SignalPole("sig:1:2m", np.array([1.0, 0.0]), np.zeros(2), axis=np.array([0.0, 1.0]),
-                      right_arm=True)  # fmt: skip
-    plan = SignalPlan([*posts, idle, far])
+    plan = SignalPlan([*posts, far])
     fu._fit_poles(plan, None)
     (one,) = plan.poles
     assert one is far and len(one.ped) == 2 and len(one.buttons) == 2

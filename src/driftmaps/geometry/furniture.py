@@ -17,7 +17,7 @@ and the road markings tied to them (stop bars, crosswalks, arrows).
    Street lights along urban stretches (rural chevrons and urban lights: notes below).
 4. Items other builders made (`items`, e.g. side-road stop signs, roundabout signs, mailboxes).
 5. Signals (`geometry.signals`, after the pole lines): every approach of each signalised route
-   junction gets its far-side corner pole, mast arm, heads per lane and pedestrian signals;
+   junction gets its far-side corner pole, mast arm, two heads and pedestrian signals;
    stop and yield signs on signalised approaches, or by any OSM signal node, are dropped.
 
 `dedupe` merges items of the same kind within `dedupe_m` on the same side of the road, keeping
@@ -93,16 +93,12 @@ from driftmaps.geometry.pole_lines import line_directions, pair_wires
 from driftmaps.geometry.primitives import MeshData, merge, split
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.signals import (
-    LONG_ARM_M,
     MAX_ARM_M,
     MIN_ARM_M,
     SignalApproach,
     SignalPlan,
     SignalPole,
-    _offsets_in_reach,
     draw_pole,
-    heads_at_arm_end,
-    median_poles,
     plan_intersections,
     plan_signals,
 )
@@ -1021,13 +1017,17 @@ class _Planner:
             if x.kind != "signal":
                 continue
             c = np.asarray(x.centre, float)
+            # Green: the street the route arrives on (else leaves by), not what crosses it.
+            driven = sorted((lg.kind, k) for k, a in enumerate(x.arms) for lg in a.legs
+                            if lg.kind != "side")  # fmt: skip
+            green = x.arms[driven[0][1]].direction if driven else None
             legs = []
             for arm in x.arms:
                 if arm.ctrl != "signal":
                     continue
                 away = arm.axis if arm.axis is not None else arm.direction
                 r = np.array([away[1], -away[0]])  # right of the arriving traffic (-away)
-                extent, span, main = [], [], None
+                extent, span, main, beside = [], [], None, []
                 for lg in arm.legs:
                     d = 0.0 if lg.clear_s is None else abs(lg.clear_s - lg.s0)
                     p, _, n = lg.at(d)
@@ -1037,6 +1037,8 @@ class _Planner:
                     if sp is not None:
                         span += [float((p + n * v - c) @ r) for v in sp]
                         main = lg
+                    else:
+                        beside += extent[-2:]
                 lg = main or arm.legs[0]
                 if lg.kind == "side":
                     sr = net.side_roads[lg.road]
@@ -1050,8 +1052,11 @@ class _Planner:
                 lo, hi = min(extent), max(extent)
                 legs.append(SignalApproach(
                     np.asarray(away, float), max(-lo, hi), tags, toward,
-                    0 if main is not None else 1, any(g.kind != "side" for g in arm.legs),
+                    0 if main is not None else 1,
+                    green is not None and abs(float(arm.direction @ green)) > 0.7,
                     (lo, hi), (min(span), max(span)) if span else None, arm.crosswalk_t,
+                    (max(beside), min(span)) if span and beside and max(beside) < min(span)
+                    else None,
                 ))  # fmt: skip
             out.append((x.nodes, c, legs))
         return out
@@ -1557,68 +1562,39 @@ def _signals(
             continue  # our corner poles replace it (and the side roads' rule signals there)
         keep.append(it)
     _fit_poles(plan, surface)
+    lit: set[tuple] = set()
     for pole in plan.poles:
         facing = pole.axis if pole.axis is not None else np.array([1.0, 0.0])
         keep.append(_item(SIGNAL_TRAFFIC, pole.xz, -facing, pl.ground, "rule", ref=pole.ref))
-        if not pole.post:  # Ontario signal poles carry the junction's luminaires
+        at = tuple(np.round(pole.xz, 1))
+        if pole.heads and at not in lit:  # the corner poles carry the junction's luminaires
+            lit.add(at)
             keep.append(_item(LIGHT_STREET, pole.xz, -facing, pl.ground, "rule"))
     pl.items = keep
 
 
 def _fit_poles(plan: SignalPlan, surface: DrivableSurface | None) -> None:
-    """Move the planned poles off the drivable `surface`, and share out the heads their arms
-    no longer reach."""
+    """Move the planned poles off the drivable `surface` (a median pole without room goes to its
+    approach's far-left corner instead) and make one pole of those that end up side by side."""
     for pole in plan.poles:
-        if surface is not None:
-            pole.xz = _off_surface(pole.xz, pole.origin, surface, pole.axis, pole.right_arm)
-    # A corner pole moved out to the real pavement's edge may no longer reach the inner lanes:
-    # a far-side median pole takes them (divided roads); only without room for one, and with no
-    # head left over the lanes, the corner pole gets a longer arm.
-    wanted: dict[str, list[tuple[float, str]]] = {}
-    for q in plan.poles:  # (the planned median pole already has some of its corner pole's)
-        wanted.setdefault(q.ref.removesuffix("m"), []).extend(q.heads)
-    by_ref = {q.ref: q for q in plan.poles}
-    for m in median_poles(plan.poles):
-        q = by_ref.get(m.ref)
-        if q is not None:  # the planned median pole takes the heads it can reach
-            q.heads = sorted(set(q.heads) | set(m.heads))
-            continue
-        if surface is not None:
-            m.xz = _off_surface(m.xz, m.origin, surface, m.axis, True)
-        plan.poles.append(m)
-        by_ref[m.ref] = m
-    for q in [q for q in plan.poles if q.right_arm]:
-        corner = by_ref.get(q.ref.removesuffix("m"))
-        if corner is not None and not q.arm_heads(q.xz):
-            # The far side's median is right of these lanes (turn lanes beside them): the pole
-            # stands there with its arm to the left.
-            hung = _offsets_in_reach(corner, corner.xz)
-            q.right_arm = False
-            q.heads = [h for h in wanted[corner.ref] if h not in hung]
-            q.right_arm = not q.arm_heads(q.xz)
-    if surface is not None:
-        plan.poles = [q for q in plan.poles if not q.ref.endswith("m")
-                      or surface.distance(q.xz[None, :])[0] >= CLEARANCE_M]  # fmt: skip
-    served = {q.ref.removesuffix("m") for q in plan.poles if q.arm_heads(q.xz)}
-    for pole in plan.poles:
-        if pole.post or pole.right_arm or pole.ref in served or not wanted.get(pole.ref):
-            continue
-        pole.max_arm = LONG_ARM_M
-        pole.heads = heads_at_arm_end(pole, wanted[pole.ref])
-    # One pole per corner and per median nose: the pedestrian posts that ended up beside
-    # another pole hang their heads and buttons on it, and a pole without any head goes.
+        if surface is None:
+            break
+        pole.xz = _off_surface(pole.xz, pole.origin, surface, pole.axis, pole.median)
+        if pole.median and surface.distance(pole.xz[None, :])[0] < CLEARANCE_M:
+            pole.median = False
+            pole.xz = _off_surface(pole.corner, pole.origin, surface, pole.axis)
     kept: list[SignalPole] = []
-    for pole in sorted(plan.poles, key=lambda q: q.post):
-        if pole.post:
-            near = [q for q in kept if np.hypot(*(q.xz - pole.xz)) <= POLE_CLUSTER_M]
-            if near:
-                host = min(near, key=lambda q: float(np.hypot(*(q.xz - pole.xz))))
-                host.ped += pole.ped
-                host.buttons += pole.buttons
-                continue
-        elif not (pole.arm_heads(pole.xz) or pole.side or pole.ped):
+    for pole in sorted(plan.poles, key=lambda q: (q.post, not q.heads)):
+        near = [q for q in kept if np.hypot(*(q.xz - pole.xz)) <= POLE_CLUSTER_M
+                and (pole.post or q.median == pole.median)]  # fmt: skip
+        host = min(near, key=lambda q: float(np.hypot(*(q.xz - pole.xz))), default=None)
+        if pole.heads and host is not None:  # one pole with two arms
+            pole.xz = host.xz
+        if pole.heads or host is None:
+            kept.append(pole)
             continue
-        kept.append(pole)
+        for name in ("side", "side_go", "side_lat", "ped", "buttons"):
+            getattr(host, name).extend(getattr(pole, name))
     plan.poles = kept
 
 
@@ -1644,7 +1620,7 @@ def _off_surface(
     if float(surface.distance(p[None, :])[0]) >= edge:
         return p
     ang = np.linspace(0.0, 2.0 * np.pi, 48, endpoint=False)
-    rad = np.arange(0.5, 20.01, 0.5)
+    rad = np.arange(0.5, 24.01 if median else 20.01, 0.5)
     ring = np.stack([np.cos(ang), np.sin(ang)], axis=1)
     cand = (p[None, None, :] + rad[:, None, None] * ring[None, :, :]).reshape(-1, 2)
     c = np.asarray(centre, np.float64)

@@ -1,4 +1,5 @@
-"""Ontario traffic signals: corner poles, mast arms, a head per lane, pedestrian signals.
+"""Ontario traffic signals: corner poles, short mast arms, two heads per approach, pedestrian
+signals.
 
 The furniture layer (`geometry.furniture`) asks `plan_signals` for every signalised junction on
 the route and draws the result with `draw_pole`. Coordinates: AC world (X east, Y up, Z south).
@@ -11,44 +12,37 @@ signalised (the side streets too: the user's Burlington check, 2026-10-16, found
 route's two approaches only), and no stop or yield sign stands on any of them
 (`plan_furniture` drops them).
 
-**Layout.** Numbers from docs/research/intersections.md §4 (the network builder's research:
-[TOR-SIG] City of Toronto TTR 801.320, Location of Traffic Signal Equipment, 2012, after the
-Highway Traffic Act s.124 and OTM Book 12), the rest ASSUMED:
-- At least two heads per approach (HTA s.124(20)). The primary heads are on the FAR right
-  ([TOR-SIG] §3.6.1, 12-55 m beyond the near stop line): each approach gets a corner pole on
-  its far-right corner with a mast arm reaching left over its lanes, one 3-section 300 mm
-  head (§3.4) centred over each through lane and a 3-section left-arrow head over each
-  left-turn lane (lane counts from `lanes`, `lanes:forward|backward`, `turn:lanes*`); the
-  secondary head is on the FAR LEFT (§3.6.2), side-mounted on the corner pole there (the far
-  right pole of the approach from the left), or on the far-right pole when there is none
-  (the open side of a T). With four legs each corner carries one arm.
-- Heads: black housing 0.36 x 1.10 m, black backplate 0.66 x 1.36 m with a 75 mm fluorescent
-  yellow retroreflective border (as Ontario installs them). Overhead heads: housing bottom
-  `HEAD_CLEAR_M` (4.9 m, the standard; 4.5 m minimum) above the road, the arm `ARM_Y_M`
-  above it; side-mounted heads: bottom `SIDE_HEAD_M` (4.9 m standard; 2.75 m minimum).
+**Layout.** As the street photos of Oakville and Burlington show it (Mapillary, about 60
+approaches looked at), with the numbers of docs/research/intersections.md §4 ([TOR-SIG] City of
+Toronto TTR 801.320, Location of Traffic Signal Equipment, 2012, after the Highway Traffic Act
+s.124 and OTM Book 12):
+- Two heads per approach, however many lanes it has (HTA s.124(20): at least two). The primary
+  one is on the FAR right ([TOR-SIG] §3.6.1): a pole on the approach's far-right corner with a
+  mast arm to the left, the head at its end over the outer through lane, up to
+  `STANDARD_ARM_M` (7.6 m, [TOR-SIG] Tables 1-2) from the pole, longer (`MAX_ARM_M`) only where
+  the head would hang outside the arriving lanes.
+- The secondary head (§3.6.2) is on a pole in the far side's median when that road is divided
+  and its median has room; else on the far-left corner, on the pole that stands there or one of
+  its own, on a short arm towards the lanes where the corner is far from them. A corner more
+  than `FAR_LEFT_M` from them (a wide road without room in its median) is of no use: the
+  head hangs on the far-right pole.
+- Heads: a yellow housing 0.36 x 1.10 m without a backplate, as Halton's are. Overhead heads:
+  housing bottom `HEAD_CLEAR_M` (4.9 m, the standard; 4.5 m minimum) above the road, the arm
+  `ARM_Y_M` above it; side-mounted heads: bottom `SIDE_HEAD_M`.
 - Poles: galvanized steel, 9.1 m tall, at the corner `POLE_SETBACK_M` behind both curb
   lines; the furniture clearance (`geometry.clearance`) then moves them off the drivable
-  surface (1 m behind its edge, §3.9: at least 1.0 m from the curb). The arm keeps its
-  direction (square to the approach) and its heads stay over their lanes wherever the pole
-  ends up. Arms are `MIN_ARM_M` (4.5 m) to `MAX_ARM_M` (12 m) long: [TOR-SIG] Tables 1-2 list
-  standard arms up to 7.6 m, and the wide approaches of suburban arterials carry longer ones
-  (12 m ASSUMED, the user's Oakville check, 2026-10-16: arms "stretched super far" across a
-  divided road). Heads beyond the arm's reach are never hung from a longer arm: on a divided
-  road the lanes nearest the median get a far-side MEDIAN pole whose arm reaches right over
-  them (`SignalPole.right_arm`); heads that no pole reaches are left out.
-- A street name sign (white on green, the furniture atlas's blades) on each mast arm, naming
-  the street the approach crosses.
-- Lane designation signs (OTM Book 5 Rb-41 / Rb-42 style, 750 x 900 overhead, ASSUMED size)
-  hang from the arm beside the head of every lane whose `turn:lanes` designation is not plain
-  through (left only, through or left, ...), on the side away from the pole.
+  surface (1 m behind its edge, §3.9: at least 1.0 m from the curb). Arms keep their direction
+  (square to the approach) wherever the pole ends up.
+- A street name sign (white on green, the furniture atlas's blades) on each mast arm between
+  the pole and the head, naming the street the approach crosses.
 - Pedestrian signals: at both ends of a crosswalk across every leg (centred 2.5 m beyond the
   crossing road's edge: a 3 m crosswalk 1 m out, intersections.md §3), a countdown head
   (bottom `PED_HEAD_M`, 2.75 m, §3.6.4) facing across the street, on the corner pole when one
   stands within `PED_SNAP_M` (3 m: push buttons within 3.0 m of the crosswalk, §3.9), else on
   a 3.9 m pedestrian post; each end also gets a push button at `BUTTON_M` (1.05 m; AODA
   accessible pedestrian signals: about 1.0-1.1 m, ASSUMED).
-- Signals cannot change in AC: heads on the route's approaches show green, the side streets'
-  red, left arrows dark; pedestrian heads show the orange hand.
+- Signals cannot change in AC: the approach the route arrives on and the one opposite show
+  green, the streets that cross them red; pedestrian heads show the orange hand.
 """
 
 from __future__ import annotations
@@ -64,7 +58,6 @@ from driftmaps.ac.furniture_textures import name_tile, sign_tile, swatch_uv
 __all__ = [
     "ARM_Y_M",
     "HEAD_CLEAR_M",
-    "LONG_ARM_M",
     "MAX_ARM_M",
     "MIN_ARM_M",
     "SignalApproach",
@@ -73,7 +66,6 @@ __all__ = [
     "approach_lanes",
     "arm_reach",
     "draw_pole",
-    "median_poles",
     "plan_intersections",
     "plan_junction",
     "plan_signals",
@@ -84,11 +76,12 @@ SIGNAL_NODE_M = 40.0  # an OSM traffic_signals node this close to a route juncti
 MLY_LIGHT_M = 30.0  # a Mapillary traffic light this close does too
 POLE_SETBACK_M = 1.5  # corner poles stand this far behind both curb lines (before clearance)
 STANDARD_ARM_M = 7.6  # the longest standard mast arm ([TOR-SIG] Tables 1-2)
-LONG_ARM_M = 16.0  # ... where the approach would have no head over its lanes otherwise
-MAX_ARM_M = 12.0  # the longest arm drawn: wide suburban approaches (ASSUMED, module notes)
+MAX_ARM_M = 10.0  # ... where the head would hang beside the lanes otherwise (ASSUMED)
 MIN_ARM_M = 4.5  # the shortest arm drawn
-MEDIAN_POLE_M = 1.0  # a median pole stands this far left of its approach's lanes
-MIN_MEDIAN_M = 4.0  # paved width left of the arriving lanes that makes a divided road
+MEDIAN_POLE_M = 1.0  # a median pole stands this far left of the lanes beyond the junction
+FAR_LEFT_M = 14.0  # a corner farther left of the lanes is out of a driver's sight
+HEADS_APART_M = 4.0  # between the two heads of an approach, across
+SIDE_ARM_M = (2.5, 6.0)  # arm of a far-left head: none for less than this, never longer
 POLE_M = 9.1  # signal pole height above the ground (a 7.6 m arm's pole)
 HEAD_CLEAR_M = 4.9  # bottom of an overhead head's housing above the road (>= 4.5 m)
 ARM_Y_M = HEAD_CLEAR_M + 1.10 + 0.25  # the arm, above the road (head + hanger)
@@ -98,10 +91,7 @@ PED_SNAP_M = 3.0  # a crosswalk end this close to a corner pole uses it
 BUTTON_M = 1.05  # push button height
 CROSSWALK_SETBACK_M = 2.5  # crosswalk centre this far beyond the crossing road's curb line
 HEAD_W, HEAD_H, HEAD_D = 0.36, 1.10, 0.24  # 3-section 300 mm head housing
-PLATE_W, PLATE_H, PLATE_BORDER = 0.66, 1.36, 0.075  # backplate and its yellow border
 LANE_W = (2.8, 3.75)  # lane width clamp
-LANE_SIGN_W, LANE_SIGN_H = 0.75, 0.9  # overhead lane designation sign (ASSUMED)
-LANE_SIGN_OFF_M = 1.2  # its centre beside the lane's head, away from the pole
 _UP = np.array([0.0, 1.0, 0.0])
 
 
@@ -183,10 +173,10 @@ class SignalApproach:
     """One leg of a junction: `direction` points away from the junction along it; traffic
     arriving on it travels -direction. `half` is its half width (two-way: centreline to edge;
     one-way: half the carriageway); `oneway` +1 traffic leaves the junction only, -1 arrives
-    only, 0 both; `on_route` True for the route's own two legs. A divided road's two
-    carriageways merged into one leg (`_merge`) carry `extent`, the paved span across the leg
-    (offsets right of the arriving traffic, from the junction centre's axis), and `span`, the
-    arriving lanes' part of it."""
+    only, 0 both; `on_route` True for the approaches that show green (module notes). A
+    divided road's two carriageways merged into one leg (`_merge`) carry `extent`, the paved span
+    across the leg (offsets right of the arriving traffic, from the junction centre's axis),
+    `span`, the arriving lanes' part of it, and `median`, the ground between the two."""
 
     direction: np.ndarray
     half: float
@@ -197,6 +187,7 @@ class SignalApproach:
     extent: tuple[float, float] | None = None
     span: tuple[float, float] | None = None
     crosswalk: float | None = None  # its crosswalk's middle, from the junction centre
+    median: tuple[float, float] | None = None  # (as `extent`)
 
     @property
     def name(self) -> str:
@@ -220,11 +211,14 @@ class SignalApproach:
 
 @dataclass
 class SignalPole:
-    """A corner pole (or, with `post`, a pedestrian post). `axis` is the approach's travel
-    direction (its arm is square to it, reaching left), `origin` the junction centre; `heads`
-    are (lateral offset right of the axis line through `origin`, "through" | "left"); `side`
-    the facings of vehicle heads mounted on the pole, `ped` those of pedestrian heads, and
-    `buttons` those of push buttons. `go` True: the vehicle heads show green."""
+    """A corner pole (or a `median` one, or, with `post`, a pedestrian post). `axis` is the
+    approach's travel direction (its arm is square to it, reaching left), `origin` the junction
+    centre; `heads` holds the arm's head (lateral offset right of the axis line through
+    `origin`, "through"), at least up to `edge`, its approach's outer lane; `side` the facings
+    of the secondary heads mounted on the pole, `side_go` whether each shows green, `side_lat`
+    the left edge of its approach's lanes (as `heads`, right of its own travel direction);
+    `ped` the facings of pedestrian heads, and `buttons` those of push buttons. `go` True: the
+    arm's head shows green. A median pole without room moves to `corner`."""
 
     ref: str
     xz: np.ndarray
@@ -232,39 +226,36 @@ class SignalPole:
     axis: np.ndarray | None = None
     heads: list[tuple[float, str]] = field(default_factory=list)
     side: list[np.ndarray] = field(default_factory=list)
-    side_go: list[bool] = field(default_factory=list)  # per side head: its approach's green
+    side_go: list[bool] = field(default_factory=list)
+    side_lat: list[float] = field(default_factory=list)
     ped: list[np.ndarray] = field(default_factory=list)
     buttons: list[np.ndarray] = field(default_factory=list)
     name: str = ""
     go: bool = False
     post: bool = False
-    right_arm: bool = False  # a median pole: the arm reaches right over the approach
-    median_lat: float | None = None  # where this approach's median pole stands (divided road)
-    lane_signs: list[tuple[float, str]] = field(default_factory=list)  # (offset, lane code)
-    max_arm: float = 0.0  # its longest arm (0: MAX_ARM_M)
-
-    def __post_init__(self) -> None:
-        self.max_arm = self.max_arm or MAX_ARM_M
+    median: bool = False
+    corner: np.ndarray | None = None
+    edge: float | None = None
 
     def arm_heads(self, xz: np.ndarray) -> list[tuple[float, str]]:
-        """(distance along the arm, kind) of the heads an arm on a pole at `xz` reaches."""
+        """(distance along the arm, kind) of the arm's heads for a pole at `xz`: over the lane
+        they are for, or at the end of the longest arm. No approach goes without."""
         if self.post or self.axis is None:
             return []
-        r = _right(_unit(self.axis))
-        lat = float((np.asarray(xz, np.float64)[:2] - self.origin) @ r)
-        sgn = -1.0 if self.right_arm else 1.0
-        out = [(sgn * (lat - off), kind) for off, kind in self.heads]
-        return [(a, k) for a, k in out if 0.6 <= a <= self.max_arm]
+        lat = float((np.asarray(xz, np.float64)[:2] - self.origin) @ _right(_unit(self.axis)))
+        longest = STANDARD_ARM_M
+        if self.edge is not None:
+            longest = float(np.clip(lat - self.edge, STANDARD_ARM_M, MAX_ARM_M))
+        return [(float(np.clip(lat - off, 1.5, longest)), kind) for off, kind in self.heads]
 
-    def arm_lane_signs(self, xz: np.ndarray) -> list[tuple[float, str]]:
-        """(distance along the arm, lane code) of the lane designation signs it carries."""
-        if self.post or self.axis is None:
-            return []
-        r = _right(_unit(self.axis))
-        lat = float((np.asarray(xz, np.float64)[:2] - self.origin) @ r)
-        sgn = -1.0 if self.right_arm else 1.0
-        out = [(sgn * (lat - off) + LANE_SIGN_OFF_M, c) for off, c in self.lane_signs]
-        return [(a, c) for a, c in out if 0.6 + LANE_SIGN_OFF_M <= a <= self.max_arm + 1.5]
+    def side_arm(self, k: int, xz: np.ndarray) -> float:
+        """Length of the arm, to the right of its traffic, that brings side head `k` of a pole
+        at `xz` near its lanes; 0: on the pole."""
+        if self.median or k >= len(self.side_lat):
+            return 0.0
+        r = _right(-_unit(self.side[k]))
+        gap = self.side_lat[k] - float((np.asarray(xz, np.float64)[:2] - self.origin) @ r)
+        return 0.0 if gap < SIDE_ARM_M[0] else min(gap, SIDE_ARM_M[1])
 
 
 @dataclass
@@ -282,9 +273,8 @@ class SignalPlan:
             "poles": len(arms),
             "ped_posts": len(self.poles) - len(arms),
             "heads": sum(len(p.heads) + len(p.side) for p in arms),
-            "arrow_heads": sum(1 for p in arms for _, k in p.heads if k == "left"),
+            "median_poles": sum(p.median for p in arms),
             "ped_heads": sum(len(p.ped) for p in self.poles),
-            "lane_signs": sum(len(p.lane_signs) for p in arms),
             "push_buttons": sum(len(p.buttons) for p in self.poles),
         }
 
@@ -315,85 +305,88 @@ def signalised(
     return bool(len(lights)) and float(np.min(np.hypot(*(lights - j).T))) <= MLY_LIGHT_M
 
 
-def _lane_offsets(leg: SignalApproach) -> list[tuple[float, str]]:
-    """(lateral offset right of the leg's axis, kind) of each arriving lane that gets an
-    overhead head: left-turn lanes nearest the centre line, then the through lanes."""
-    through, left = approach_lanes(leg.tags, leg.toward)
-    n = through + left
+def _outer_lane(leg: SignalApproach) -> float:
+    """Middle of the arriving outer through lane, right of the leg's axis."""
+    turns = approach_turns(leg.tags, leg.toward) or []
+    right = sum(1 for x in turns if "right" in x and "through" not in x and "left" not in x)
+    n = sum(approach_lanes(leg.tags, leg.toward)) + right
     start, end = leg.lanes_span
-    w = float(np.clip((end - start) / n, *LANE_W))
-    kinds = ["left"] * left + ["through"] * through
-    return [(start + (i + 0.5) * w, k) for i, k in enumerate(kinds)]
+    width = float(np.clip((end - start) / n, *LANE_W))
+    return max(end - (right + 0.5) * width, start + 0.5 * width)
 
 
-def _lane_sign_offsets(leg: SignalApproach) -> list[tuple[float, str]]:
-    """(lateral offset, lane code) of the overhead lane designation signs: one per lane with
-    a head (`_lane_offsets`, right-only lanes have none) whose designation is not plain
-    through, in `turn:lanes` order (module notes)."""
-    from driftmaps.geometry.street_items import lane_code
+def _median_spot(far: SignalApproach | None) -> float | None:
+    """Where the median pole beyond the junction stands, right of the axis of the traffic that
+    drives on into `far`; None without a median."""
+    if far is None or far.median is None:
+        return None
+    lo, hi = -far.median[1], -far.median[0]  # seen the other way round
+    return max(hi - MEDIAN_POLE_M, 0.5 * (lo + hi))
 
-    turns = approach_turns(leg.tags, leg.toward)
-    if not turns:
-        return []
-    codes = [lane_code(t) for t in turns]
-    codes = [c for c in codes if c != "right"]
-    offs = _lane_offsets(leg)
-    if len(codes) != len(offs):
-        return []
-    return [(o, c) for (o, _), c in zip(offs, codes, strict=True) if c not in (None, "through")]
+
+def _beyond(leg: SignalApproach, legs: Sequence[SignalApproach]) -> SignalApproach | None:
+    """The leg `leg`'s traffic drives on into: the opposite one, of two the one in line."""
+    t = -_unit(leg.direction)
+
+    def off(m: SignalApproach) -> float:
+        return abs(sum(m.across) + sum(leg.across)) / 2.0
+
+    ahead = [m for m in legs if float(_unit(m.direction) @ t) > 0.7]
+    return max(ahead, key=lambda m: float(_unit(m.direction) @ t) - 0.02 * off(m), default=None)
 
 
 def plan_junction(
     node: int, centre: np.ndarray, legs: Sequence[SignalApproach]
 ) -> tuple[list[SignalPole], float]:
-    """Corner poles and pedestrian posts for one signalised junction (module notes), and the
+    """The poles and pedestrian posts for one signalised junction (module notes), and the
     junction's reach (centre to the farthest pole). Needs at least three legs."""
     c = np.asarray(centre, np.float64)
     if len(legs) < 3:
         return [], 0.0
-    poles: list[SignalPole] = []
-    far_left: list[tuple[np.ndarray, np.ndarray]] = []  # per arm pole: far-left corner, t
+    corners: list[SignalPole] = []
+    second: list[tuple[SignalPole, SignalApproach, np.ndarray | None, np.ndarray]] = []
     for k, leg in enumerate(legs):
         if not leg.arrives:
             continue
         t = -_unit(leg.direction)  # arriving traffic's direction
         r = _right(t)
+        far = _beyond(leg, legs)
         across = [m for m in legs if m is not leg and abs(float(_unit(m.direction) @ t)) < 0.6]
-        if not across:
-            continue
         # The far curb of the crossing roads (along t), and the far leg's edge on our right
         # (the far leg's arriving traffic runs the other way: its "left" is our right).
-        a = max(_reach(m, t) for m in across) + POLE_SETBACK_M
-        ahead = [m for m in legs if float(_unit(m.direction) @ t) > 0.7]
-        far = max(ahead, key=lambda m: float(_unit(m.direction) @ t)) if ahead else None
-        b = (-far.across[0] if far is not None else leg.across[1]) + POLE_SETBACK_M
-        heads = _lane_offsets(leg)
-        name = max(across, key=lambda m: abs(float(_right(t) @ _unit(m.direction)))).name
-        lo_lane = leg.lanes_span[0]
-        median = lo_lane - leg.across[0] >= MIN_MEDIAN_M  # paved beyond: a divided road
-        corner = SignalPole(
-            ref=f"sig:{node}:{k}",
-            xz=c + t * a + r * b,
-            origin=c,
-            axis=t,
-            heads=heads,
-            lane_signs=_lane_sign_offsets(leg),
-            name=name,
-            go=leg.on_route,
-            median_lat=lo_lane - MEDIAN_POLE_M if median else None,
-        )
-        poles.append(corner)
-        poles += median_poles([corner])
-        far_left.append((c + t * a - r * ((far.across[1] if far is not None else leg.half)
-                                          + POLE_SETBACK_M), t))  # fmt: skip
-    # Secondary heads on the far-left corner's pole (on the far-right one when there is none).
-    corner_poles = [p for p in poles if not p.right_arm]
-    for pole, (corner, t) in zip(corner_poles, far_left, strict=True):
-        dist = [float(np.hypot(*(q.xz - corner))) for q in corner_poles]
-        k = int(np.argmin(dist))
-        host = corner_poles[k] if dist[k] <= 6.0 and corner_poles[k] is not pole else pole
+        if across:
+            a = max(_reach(m, t) for m in across) + POLE_SETBACK_M
+        else:  # side roads that leave nearly along the road
+            a = (far.crosswalk if far is not None and far.crosswalk else 8.0) + POLE_SETBACK_M
+        lanes = leg.lanes_span
+        b = max(-far.across[0] if far is not None else leg.across[1], lanes[1]) + POLE_SETBACK_M
+        name = max(across, key=lambda m: abs(float(r @ _unit(m.direction)))).name if across else ""
+        pole = SignalPole(f"sig:{node}:{k}", c + t * a + r * b, c, t,
+                          [(_outer_lane(leg), "through")], name=name, go=leg.on_route,
+                          edge=lanes[1] - 1.0)  # fmt: skip
+        corners.append(pole)
+        left = (far.across[1] if far is not None else -leg.across[0]) + POLE_SETBACK_M
+        seen = lanes[0] + left <= FAR_LEFT_M
+        spot = _median_spot(far)
+        if spot is not None:  # its nose starts behind the far crosswalk
+            spot = c + t * max(a, (far.crosswalk or 0.0) + 3.0) + r * spot
+        second.append((pole, leg, spot, c + t * a - r * left if seen else pole.xz))
+    poles = list(corners)
+    # Secondary heads: in the far median, else on the far-left corner's pole or one of their own.
+    for pole, leg, spot, corner in second:
+        t = pole.axis
+        host = None
+        if spot is None:
+            near = [q for q in corners if np.hypot(*(q.xz - corner)) <= 6.0]
+            host = min(near, key=lambda q: float(np.hypot(*(q.xz - corner))), default=None)
+        if host is None:
+            at = corner if spot is None else spot
+            ref = f"{pole.ref}{'s' if spot is None else 'm'}"
+            host = SignalPole(ref, at, c, t, median=spot is not None, corner=corner)
+            poles.append(host)
         host.side.append(-t)
-        host.side_go.append(pole.go)  # the approach's own colour, not the host pole's
+        host.side_go.append(leg.on_route)  # the approach's own colour, not the host pole's
+        host.side_lat.append(min(leg.lanes_span[0], pole.heads[0][0] - HEADS_APART_M))
     # Pedestrian signals and push buttons at both ends of a crosswalk across every leg.
     for k, leg in enumerate(legs):
         d = _unit(leg.direction)
@@ -405,7 +398,7 @@ def plan_junction(
         ends = [c + d * cdist - n * o for o in (lo - 1.0, hi + 1.0)]
         for e, other in ((ends[0], ends[1]), (ends[1], ends[0])):
             facing = _unit(other - e)
-            arms = [p for p in poles if not p.post]
+            arms = [p for p in poles if not p.post and not p.median]
             dist = [float(np.hypot(*(p.xz - e))) for p in arms]
             if arms and min(dist) <= PED_SNAP_M:
                 host = arms[int(np.argmin(dist))]
@@ -416,53 +409,6 @@ def plan_junction(
             host.buttons.append(facing)
     reach = max((float(np.hypot(*(p.xz - c))) for p in poles), default=0.0)
     return poles, reach
-
-
-def median_poles(poles: Sequence[SignalPole]) -> list[SignalPole]:
-    """For corner poles (where they stand now) whose arm cannot reach every lane of their
-    approach within MAX_ARM_M: the far-side median pole that carries the inner lanes' heads
-    (divided roads, `median_lat`). Those heads leave the corner pole; heads neither reaches
-    are dropped (never an arm stretched across the junction)."""
-    out: list[SignalPole] = []
-    for p in poles:
-        if p.post or p.right_arm or p.axis is None or not p.heads:
-            continue
-        reach = {off for off, _ in _offsets_in_reach(p, p.xz)}
-        rest = [h for h in p.heads if h[0] not in reach]
-        if not rest:
-            continue
-        p.heads = [h for h in p.heads if h[0] in reach]
-        if p.median_lat is None:
-            continue
-        t = _unit(p.axis)
-        r = _right(t)
-        a = float((p.xz - p.origin) @ t)
-        m = SignalPole(ref=f"{p.ref}m", xz=p.origin + t * a + r * p.median_lat, origin=p.origin,
-                       axis=t, heads=rest, go=p.go, right_arm=True)  # fmt: skip
-        m.heads = _offsets_in_reach(m, m.xz)
-        if m.heads:
-            out.append(m)
-    return out
-
-
-def _offsets_in_reach(p: SignalPole, xz: np.ndarray) -> list[tuple[float, str]]:
-    """The (offset, kind) heads of pole `p` that an arm on it at `xz` reaches."""
-    r = _right(_unit(p.axis))
-    lat = float((np.asarray(xz, np.float64)[:2] - p.origin) @ r)
-    sgn = -1.0 if p.right_arm else 1.0
-    return [(off, k) for off, k in p.heads if 0.6 <= sgn * (lat - off) <= p.max_arm]
-
-
-def heads_at_arm_end(p: SignalPole, heads: Sequence[tuple[float, str]]) -> list[tuple[float, str]]:
-    """The `heads` corner pole `p` reaches where it stands; when even its longest arm ends short
-    of every lane, the nearest one, moved to the arm's end: no approach goes without."""
-    r = _right(_unit(p.axis))
-    lat = float((np.asarray(p.xz, np.float64)[:2] - p.origin) @ r)
-    got = [(off, k) for off, k in heads if 0.6 <= lat - off <= p.max_arm]
-    if got or not heads:
-        return got
-    off, kind = max(heads, key=lambda h: h[0])
-    return [(lat - p.max_arm + 0.01, kind)] if lat - off > p.max_arm else []
 
 
 def _reach(m: SignalApproach, t: np.ndarray) -> float:
@@ -526,9 +472,10 @@ def _merge(members: Sequence[tuple[int, np.ndarray, Sequence[SignalApproach]]]):
             continue
         # The arriving carriageway keeps right: the one farthest right.
         a_lo, a_hi, arriving = max(spans, key=lambda x: x[0] + x[1])
+        beside = max(x[1] for x in spans if x[2] is not arriving)
         out.append(SignalApproach(d, max(-lo, hi), arriving.tags, None, 0,
-                                  any(leg.on_route for leg, _ in g), (lo, hi),
-                                  (a_lo, a_hi)))  # fmt: skip
+                                  any(leg.on_route for leg, _ in g), (lo, hi), (a_lo, a_hi),
+                                  median=(beside, a_lo) if a_lo > beside else None))  # fmt: skip
     node = min(int(n) for n, _, _ in members)
     return node, centre, out
 
@@ -582,7 +529,7 @@ def plan_signals(
         plan.nodes.update(int(junctions[i][0]) for i in group)
         plan.poles += poles
         plan.junctions.append((int(node), np.asarray(centre, np.float64), reach))
-        plan.approaches += sum(1 for p in poles if not p.post)
+        plan.approaches += sum(1 for p in poles if p.heads)
     return plan
 
 
@@ -600,7 +547,7 @@ def plan_intersections(
         plan.nodes.update(int(n) for n in nodes)
         plan.poles += poles
         plan.junctions.append((node, np.asarray(centre, np.float64), reach))
-        plan.approaches += sum(1 for p in poles if not p.post and not p.right_arm)
+        plan.approaches += sum(1 for p in poles if p.heads)
     return plan
 
 
@@ -623,33 +570,20 @@ def _quad_uv(b, centre, right, up, w, h, nrm, uv) -> None:
     b.polygon(np.array(pts), nrm, uvs)
 
 
-def _vehicle_head(cell, centre: np.ndarray, facing: np.ndarray, kind: str, go: bool) -> None:
-    """A 3-section 300 mm head (housing centre `centre`) with its yellow-bordered backplate."""
+def _vehicle_head(cell, centre: np.ndarray, facing: np.ndarray, go: bool) -> None:
+    """A 3-section 300 mm head (yellow housing centre `centre`), a visor over every lens."""
     f3 = np.array([facing[0], 0.0, facing[1]])
     right = np.cross(_UP, f3)  # viewer's right when facing the head
     black = swatch_uv("signal_black")
-    cell.furn.box(centre, (HEAD_D, HEAD_H, HEAD_W), f3, black)
-    plate = centre - f3 * (HEAD_D / 2 + 0.01)
-    _quad_uv(cell.furn, plate, right, _UP, PLATE_W, PLATE_H, f3, swatch_uv("backplate_yellow"))
-    inner = plate + f3 * 0.004
-    _quad_uv(cell.furn, inner, right, _UP, PLATE_W - 2 * PLATE_BORDER, PLATE_H - 2 * PLATE_BORDER,
-             f3, black)  # fmt: skip
-    _quad_uv(cell.furn, plate - f3 * 0.004, right, _UP, PLATE_W, PLATE_H, -f3, black)  # back
+    cell.furn.box(centre, (HEAD_D, HEAD_H, HEAD_W), f3, swatch_uv("signal_yellow"))
     front = centre + f3 * (HEAD_D / 2 + 0.006)
-    if kind == "left":
-        lit = ("lens_off", "lens_off", "lens_arrow_left") if go else ("lens_red", "lens_off",
-                                                                       "lens_off")  # fmt: skip
-    else:
-        lit = ("lens_off", "lens_off", "lens_green") if go else ("lens_red", "lens_off",
-                                                                  "lens_off")  # fmt: skip
+    lit = ("lens_off", "lens_off", "lens_green") if go else ("lens_red", "lens_off", "lens_off")
     for k, lens in enumerate(lit):
         q = front + _UP * (0.35 - 0.35 * k)
-        if lens == "lens_off":
-            _quad_uv(cell.furn, q, right, _UP, 0.28, 0.28, f3, swatch_uv(lens))
-        elif lens == "lens_arrow_left":
-            _quad_uv(cell.signs, q, right, _UP, 0.28, 0.28, f3, sign_tile(lens).uv)
-        else:
-            _quad_uv(cell.signs, q, right, _UP, 0.28, 0.28, f3, swatch_uv(lens))
+        _quad_uv(cell.furn, q - f3 * 0.003, right, _UP, 0.32, 0.32, f3, black)
+        cell.furn.box(q + _UP * 0.155 + f3 * 0.1, (0.2, 0.02, 0.3), f3, black)
+        b = cell.furn if lens == "lens_off" else cell.signs
+        _quad_uv(b, q, right, _UP, 0.28, 0.28, f3, swatch_uv(lens))
 
 
 def _ped_head(cell, centre: np.ndarray, facing: np.ndarray) -> None:
@@ -693,10 +627,10 @@ def draw_pole(
         return
     t = _unit(pole.axis if pole.axis is not None else np.array([1.0, 0.0]))
     r = _right(t)
-    sgn = 1.0 if pole.right_arm else -1.0  # the arm reaches left (corner) or right (median)
     lanes = pole.arm_heads(pxz)
-    lane_signs = pole.arm_lane_signs(pxz) if lanes else []
-    hxz = [pxz + sgn * r * along for along, _ in lanes]
+    side_arms = [pole.side_arm(k, pxz) for k in range(len(pole.side))]
+    hxz = [pxz - r * along for along, _ in lanes]
+    hxz += [pxz + _right(-_unit(f)) * a for f, a in zip(pole.side, side_arms, strict=True) if a]
     # The road under the heads (never more than 3 m off the pole's ground: another road's
     # deck or a bad lookup must not stretch the pole).
     ry = max([float(road_y(np.asarray(h)[None, :])[0]) for h in hxz] + [gy - 0.3])
@@ -706,35 +640,21 @@ def draw_pole(
     cell.furn.prism(base + np.array([0.0, -0.4, 0.0]), top - gy + 0.4, 0.17, 0.12, 8, metal)
     f2 = -t  # heads face the arriving drivers
     f3 = np.array([f2[0], 0.0, f2[1]])
-    a3 = sgn * np.array([r[0], 0.0, r[1]])  # the arm reaches over the lanes
+    a3 = -np.array([r[0], 0.0, r[1]])  # the arm reaches left over the lanes
     if lanes:
         sign_w = float(np.clip(0.11 * len(pole.name) + 0.5, 1.2, 2.4)) if pole.name else 0.0
-        near = min(a for a, _ in lanes) - HEAD_W  # free arm between the pole and the 1st head
-        far = max([a for a, _ in lanes] + [a + LANE_SIGN_W / 2 for a, _ in lane_signs]) + 0.5
-        sign_at = None
-        if sign_w:
-            if near >= sign_w + 0.6:
-                sign_at = 0.4 + sign_w / 2
-            elif far + 0.4 + sign_w <= pole.max_arm + 0.5:
-                sign_at = far + 0.2 + sign_w / 2
-        length = max(far, (sign_at + sign_w / 2 + 0.2) if sign_at else 0.0, MIN_ARM_M)
-        length = min(length, pole.max_arm + 0.5)
+        near = min(a for a, _ in lanes) - HEAD_W  # free arm between the pole and the head
+        far = max(a for a, _ in lanes) + 0.4
+        sign_at = near - 0.1 - sign_w / 2 if sign_w and near >= sign_w + 0.5 else None
+        if sign_w and sign_at is None:  # beyond the head
+            sign_at = far + 0.1 + sign_w / 2
+        length = max(far, sign_at + sign_w / 2 + 0.2 if sign_at else 0.0)
         p0 = np.array([base[0], arm_y, base[2]])
         cell.furn.box(p0 + a3 * length / 2, (length, 0.2, 0.2), a3, metal)
-        for along, kind in lanes:
+        for along, _ in lanes:
             hc = p0 + a3 * along - _UP * (0.25 + HEAD_H / 2)
             cell.furn.box(p0 + a3 * along - _UP * 0.12, (0.06, 0.24, 0.06), a3, metal)  # hanger
-            _vehicle_head(cell, hc, f2, kind, pole.go)
-        for along, code in lane_signs:
-            mirrored = code in ("right", "through_right")
-            base_code = {"right": "left", "through_right": "through_left"}.get(code, code)
-            u0, v0, u1, v1 = sign_tile(f"lane:{base_code}").uv
-            uv = (u1, v0, u0, v1) if mirrored else (u0, v0, u1, v1)
-            sc = p0 + a3 * along - _UP * (0.14 + LANE_SIGN_H / 2)
-            right = np.cross(_UP, f3)
-            _quad_uv(cell.signs, sc + f3 * 0.03, right, _UP, LANE_SIGN_W, LANE_SIGN_H, f3, uv)
-            _quad_uv(cell.furn, sc + f3 * 0.02, right, _UP, LANE_SIGN_W, LANE_SIGN_H, -f3,
-                     swatch_uv("sign_back"))  # fmt: skip
+            _vehicle_head(cell, hc, f2, pole.go)
         idx = names.get(pole.name) if pole.name else None
         if sign_at is not None and idx is not None:
             sc = p0 + a3 * sign_at - _UP * (0.1 + 0.25)
@@ -743,11 +663,19 @@ def draw_pole(
                 _quad_uv(cell.signs, sc + f3 * 0.02 * sgn, right * sgn, _UP, sign_w, 0.5,
                          f3 * sgn, name_tile(idx).uv)  # fmt: skip
     # Pole-mounted heads, pedestrian heads, push buttons.
-    for k, f in enumerate(pole.side):
+    for k, (f, arm) in enumerate(zip(pole.side, side_arms, strict=True)):
         s3 = np.array([f[0], 0.0, f[1]])
-        c = np.array([base[0], gy + SIDE_HEAD_M + HEAD_H / 2, base[2]]) + s3 * 0.35
         go = pole.side_go[k] if k < len(pole.side_go) else pole.go
-        _vehicle_head(cell, c + _UP * (1.3 * k), f, "through", go)
+        if arm:
+            q = _right(-_unit(f))
+            q3 = np.array([q[0], 0.0, q[1]])
+            p0 = np.array([base[0], arm_y, base[2]])
+            cell.furn.box(p0 + q3 * (arm + 0.4) / 2, (arm + 0.4, 0.2, 0.2), q3, metal)
+            cell.furn.box(p0 + q3 * arm - _UP * 0.12, (0.06, 0.24, 0.06), q3, metal)
+            _vehicle_head(cell, p0 + q3 * arm - _UP * (0.25 + HEAD_H / 2), f, go)
+            continue
+        c = np.array([base[0], gy + SIDE_HEAD_M + HEAD_H / 2, base[2]]) + s3 * 0.35
+        _vehicle_head(cell, c, f, go)
     for f in pole.ped:
         p3 = np.array([f[0], 0.0, f[1]])
         _ped_head(cell, np.array([base[0], gy + PED_HEAD_M + 0.23, base[2]]) + p3 * 0.32, f)
@@ -756,8 +684,5 @@ def draw_pole(
 
 
 def arm_reach(pole: SignalPole, xz: np.ndarray) -> float:
-    """How far the arm of `pole`, standing at `xz`, reaches (0 for a post)."""
-    if pole.post or pole.axis is None or not pole.heads:
-        return 0.0
-    reach = [a for a, _ in pole.arm_heads(xz)]
-    return max(reach, default=0.0) + 0.5
+    """How far the arm of `pole`, standing at `xz`, reaches (0 without one)."""
+    return max((a + 0.4 for a, _ in pole.arm_heads(xz)), default=0.0)

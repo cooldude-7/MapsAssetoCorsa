@@ -13,7 +13,6 @@ import numpy as np
 import pytest
 from test_build_scenery import forks_route as forks_route  # noqa: PLC0414 - a fixture
 from test_build_scenery import scenery_options
-from test_signals import _plan
 
 from driftmaps.ac.furniture_textures import sign_tile, swatch_uv
 from driftmaps.ac.kn5 import read_kn5, validate
@@ -28,7 +27,6 @@ from driftmaps.graphics.csp import (
     FOLDER,
     House,
     TrackFacts,
-    _left_heads,
     apply_graphics,
     grass_kinds,
 )
@@ -236,18 +234,6 @@ def test_heads_are_found_and_sorted_by_street():
     assert all(h.go for h in j.streets[0]) and not any(h.go for h in j.streets[1])
     (alone,) = extract.group_heads(heads)  # no known junctions: by distance
     assert [len(s) for s in alone.streets] == [3, 2]
-
-
-def test_left_arrow_heads_come_from_the_plan():
-    """A left-turn head drawn red looks like any other: the plan says where they hang."""
-    furniture, _ = _plan()
-    spots = _left_heads(furniture)
-    arrows = [p for p in furniture.signals.poles if any(k == "left" for _, k in p.heads)]
-    assert arrows and len(spots) == sum(k == "left" for p in arrows for _, k in p.heads)
-    for p in arrows:  # over the approach, at the head's offset from the junction's axis line
-        r = np.array([-p.axis[1], p.axis[0]]) / np.hypot(*p.axis)
-        offs = [off for off, k in p.heads if k == "left"]
-        assert any(abs((s - p.origin) @ r - off) < 0.01 for s in spots for off in offs)
 
 
 def _showing(kn5: Kn5, config: str, t: float) -> dict[tuple, set[str]]:

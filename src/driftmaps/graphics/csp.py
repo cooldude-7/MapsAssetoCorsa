@@ -25,7 +25,6 @@ from driftmaps.ac.model import Kn5, Material, Mesh, Texture
 from driftmaps.ac.scene import ks_per_pixel
 from driftmaps.ac.textures import encode_dds
 from driftmaps.geometry.primitives import MeshData, compute_tangents, merge, split, to_kn5_mesh
-from driftmaps.geometry.street_items import SIGNAL_TRAFFIC
 from driftmaps.graphics import cycle, extract, maps
 from driftmaps.graphics.ini import Names, Writer, check, number
 from driftmaps.graphics.options import GraphicsOptions
@@ -116,7 +115,6 @@ def facts_from_build(model, scenery) -> TrackFacts:
     signals = getattr(scenery.furniture, "signals", None)
     if signals is not None:
         facts.junctions = [(np.asarray(xz, np.float64), float(r)) for _, xz, r in signals.junctions]
-        facts.left_heads = _left_heads(scenery.furniture)
     facts.houses = [House(np.asarray(b.ring), b.category, b.use) for b in scenery.buildings]
     left = np.asarray(model.left, np.float64)
     if left.shape[1] == 2:
@@ -149,23 +147,6 @@ def main_roads(streets) -> np.ndarray:
             n = max(1, math.ceil(float(np.hypot(*(b - a))) / 10.0))
             out.append(a + (b - a) * (np.arange(n + 1) / n)[:, None])
     return np.concatenate(out)
-
-
-def _left_heads(furniture) -> list[np.ndarray]:
-    """Where the left-arrow heads of a `FurniturePlan`'s signal poles hang (as `signals.
-    draw_pole` places them)."""
-    poles = {p.ref: p for p in furniture.signals.poles if not p.post and p.axis is not None}
-    out = []
-    for item in furniture.items:
-        pole = poles.get(getattr(item, "ref", None)) if item.kind == SIGNAL_TRAFFIC else None
-        if pole is None:
-            continue
-        xz = np.asarray(item.position, np.float64)[[0, 2]]
-        t = np.asarray(pole.axis, np.float64) / np.hypot(*pole.axis)
-        r = np.array([-t[1], t[0]])  # the driver's right (X east, Z south)
-        sgn = 1.0 if pole.right_arm else -1.0
-        out += [xz + sgn * r * along for along, kind in pole.arm_heads(xz) if kind == "left"]
-    return out
 
 
 # --------------------------------------------------------------------------------------------
