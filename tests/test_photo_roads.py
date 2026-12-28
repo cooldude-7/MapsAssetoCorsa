@@ -390,3 +390,34 @@ def test_bike_lane_tags_widen_the_road_and_get_their_line():
     layout = road_lanes(np.full(n, 5.1), [way_lanes(tags, 1)] * n)
     lo, hi = layout.span(n // 2, True)
     assert lo == pytest.approx(-3.5, abs=0.2) and hi == pytest.approx(0.0, abs=0.01)
+
+
+def _left(xz):
+    t = np.gradient(xz, axis=0)
+    t /= np.linalg.norm(t, axis=1, keepdims=True)
+    return np.stack([t[:, 1], -t[:, 0]], axis=1)
+
+
+def test_a_map_point_beside_the_road_does_not_bend_a_straight_street():
+    from driftmaps.geometry.road_fit import straighten
+
+    x = np.arange(0.0, 301.0)
+    for off in (0.35, -0.35):
+        xz = np.stack([x, np.interp(x, [0, 130, 150, 175, 300], [0, 0, off, 0, 0])], axis=1)
+        new = xz + _left(xz) * straighten(xz, _left(xz))[:, None]
+        assert np.abs(np.diff(new[:, 1], 2)).max() < 0.35 * np.abs(np.diff(xz[:, 1], 2)).max()
+        assert np.abs(new[:, 1]).max() < 0.23
+        assert np.allclose(new[[0, -1]], xz[[0, -1]])
+
+
+@pytest.mark.parametrize("radius", [12.0, 40.0, 150.0])
+def test_real_bends_stay_where_they_are(radius):
+    from driftmaps.geometry.road_fit import straighten
+
+    a = np.arange(0.0, 0.5 * np.pi, 1.0 / radius)
+    arc = np.stack([radius * np.sin(a), radius * (1 - np.cos(a))], axis=1)
+    before = np.stack([np.arange(-80.0, 0.0), np.zeros(80)], axis=1)
+    after = np.stack([np.full(80, radius), arc[-1, 1] + np.arange(1.0, 81.0)], axis=1)
+    xz = np.concatenate([before, arc, after])
+    assert np.abs(straighten(xz, _left(xz))).max() < 0.6  # where the bend starts at once
+    assert np.abs(straighten(arc, _left(arc))).max() < 0.1

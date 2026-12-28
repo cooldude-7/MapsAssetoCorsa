@@ -33,6 +33,7 @@ from scipy.ndimage import (
     grey_opening,
     label,
     median_filter,
+    minimum_filter1d,
     percentile_filter,
     uniform_filter,
 )
@@ -100,6 +101,8 @@ INHERIT_M = 90.0  # a piece of street this short between junctions is like its n
 CLOSE_M = 1.15
 TRUST_SHARE = 0.45
 TRUST_WINDOW_M = 300.0
+WIGGLE_WINDOWS = (31, 81)  # stations of about 1 m
+WIGGLE_MOST_M = 0.5  # a map point is off by this much; a real bend by more
 MEDIAN_CELL_M = 0.5
 MEDIAN_WINDOW_M = 8.0
 
@@ -1011,6 +1014,9 @@ class PhotoRoads:
         s, xz, left = m.s, m.centre[:, [0, 2]], m.left[:, [0, 2]]
         ok = np.array([h in FIT_CLASSES and _paved(t) for h, t in zip(highway, tags, strict=True)])
         ok &= keep_out > 5.0
+        free = np.clip((np.asarray(keep_out, float) - 5.0) / 30.0, 0.0, 1.0)
+        level = free * straighten(xz, left)
+        xz = xz + left * level[:, None]
         near = np.full(len(s), np.inf)
         if len(self.route_nodes_s):
             near = np.abs(s[:, None] - self.route_nodes_s[None, :]).min(axis=1)
@@ -1027,6 +1033,7 @@ class PhotoRoads:
                               ow[c], (ok & (near > NODE_CLEAR_M))[c], highway[c])  # fmt: skip
             fits.append((f, a, b))
         if all(f is None for f, _, _ in fits):
+            geo.model = dataclasses.replace(m, centre=m.centre + m.left * level[:, None])
             return
         fit = _joined_fit(fits, m.half_width)
         gone = s[~ok]
@@ -1052,6 +1059,9 @@ class PhotoRoads:
         fit.use &= ok
         self._used.append(xz[fit.use])
         fit.measured &= w > 0.5
+        shift = shift + level
+        shift = shift + free * straighten(m.centre[:, [0, 2]] + left * shift[:, None], left)
+        fit.shift = shift
         geo.model = dataclasses.replace(
             m, half_width=half, centre=m.centre + m.left * shift[:, None]
         )
@@ -1186,8 +1196,11 @@ class PhotoRoads:
             t = np.gradient(xz, axis=0)
             t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-9)
             left = np.stack([t[:, 1], -t[:, 0]], axis=1)
-            geo.append((s, xz, t, left))
             tags = [graph.ways[w].tags for w in r["ways"].tolist()]
+            bends = not any(x.get("junction") in ("roundabout", "circular") for x in tags)
+            if bends and not any(r.get("deck", (False, False))):
+                xz = r["xz"] = xz + left * straighten(xz, left)[:, None]
+            geo.append((s, xz, t, left))
             hw = [x.get("highway", "") for x in tags]
             fit = None
             main = hw[len(hw) // 2] in FIT_CLASSES and _paved(tags[len(tags) // 2])
@@ -1291,7 +1304,10 @@ class PhotoRoads:
                 off = off + (target - off[e]) * _ease(np.abs(s - s[e]), 0.45 * s[-1])[:, None]
             r["fit"] = f
             if np.any(np.abs(off) > 1e-6):
-                r["xz"] = xz + off
+                now = xz + off
+                if not any(r.get("deck", (False, False))):
+                    now = now + left * straighten(now, left)[:, None]
+                r["xz"] = now
             if f is not None:  # the lines stay where the photo shows them
                 extra = f.shift - np.einsum("ij,ij->i", off, left)
                 for p in f.lines:
@@ -1347,6 +1363,26 @@ def _inherit(fits, geo, ends) -> None:
             f.half = a[0] + (b[0] - a[0]) * u
             f.shift = a[1] + (b[1] - a[1]) * u
             f.measured = np.ones(len(s), bool)
+
+
+def straighten(xz: np.ndarray, left: np.ndarray) -> np.ndarray:
+    """How far (N,), to the left, each station of a road's middle line `xz` (N, 2) has to move
+    to undo the wiggles of the map's points: 30 cm beside the road is enough to bend a straight
+    street. Real bends stay (a cubic follows them, and what it cannot follow is left alone),
+    and so do both ends."""
+    n = len(xz)
+    total = np.zeros(n)
+    ends = np.clip(np.minimum(np.arange(n), np.arange(n)[::-1]) / 15.0, 0.0, 1.0)
+    for window in WIGGLE_WINDOWS:
+        window = min(window, n - (n + 1) % 2)
+        if window < 15:
+            break
+        now = xz + left * total[:, None]
+        d = np.einsum("ij,ij->i", savgol_filter(now, window, 3, axis=0) - now, left)
+        w = np.clip((WIGGLE_MOST_M + 0.4 - np.abs(d)) / 0.4, 0.0, 1.0)
+        w = gaussian_filter1d(minimum_filter1d(w, 21), 6.0)
+        total += d * w * ends
+    return total
 
 
 def _ease(d: np.ndarray, reach: float) -> np.ndarray:
