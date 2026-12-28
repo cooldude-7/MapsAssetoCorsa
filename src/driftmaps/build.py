@@ -3032,7 +3032,7 @@ def _street_trees(geo: TrackGeometry, ground, options, track_id: str, sc: _Scene
     low_leaves = None
     if sc.roadside is not None:  # no tree in a fence (geometry.roadside)
         houses += sc.roadside.plan.fence_area()
-        low_leaves = sc.roadside.low_leaves()
+        low_leaves = sc.roadside.low_leaves(lidar.covered) if lidar is not None else None
     houses = [p for p in houses if p is not None and not p.is_empty]
     walks = net.urban_bands.get("walk") if net is not None else None
     clear = options.verge_m + TREE_WALL_MARGIN_M
@@ -3116,7 +3116,7 @@ def _roadside_dress(geo, terrain, aerial, options, track_id: str, sc) -> None:
     try:
         sc.roadside.dress(
             sc.trees, terrain=terrain, photo=aerial.sample if aerial is not None else None,
-            landcover=_landcover_fn(geo, options), seed=track_id,
+            landcover=_landcover_fn(geo, options) if options.trees else None, seed=track_id,
         )  # fmt: skip
     except _DATA_ERRORS as e:
         warnings.warn(f"no tree line on the horizon ({_short(e)})", stacklevel=2)

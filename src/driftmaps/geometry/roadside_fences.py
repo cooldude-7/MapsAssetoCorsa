@@ -226,13 +226,16 @@ def material_of(f: FenceLine, site: FenceSite) -> str | None:
             return None
         if thick:
             return "hedge"
+        if not low and house > 12.0 and (f.length < 14.0 or _kink_deg(f.xz) > 12.0):
+            return None  # brush, a sign or a machine: lot fences stand by houses or run on
         if not low and (f.per_m >= PICKET_PER_M or house > 25.0):
             return "link" if land & {"school"} and house > 12.0 else "wood"
         if low and white():
             return "board"
         if house > 18.0 and land & {"school", "mown", "wild"}:
             return "link"
-        return "iron"
+        # Low lines far from any house or park are rows of planted shrubs.
+        return "iron" if house < 15.0 or land else None
     # In the country rows of brush are as straight as a fence for a few metres.
     if thick or not low:
         if house > 40.0 or f.length < 14.0 or _kink_deg(f.xz) > 12.0:

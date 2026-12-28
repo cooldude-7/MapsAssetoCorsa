@@ -30,7 +30,7 @@ __all__ = ["RoadsideOptions", "RoadsideStage", "low_points", "roadside_summary",
 log = logging.getLogger(__name__)
 GroundFn = Callable[[np.ndarray], np.ndarray]
 FENCE_REACH_M = 40.0
-GRASS_REACH_M = 45.0
+LOW_REACH_M = 72.0  # the wood edges `street_trees` dresses stand up to 70 m off
 TOWN_M, TOWN_HOUSES = 90.0, 5
 
 
@@ -44,7 +44,7 @@ class RoadsideOptions:
     horizon: bool = True
 
 
-def low_points(lidar, roads: np.ndarray, reach: float = GRASS_REACH_M):
+def low_points(lidar, roads: np.ndarray, reach: float = LOW_REACH_M):
     """(xz, metres above the ground) of the unclassified points 0.12 to 15 m up within `reach`
     of the roads; None without any. To be read before `LidarDetail.street_objects` drops them."""
     loose = getattr(getattr(lidar, "scene", None), "loose", None)
@@ -107,13 +107,16 @@ class RoadsideStage:
     def stats(self) -> dict[str, object]:
         return {**self.plan.stats, "seconds": round(self.seconds, 1)}
 
-    def low_leaves(self) -> Callable[[np.ndarray], np.ndarray] | None:
-        """How many points lie 0.5 to 3 m up within 3 m of given spots (`refine_trees`)."""
+    def low_leaves(self, covered) -> Callable[[np.ndarray], np.ndarray] | None:
+        """How many points lie 0.5 to 3 m up within 3 m of given spots (`refine_trees`); very
+        many where the survey does not reach (`covered`)."""
         if self.low is None:
             return None
         m = (self.low[1] > 0.5) & (self.low[1] < 3.0)
         tree = cKDTree(self.low[0][m])
-        return lambda p: tree.query_ball_point(p, 3.0, return_length=True)
+        return lambda p: np.where(
+            covered(p), tree.query_ball_point(p, 3.0, return_length=True), 10**6
+        )
 
     # -- what both steps need -----------------------------------------------------------------
 
@@ -176,7 +179,8 @@ class RoadsideStage:
         paved = corridor_polygon(m, m.outer)
         corridor = corridor_polygon(m, m.outer + verge_m)
         if net is not None and not net.paved.is_empty:
-            paved = paved.union(net.paved)
+            gravel = net.polygons.get("gravel")  # the shoulders are not in `net.paved`
+            paved = _union([paved, net.paved, gravel])
             corridor = corridor.union(net.corridor(verge_m))
         roads = self._roads(geo, net)
         houses = _union([b.polygon for b in buildings] + list(footprints))

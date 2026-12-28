@@ -65,7 +65,7 @@ SAPLING_M = 4.5
 CROWN_SCALE = ((5.0, 0.82), (12.0, 1.0))
 MEDIAN_POINTS = 35
 # What grows on a traffic island is young: taller things there are lamps and signal arms.
-MEDIAN_TREE_M, MEDIAN_RADIUS_M = 9.0, 1.5
+MEDIAN_TREE_M = 9.0
 LOW_LEAVES = (14, 30)  # points 0.5-3 m up within 3 m of a wood's edge: some bushes, a thicket
 SIGNAL_NEAR_M = 4.0
 RULE_SHARE = 0.6
@@ -332,7 +332,6 @@ def refine_trees(
         n_pts = np.asarray(crowns.points)
         least = np.where(crowns.height > SAPLING_M, LEAST_POINTS[1], LEAST_POINTS[0])
         strip = [g for g in (*medians, *surface.islands) if not g.is_empty]
-        on_strip = np.zeros(len(p0), bool)
         if strip:
             zone = shapely.union_all(strip).buffer(1.0)
             on_strip = shapely.contains_xy(zone, p0[:, 0], p0[:, 1])
@@ -349,7 +348,6 @@ def refine_trees(
         take, p = take[good], p[good]
         h = crowns.height[take]
         r = np.clip(crowns.radius[take] * np.interp(h, *zip(*CROWN_SCALE, strict=True)), 0.6, 6.5)
-        r = np.where(on_strip[take], np.minimum(r, MEDIAN_RADIUS_M), r)
         dist = surface.distance(p)
         qx, qz = _pos_keys(p)
         kind = _street_kinds(h, r, crowns.base[take], _u01(qx, qz, seed_i, _S + 4), dist > 4.0)

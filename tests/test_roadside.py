@@ -109,6 +109,13 @@ def test_country_fences_wire_board_guide_rail_and_brush():
     assert plan_fences(site(town=False), board_points(-40, 40, 12.0, 2.2))[0] == []
 
 
+def test_a_short_tall_line_in_town_needs_a_house_beside_it():
+    short = board_points(0, 10, 7.0)
+    house = shapely.box(0.0, 12.0, 10.0, 22.0)
+    assert {f.kind for f in plan_fences(site(solid=house), short)[0]} == {"wood"}
+    assert plan_fences(site(), short)[0] == []
+
+
 def test_whiteness_needs_a_line_brighter_than_both_sides():
     line = np.array([[0.0, 0.0], [20.0, 0.0]])
 
@@ -233,6 +240,18 @@ def test_mats_lie_on_the_terrain_and_cards_follow_it():
     cards = rs.rough_cards(rough(), "s")[0]
     mesh = rs.card_meshes(cards, lambda p: 0.1 * np.asarray(p)[:, 0])
     assert sum(len(m.triangles) for m in mesh) == 4 * len(cards)
+
+
+def test_matted_grass_runs_out_under_the_ground_but_not_at_the_pavement():
+    x, z = np.meshgrid(np.arange(6.0), np.arange(8.0))
+    pts = np.stack([x.ravel(), z.ravel()], axis=1)
+    a = np.array([r * 6 + c for r in range(7) for c in range(5)])
+    tri = np.concatenate([np.stack([a, a + 6, a + 1], 1), np.stack([a + 1, a + 6, a + 7], 1)])
+    zone = np.stack([np.arange(0.0, 5.1, 0.5), np.full(11, 0.5)], axis=1)
+    up = np.tile([0.0, 1.0, 0.0], (len(pts), 1))
+    mat = rs.grass_mats(pts, np.zeros(len(pts)), up, tri, zone)[0].positions
+    assert (mat[mat[:, 2] == 0.0, 1] > 0.0).all()  # the ground ends here: the pavement
+    assert (mat[mat[:, 2] == mat[:, 2].max(), 1] < 0.0).all()
 
 
 def test_undergrowth_only_where_the_cloud_shows_leaves():

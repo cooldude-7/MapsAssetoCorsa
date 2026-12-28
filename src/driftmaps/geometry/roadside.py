@@ -127,9 +127,10 @@ LAWN_M = 26.0  # grass this near a country house is mown
 TOWN_HOUSE_M = 34.0  # no open land this near a house in town
 SPACING_M = 2.0
 MAT_REACH_M = 4.6  # matted grass on the ground up to here beyond the pavement
-MAT_LIFT_M = 0.025
+MAT_LIFT_M, MAT_SINK_M = 0.025, 0.03  # above the ground; its outer edge runs out under it
 NEAR_ROW_M = 1.4  # up to here one row of short grass along the pavement
 ROW_STEP_M = 2.3
+SHADE = 65.0  # darker ground is a tree's shadow in the photo: the mat covers all of it
 GRAVEL = 113.0  # brighter ground (mean of R, G, B) that is not green is gravel or soil
 STRIP_M = 1.8  # beyond the cut edge of a country road
 FAR_ROUTE_M = 70.0  # side roads this far off get a fifth of the grass
@@ -218,7 +219,7 @@ def rough_cards(site: Rough, seed: str) -> tuple[Cards, np.ndarray, dict[str, fl
     # Farther out the cards stand wider apart: from the road the rows close up.
     share = np.interp(edge, [NEAR_ROW_M, 6.0, 8.0, 14.0, OPEN_M],
                       [0.48, 0.36, 0.28, 0.22, 0.11])  # fmt: skip
-    share[urban] = np.interp(edge[urban], [NEAR_ROW_M, 12.0, OPEN_M], [0.42, 0.3, 0.16])
+    share[urban] = np.interp(edge[urban], [NEAR_ROW_M, 12.0, OPEN_M], [0.6, 0.45, 0.24])
     share[first] = 1.0
     on_route = np.ones(len(p), bool)
     if site.route_xz is not None and len(site.route_xz):
@@ -243,9 +244,11 @@ def rough_cards(site: Rough, seed: str) -> tuple[Cards, np.ndarray, dict[str, fl
         h = np.where(ok, np.append(site.low[1], 0.0)[i], np.nan)
         top[n_low > 0] = np.nanpercentile(h[n_low > 0], 85, axis=1)
     green, bare = np.full(len(p), np.nan), np.zeros(len(p), bool)
+    reach = np.full(len(p), MAT_REACH_M)
     if site.photo is not None:
         rgbn = np.asarray(site.photo(p), float)
         green = greenness(rgbn)
+        reach[rgbn[:, :3].mean(axis=1) < SHADE] = COUNTRY_M
         bare = (green < 0.16) & (rgbn[:, :3].mean(axis=1) > GRAVEL) & (n_low < 2)
     brown, lush = green < 0.16, green > 0.27  # NaN: neither
     mown = np.isin(land, ("mown", "school"))
@@ -262,10 +265,13 @@ def rough_cards(site: Rough, seed: str) -> tuple[Cards, np.ndarray, dict[str, fl
         (open_land & ~lush) | ((n_low >= 2) & (brown | np.isnan(green))) | (brown & (n_low >= 1))
     )  # fmt: skip
     rough = (country | town) & ~bare
-    zone = p[rough & on_route & (edge < MAT_REACH_M)]
+    zone = p[rough & on_route & (edge < reach)]
     # Brown strips behind the first metres stand high until the winter: closer together.
     strip = brown & ~urban & (edge > STRIP_M) & (edge < 7.0)
     rough &= chosen < share * np.where(strip, 1.8, 1.0)
+    if rough.any():  # a clump alone on open ground looks lost
+        spots = cKDTree(p[rough])
+        rough[rough] = spots.query_ball_point(p[rough], 7.0, return_length=True) > 3
     p, edge, urban, top, brown, strip = (v[rough] for v in (p, edge, urban, top, brown, strip))
     if not len(p):
         return empty, none, {}
@@ -280,7 +286,9 @@ def rough_cards(site: Rough, seed: str) -> tuple[Cards, np.ndarray, dict[str, fl
         shapely.prepare(site.views)
         tall = np.where(shapely.dwithin(site.views, shapely.points(p), 1.2),
                         np.minimum(tall, 0.8), tall)  # fmt: skip
-    dry = np.where(brown | urban, 0.8, 0.3) * np.interp(edge, [1.0, 3.5], [0.15, 1.0])
+    dry = np.where(brown, 0.8, np.where(urban, 0.92, 0.3)) * np.interp(
+        edge, [1.0, 3.5], [0.15, 1.0]
+    )
     band = np.where(tall > 1.05, "reed", np.where(u[1] < dry, "dry", "grass")).astype(object)
     # Across the view of both directions of travel: never edge-on to all of the road.
     _, j = cKDTree(site.road_xz).query(p)
@@ -317,6 +325,19 @@ def rough_cards(site: Rough, seed: str) -> tuple[Cards, np.ndarray, dict[str, fl
     )
 
 
+def _open_edge(triangles: np.ndarray, sel: np.ndarray) -> np.ndarray:
+    """The vertices where the ground goes on beyond the triangles `sel`."""
+
+    def border(tri: np.ndarray) -> np.ndarray:
+        e = np.sort(tri[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2).astype(np.int64), axis=1)
+        key, n = np.unique(e[:, 0] * size + e[:, 1], return_counts=True)
+        return key[n == 1]
+
+    size = int(triangles.max()) + 1
+    key = np.setdiff1d(border(triangles[sel]), border(triangles))
+    return np.unique(np.concatenate([key // size, key % size]))
+
+
 def grass_mats(
     points: np.ndarray, heights: np.ndarray, normals: np.ndarray, triangles: np.ndarray,
     zone: np.ndarray, reach: float = 1.5, cell_m: float = CARD_CELL_M,
@@ -332,13 +353,15 @@ def grass_mats(
     sel = sel[np.isfinite(d)]
     if not len(sel):
         return []
+    lift = np.full(len(points), MAT_LIFT_M)
+    lift[_open_edge(triangles, sel)] = -MAT_SINK_M
     cell = np.floor(mid[sel] / cell_m).astype(np.int64)
     _, inv = np.unique(cell, axis=0, return_inverse=True)
     inv = inv.reshape(-1)
     out = []
     for k in range(int(inv.max()) + 1):
         v, idx = np.unique(triangles[sel[inv == k]], return_inverse=True)
-        pos = np.stack([points[v, 0], heights[v] + MAT_LIFT_M, points[v, 1]], axis=1)
+        pos = np.stack([points[v, 0], heights[v] + lift[v], points[v, 1]], axis=1)
         tan = np.zeros_like(pos)
         tan[:, 0] = 1.0
         out.append(MeshData(pos, normals[v], points[v] / MAT_M, tan, idx.reshape(-1)))
@@ -565,7 +588,7 @@ def card_meshes(cards: Cards, ground: GroundFn, cell_m: float = CARD_CELL_M) -> 
     y = np.asarray(ground(np.concatenate([a, b])), float)
     ya, yb = y[: len(a)], y[len(a) :]
     ok = np.isfinite(ya) & np.isfinite(yb)
-    ok &= np.abs(ya - yb) < 0.7 * 2 * np.hypot(*cards.half.T)
+    ok &= np.abs(ya - yb) < 0.35 * 2 * np.hypot(*cards.half.T)
     a, b, ya, yb = a[ok], b[ok], ya[ok], yb[ok]
     h, u0, band = cards.height[ok], cards.u0[ok], cards.band[ok]
     n = len(a)
