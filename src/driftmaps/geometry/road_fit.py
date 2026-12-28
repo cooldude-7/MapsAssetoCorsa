@@ -108,6 +108,7 @@ LANE_GAP_M = 0.6  # a line that comes nearer to a stronger one than this ends th
 SHORT_LINE_M = 12.0  # no line, and no change from solid to dashed and back, is shorter
 HOLD_LINES_M = 120.0  # lines go on beside queued cars and under trees up to the junction
 LEAST_USE_M = 60.0
+ONE_LANE_M = 4.6  # two lines this close have one lane between them
 SWING_M = 40.0
 STORAGE_M = 90.0  # lane lines are solid this far before a junction
 MATCH_M = 1.2  # the rule's line and the photo's this near are one line
@@ -506,7 +507,26 @@ def _uncrossed(tracks: list[Track], two_way: bool = False) -> list[Track]:
                 break
         if t is not None:
             out.append(t)
+    for t in out[::-1]:  # the weakest first
+        others = [o for o in out if o is not t]
+        inside = _inside_lane(t, others)
+        if t.colour != "white" or inside.sum() * 0.5 < 0.5 * SHORT_LINE_M:
+            continue
+        rest = _only(t, ~inside)
+        out = others + ([rest] if rest and len(rest.rows) * 0.5 >= SHORT_LINE_M else [])
     return out
+
+
+def _inside_lane(t: Track, others: list[Track]) -> np.ndarray:
+    """(N,) where a line runs down the middle of one lane, between the two lines that bound
+    it: a crack, a seam, the wear of cars that change lanes."""
+    if len(others) < 2:
+        return np.zeros(len(t.offset), bool)
+    d = np.array([o.offset - t.offset for o in others])
+    up = np.where(d > 0, d, np.inf).min(axis=0)
+    down = np.where(d <= 0, -d, np.inf).min(axis=0)
+    least = np.minimum(up, down)
+    return (least > CLOSE_M) & (up + down > 2.6) & (up + down < ONE_LANE_M)
 
 
 def _third(t: Track, others: list[Track]) -> bool:
