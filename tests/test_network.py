@@ -635,6 +635,14 @@ def test_a_side_road_under_a_route_bridge_keeps_to_the_valley():
     under = np.abs(sr.model.centre[:, 2]) < 6.0
     assert under.any()
     assert np.all(np.abs(sr.model.centre[under, 1]) < 0.5)
+    # It opens nothing in the bridge's edges, which a road at the same height does.
+    for name in ("shoulder_left", "shoulder_right", "edge_left", "edge_right"):
+        assert getattr(net.masks, name)[85:115].all()
+    level = RoadModel(s=model.s, centre=model.centre * (1, 0, 1), half_width=3.5, shoulder=1.0,
+                      centre_line=True, bridge=np.zeros(201, bool))  # fmt: skip
+    net = build_network(level, ways, route_nodes=list(range(1, 202)), route_segments=set(),
+                        dtm=flat, options=OPTS)  # fmt: skip
+    assert not net.masks.shoulder_left[99] and not net.masks.shoulder_right[99]
 
 
 def test_the_middle_of_a_divided_roads_junction_box_is_paved():

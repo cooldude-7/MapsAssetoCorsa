@@ -1639,12 +1639,21 @@ def build_network(
     if not cover.is_empty:
         mids = 0.5 * (route_xz[:-1] + route_xz[1:])
         near = shapely.dwithin(cover, shapely.points(mids), float(model.outer.max()) + 3.0)
+    # A road down in the valley passes under a bridge: it opens nothing in the bridge's edge.
+    on_deck = route_bridge[:-1] | route_bridge[1:]
+    cover_deck = cover
+    if on_deck.any():
+        below = _roads_below(sides, model, route_bridge, junctions)
+        cover_deck = _union([paved_raw.difference(below), islands_all])
     removed = {}
     for side, quads in (("left", sh_left_q), ("right", sh_right_q)):
         gone = np.zeros(n_st - 1, bool)
         idx = np.flatnonzero(near & ~hidden_seg)
         if len(idx):
             area = shapely.area(shapely.intersection(quads[idx], cover))
+            if on_deck[idx].any():
+                at = on_deck[idx]
+                area[at] = shapely.area(shapely.intersection(quads[idx[at]], cover_deck))
             # An urban section ends where the corner's curve leaves the road's edge: any later
             # and its curb meets the corner's with a jog.
             share = np.full(len(idx), 0.05)
@@ -2826,11 +2835,37 @@ def _box_fill(
     return _union([h for h in out if h.area <= BOX_FILL_MAX_M2])
 
 
+UNDER_BRIDGE_M = 3.0  # a road this far below the deck passes under the bridge
+UNDER_REACH_M = 60.0  # ... looked for this near the bridge
 MIN_PIECE_M2 = 0.0005  # smaller polygons are not drawn (5 cm2)
 ISLAND_TUCK_M = 0.03  # the asphalt runs this far under an island's curb
 CORNER_ROAD_M = 6.0
 CORNER_REACH = 3.0  # a corner's fill reaches at most this many radii past the roads' width
 CORNER_AREA = 1.0  # and covers at most this many radii squared (0.2 at a right angle)
+
+
+def _roads_below(
+    sides: Sequence[SideRoad],
+    model: RoadModel,
+    route_bridge: np.ndarray,
+    junctions: Sequence[Junction],
+) -> shapely.Geometry:
+    """Where side roads run well below (`UNDER_BRIDGE_M`) the route's bridge beside them."""
+    deck = model.centre[route_bridge]
+    tree = cKDTree(deck[:, [0, 2]])
+    out = []
+    for sr in sides:
+        c = sr.model.centre
+        d, i = tree.query(c[:, [0, 2]])
+        wide = float(np.max(sr.model.half_width) + np.max(sr.model.shoulder)) + 1.0
+        low = (d < UNDER_REACH_M) & (deck[i, 1] - c[:, 1] > UNDER_BRIDGE_M)
+        for i0, i1 in _runs(low):
+            if i1 > i0:
+                line = shapely.LineString(c[i0 : i1 + 1][:, [0, 2]])
+                out.append(line.buffer(wide, cap_style="flat"))
+    below = _union(out)
+    fills = [j.fillets for j in junctions if below.intersects(shapely.Point(j.xz))]
+    return _union([below, *(f.buffer(0.1) for f in fills if f is not None)])
 
 
 def _corner_fill(

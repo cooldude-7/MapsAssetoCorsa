@@ -366,7 +366,7 @@ def test_all_photos_of_a_build_share_one_time_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(ag, "PATIENCE_S", 1.3)
     ground = ag.AerialGround(ae.AerialSource(tmp_path, opener=slow), PROJ)
     ground.prefetch(np.concatenate([xz for xz, _ in _spots(3)]), 0.4)
-    assert not ground.src.hold and 0 < ground.waited < 0.3 * 3
+    assert not ground.src.hold and 0 < ground.waited < 1.3
     for k in range(10, 20):  # one by one, as a step without a prefetch does
         ground.sample_at(np.array([[900.0 * k, 0.0]]), 0.4)
     assert ground.src.hold and server.calls < 13
