@@ -52,7 +52,8 @@ def lines(ctx: Ctx) -> dict[str, list[dict]]:
 
     def flag(kind: str, i: int, offset: float, **kw) -> None:
         """One hit per place: a double yellow line jumps once, not twice."""
-        h = {**ctx.where((m.centre[i] + m.left[i] * offset)[[0, 2]]), "at": float(offset), **kw}
+        at = ctx.where((m.centre[i] + m.left[i] * offset)[[0, 2]])
+        h = {**at, "at": round(float(offset), 2), **kw}
         for o in hits[kind]:
             if abs(o["s"] - h["s"]) < 10.0 and abs(o["at"] - h["at"]) < 1.0:
                 o["m"] = max(o["m"], h["m"])
