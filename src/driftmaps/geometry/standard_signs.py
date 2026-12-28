@@ -39,9 +39,10 @@ with the arms (`geometry.signals`). Here (`standard_signs`):
    lane, on the right (a right-turn or through-right lane, or the left-turn lane on an
    undivided road), or in the median of a divided road for a left-turn lane (ASSUMED layout).
 4. **One way, do not enter, keep right** (OTM Book 5 Rb-21, Rb-19, Rb-25): at every junction
-   with a one-way street or divided-road carriageway, one post with ONE WAY plates back to back
-   at the corner that is the near right of the cross traffic with the one-way street on its
-   right and the far left of the other direction (OTM Book 5: near right and far left);
+   with a one-way street, or a divided road with a median of `WIDE_MEDIAN_M` or more, one post
+   with ONE WAY plates back to back at the corner that is the near right of the cross traffic
+   with the one-way street on its right and the far left of the other direction (OTM
+   Book 5: near right and far left);
    DO NOT ENTER on both sides of the one-way roadway's wrong-way entry, facing the junction;
    KEEP RIGHT on the nose of every median of a divided road, facing the traffic arriving at
    it. Splits where a road divides (one street, no cross street) and ramps get none (ASSUMED).
@@ -96,11 +97,17 @@ CURVE_K = 1.0 / 400.0  # a bend: curvature above this (as the chevrons)
 TURN_MAX_ADVISORY = 50.0
 REVERSE_GAP_M = 180.0
 JUNCTION_APEX_M = 25.0  # a bend whose tightest point is this close to a junction is a turn
+LANE_SIGN_APART_M = 20.0  # no second identical lane sign this close to the first
 LANE_START_M = 10.0
 LANE_SCAN_M = 150.0
 NO_EXIT_MIN_M = 60.0
 NO_EXIT_IN_M = 15.0
 CORNER_GAP_M = 2.0  # corner posts: this far beyond both roads' edges (clearance refines it)
+# ONE WAY and DO NOT ENTER signs: at one-way streets, and at divided roads whose carriageways
+# are at least this far apart (MUTCD 2009 2B.40 / 2A.23: 30 ft; ASSUMED for Ontario). With a
+# narrower median the driver sees both carriageways: the keep right signs do.
+WIDE_MEDIAN_M = 9.0
+MEDIAN_LOOK_M = 20.0
 CONNECTOR_M = 35.0  # side roads this short between carriageways (`network.CONNECTOR_MAX_M`)
 NAME_DEDUPE_M = 60.0  # the two nodes of a divided road's crossing: one set of blades
 # Family (furniture._dedupe_group) -> radius within which a measured sign replaces ours.
@@ -360,6 +367,7 @@ class _Ctx:
         pl, m = self.pl, self.m
         if pl.lanes is None:
             return
+        done: list[tuple[bool, float, list]] = []
         for j in self.net.junctions:
             if j.route_s is None or self.signalized(j, self.arms(j)):
                 continue
@@ -388,6 +396,11 @@ class _Ctx:
                 s_sign = start + dsg * LANE_START_M
                 if dsg * (s_sign - up) > 0:
                     s_sign = up
+                # Two side roads along one turn lane: one sign where it starts.
+                if any(fw == forward and abs(s0 - s_sign) < LANE_SIGN_APART_M and c == codes
+                       for fw, s0, c in done):  # fmt: skip
+                    continue
+                done.append((forward, s_sign, codes))
                 divided = int(self.ow[m.index_at(s_sign)]) != 0
                 right_side = -1 if forward else 1
                 ref = f"lane:{j.node}:{int(forward)}"
@@ -414,6 +427,45 @@ class _Ctx:
         at = {j.node: np.asarray(j.xz, float) for j in self.net.junctions}
         return {n: [at[o] for o in group if o != n and o in at] for n, group in clusters.items()}
 
+    def median_gap(self, jxz: np.ndarray, a: _Arm) -> float | None:
+        """The width between a one-way arm and the opposite carriageway of the same street,
+        20 m from the junction (less on a short arm); None: a one-way street."""
+        d = min(MEDIAN_LOOK_M, 0.8 * a.length)
+        if a.side >= 0:
+            sr = self.net.side_roads[a.side]
+            end = np.asarray(sr.model.centre)[[0, -1]][:, [0, 2]]
+            first = np.linalg.norm(end[0] - jxz) <= np.linalg.norm(end[1] - jxz)
+            p, f, _ = sr.model.at(d if first else sr.length - d)
+        else:
+            i = self.m.index_at(self.pl.frame.project(jxz.reshape(1, 2))[0][0])
+            sgn = 1.0 if float(_unit(self.m.forward[i, [0, 2]]) @ a.d) > 0 else -1.0
+            p, f, _ = self.m.at(float(np.clip(self.m.s[i] + sgn * d, self.m.s[0], self.m.s[-1])))
+        p = np.asarray(p)[[0, 2]]
+        t = _unit(np.asarray(f)[[0, 2]])
+        go = t * (a.flow if float(t @ a.d) > 0 else -a.flow)  # the way its traffic moves
+        n = _left(go)
+        best = None
+        named = _street_key(self.net.side_roads[a.side].tags, "") if a.side >= 0 else a.key
+        roads = [(sr.model, np.full(len(sr.model), int(sr.oneway)), _street_key(sr.tags, ""))
+                 for sr in self.net.side_roads if sr.oneway and sr.index != a.side]  # fmt: skip
+        if a.side >= 0:
+            roads.append((self.m, self.ow, None))
+        for model, ow, key in roads:
+            v = np.asarray(model.centre)[:, [0, 2]] - p
+            near = np.flatnonzero((np.abs(v @ go) < 6.0) & (np.abs(v @ n) < 45.0) & (ow != 0))
+            for i in near.tolist():
+                q = _unit(np.asarray(model.forward[i])[[0, 2]]) * int(ow[i])
+                if float(q @ go) > -0.8:
+                    continue
+                k = key
+                if k is None:
+                    k = _street_key(self.pl._tags_at(float(model.s[i])), "route")
+                if k != named:  # two unnamed ones side by side are one street too
+                    continue
+                gap = abs(float(v[i] @ n)) - a.half - float(model.half_width[i])
+                best = gap if best is None else min(best, gap)
+        return best
+
     def one_way(self) -> None:
         boxes = self._boxes()
         placed: list[tuple[str, np.ndarray, np.ndarray]] = []
@@ -439,6 +491,9 @@ class _Ctx:
                 if (a.flow == 0 or not _public(a.highway) or a.highway.endswith("_link")
                         or a.length < CONNECTOR_M):  # fmt: skip
                     continue
+                gap = self.median_gap(jxz, a)
+                if gap is not None and gap < WIDE_MEDIAN_M:
+                    continue  # the other carriageway is right there: keep right on the median
                 if any(_into(a.d, q - jxz) for q in box):
                     continue  # the arm leads on into the junction: its signs are at the far node
                 cross = max((b.half for b in arms if b is not a and b.key != a.key), default=4.0)

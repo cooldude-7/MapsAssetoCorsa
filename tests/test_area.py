@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import rasterio
+import shapely
 from rasterio.transform import from_origin
 from rasterio.warp import transform
 
@@ -26,9 +27,9 @@ from driftmaps.app.server import ApiError, _parse_area
 from driftmaps.area import build_area
 from driftmaps.build import BuildOptions
 from driftmaps.elevation.sources import CogSource, SourceInfo
-from driftmaps.geo.area import AreaError, AreaSpec, parse_area, paved_streets, plan_area
+from driftmaps.geo.area import AreaError, AreaSpec, parse_area, plan_area
 from driftmaps.geo.named_places import parse_named_places
-from driftmaps.geo.overpass import NetworkData, OsmNode, Way
+from driftmaps.geo.overpass import NetworkData, OsmNode, Way, paved_within
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geometry import area as area_mod
 from driftmaps.geometry.area import AreaBuild
@@ -162,15 +163,16 @@ def test_plan():
 
 
 def test_stale_unpaved_tags_in_a_town():
-    def surfaces(km2, surface):
-        ways = [dataclasses.replace(w, tags={**w.tags, "surface": surface}) for w in town().ways]
-        got = paved_streets(ways, lambda ll: np.ones(len(ll), bool), PROJ, km2)
+    def surfaces(surface, keep=lambda name: True):
+        ways = [dataclasses.replace(w, tags={**w.tags, "surface": surface}) for w in town().ways
+                if keep(w.tags["name"])]  # fmt: skip
+        got = paved_within(ways, shapely.box(-320, -320, 320, 320), PROJ)
         return {w.tags["name"]: w.tags["surface"] for w in got}
 
-    dense, farmland = surfaces(0.3, "unpaved"), surfaces(3.0, "unpaved")
+    dense = surfaces("unpaved")
     assert dense["West Street"] == "asphalt" and dense["Main Street"] == "unpaved"
-    assert farmland["West Street"] == "unpaved"
-    assert surfaces(0.3, "gravel")["West Street"] == "gravel"
+    assert surfaces("unpaved", lambda n: n == "West Street") == {"West Street": "unpaved"}
+    assert surfaces("gravel")["West Street"] == "gravel"
 
 
 # --------------------------------------------------------------------------------------------

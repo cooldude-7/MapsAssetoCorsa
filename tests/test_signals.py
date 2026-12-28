@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pytest
+import shapely
 
 from driftmaps.geo.mapillary import MapFeature
 from driftmaps.geo.project import LocalProjection
@@ -20,6 +21,8 @@ from driftmaps.geometry.signals import (
     MAX_ARM_M,
     MIN_ARM_M,
     SignalApproach,
+    SignalPlan,
+    SignalPole,
     approach_lanes,
     arm_reach,
     plan_junction,
@@ -279,3 +282,62 @@ def test_mast_arms_stay_ontario_length_on_a_wide_divided_road():
             assert len(along) == len(p.heads)  # nothing planned out of reach
             hung += along
         assert len(hung) == 4  # a head over every lane of the approach
+
+
+def test_an_approach_keeps_a_head_where_its_median_has_no_room_for_a_pole():
+    """The corner pole stands 15 m from the only lane (a big corner) and the median is too
+    narrow for a pole: the corner pole's arm gets longer instead of losing its head."""
+
+    def fit(median):
+        pole = SignalPole("sig:1:a", np.array([20.0, 15.0]), np.zeros(2),
+                          axis=np.array([1.0, 0.0]), heads=[(1.0, "through")],
+                          median_lat=-1.5)  # fmt: skip
+        road = shapely.box(-50, 0, 50, 13).union(shapely.box(-50, -20, 50, -3))
+        if not median:
+            road = shapely.box(-50, -20, 50, 13)
+        plan = SignalPlan([pole])
+        fu._fit_poles(plan, DrivableSurface(road, road, [], []))
+        return plan.poles
+
+    (median,) = fit(True)
+    assert median.right_arm and median.arm_heads(median.xz)
+    (alone,) = fit(False)
+    assert [round(a) for a, _ in alone.arm_heads(alone.xz)] == [14]
+    assert not alone.right_arm
+
+
+def test_a_far_median_right_of_the_lanes_gets_the_pole_with_its_arm_to_the_left():
+    """Turn lanes shift the median beyond the junction to the right of the arriving lanes, and
+    no corner arm reaches those: the heads hang from that median's pole all the same."""
+
+    def fit(road):
+        corner = SignalPole("sig:1:a", np.array([20.0, 21.0]), np.zeros(2),
+                            axis=np.array([1.0, 0.0]), median_lat=-4.0)  # fmt: skip
+        planned = SignalPole("sig:1:am", np.array([20.0, -4.0]), np.zeros(2), right_arm=True,
+                             axis=np.array([1.0, 0.0]), heads=[(-1.0, "through")])  # fmt: skip
+        plan = SignalPlan([corner, planned])
+        fu._fit_poles(plan, DrivableSurface(road, road, [], []))
+        return plan.poles
+
+    road = shapely.box(-50, -20, 60, 20)
+    (median,) = fit(road.difference(shapely.box(28, 2, 60, 5)))
+    assert 2.0 < median.xz[1] < 5.0 and not median.right_arm
+    assert len(median.arm_heads(median.xz)) == 1
+    # No median at all: the corner pole's longest arm, with the head at its end.
+    (corner,) = fit(road)
+    assert corner.ref == "sig:1:a"
+    assert [round(a) for a, _ in corner.arm_heads(corner.xz)] == [16]
+
+
+def test_one_pole_on_a_median_nose():
+    far = SignalPole("sig:1:0m", np.array([0.0, 0.0]), np.zeros(2), axis=np.array([1.0, 0.0]),
+                     heads=[(3.0, "through")], right_arm=True)  # fmt: skip
+    posts = [SignalPole(f"sig:1:p{k}", np.array([0.5 + k, 0.3]), np.zeros(2), post=True,
+                        ped=[np.array([0.0, 1.0])], buttons=[np.array([0.0, 1.0])])
+             for k in range(2)]  # fmt: skip
+    idle = SignalPole("sig:1:2m", np.array([1.0, 0.0]), np.zeros(2), axis=np.array([0.0, 1.0]),
+                      right_arm=True)  # fmt: skip
+    plan = SignalPlan([*posts, idle, far])
+    fu._fit_poles(plan, None)
+    (one,) = plan.poles
+    assert one is far and len(one.ped) == 2 and len(one.buttons) == 2

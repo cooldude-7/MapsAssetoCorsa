@@ -64,6 +64,7 @@ from driftmaps.ac.furniture_textures import name_tile, sign_tile, swatch_uv
 __all__ = [
     "ARM_Y_M",
     "HEAD_CLEAR_M",
+    "LONG_ARM_M",
     "MAX_ARM_M",
     "MIN_ARM_M",
     "SignalApproach",
@@ -73,6 +74,7 @@ __all__ = [
     "arm_reach",
     "draw_pole",
     "median_poles",
+    "plan_intersections",
     "plan_junction",
     "plan_signals",
     "signalised",
@@ -82,6 +84,7 @@ SIGNAL_NODE_M = 40.0  # an OSM traffic_signals node this close to a route juncti
 MLY_LIGHT_M = 30.0  # a Mapillary traffic light this close does too
 POLE_SETBACK_M = 1.5  # corner poles stand this far behind both curb lines (before clearance)
 STANDARD_ARM_M = 7.6  # the longest standard mast arm ([TOR-SIG] Tables 1-2)
+LONG_ARM_M = 16.0  # ... where the approach would have no head over its lanes otherwise
 MAX_ARM_M = 12.0  # the longest arm drawn: wide suburban approaches (ASSUMED, module notes)
 MIN_ARM_M = 4.5  # the shortest arm drawn
 MEDIAN_POLE_M = 1.0  # a median pole stands this far left of its approach's lanes
@@ -193,6 +196,7 @@ class SignalApproach:
     on_route: bool = False
     extent: tuple[float, float] | None = None
     span: tuple[float, float] | None = None
+    crosswalk: float | None = None  # its crosswalk's middle, from the junction centre
 
     @property
     def name(self) -> str:
@@ -237,6 +241,10 @@ class SignalPole:
     right_arm: bool = False  # a median pole: the arm reaches right over the approach
     median_lat: float | None = None  # where this approach's median pole stands (divided road)
     lane_signs: list[tuple[float, str]] = field(default_factory=list)  # (offset, lane code)
+    max_arm: float = 0.0  # its longest arm (0: MAX_ARM_M)
+
+    def __post_init__(self) -> None:
+        self.max_arm = self.max_arm or MAX_ARM_M
 
     def arm_heads(self, xz: np.ndarray) -> list[tuple[float, str]]:
         """(distance along the arm, kind) of the heads an arm on a pole at `xz` reaches."""
@@ -246,7 +254,7 @@ class SignalPole:
         lat = float((np.asarray(xz, np.float64)[:2] - self.origin) @ r)
         sgn = -1.0 if self.right_arm else 1.0
         out = [(sgn * (lat - off), kind) for off, kind in self.heads]
-        return [(a, k) for a, k in out if 0.6 <= a <= MAX_ARM_M]
+        return [(a, k) for a, k in out if 0.6 <= a <= self.max_arm]
 
     def arm_lane_signs(self, xz: np.ndarray) -> list[tuple[float, str]]:
         """(distance along the arm, lane code) of the lane designation signs it carries."""
@@ -256,7 +264,7 @@ class SignalPole:
         lat = float((np.asarray(xz, np.float64)[:2] - self.origin) @ r)
         sgn = -1.0 if self.right_arm else 1.0
         out = [(sgn * (lat - off) + LANE_SIGN_OFF_M, c) for off, c in self.lane_signs]
-        return [(a, c) for a, c in out if 0.6 + LANE_SIGN_OFF_M <= a <= MAX_ARM_M + 1.5]
+        return [(a, c) for a, c in out if 0.6 + LANE_SIGN_OFF_M <= a <= self.max_arm + 1.5]
 
 
 @dataclass
@@ -392,6 +400,7 @@ def plan_junction(
         n = _right(d)
         others = [m for m in legs if m is not leg and abs(float(_unit(m.direction) @ d)) < 0.6]
         cdist = (max(_reach(m, d) for m in others) if others else 6.0) + CROSSWALK_SETBACK_M
+        cdist = leg.crosswalk if leg.crosswalk is not None else cdist
         lo, hi = leg.across  # right of the arriving traffic = left of d
         ends = [c + d * cdist - n * o for o in (lo - 1.0, hi + 1.0)]
         for e, other in ((ends[0], ends[1]), (ends[1], ends[0])):
@@ -441,7 +450,19 @@ def _offsets_in_reach(p: SignalPole, xz: np.ndarray) -> list[tuple[float, str]]:
     r = _right(_unit(p.axis))
     lat = float((np.asarray(xz, np.float64)[:2] - p.origin) @ r)
     sgn = -1.0 if p.right_arm else 1.0
-    return [(off, k) for off, k in p.heads if 0.6 <= sgn * (lat - off) <= MAX_ARM_M]
+    return [(off, k) for off, k in p.heads if 0.6 <= sgn * (lat - off) <= p.max_arm]
+
+
+def heads_at_arm_end(p: SignalPole, heads: Sequence[tuple[float, str]]) -> list[tuple[float, str]]:
+    """The `heads` corner pole `p` reaches where it stands; when even its longest arm ends short
+    of every lane, the nearest one, moved to the arm's end: no approach goes without."""
+    r = _right(_unit(p.axis))
+    lat = float((np.asarray(p.xz, np.float64)[:2] - p.origin) @ r)
+    got = [(off, k) for off, k in heads if 0.6 <= lat - off <= p.max_arm]
+    if got or not heads:
+        return got
+    off, kind = max(heads, key=lambda h: h[0])
+    return [(lat - p.max_arm + 0.01, kind)] if lat - off > p.max_arm else []
 
 
 def _reach(m: SignalApproach, t: np.ndarray) -> float:
@@ -565,6 +586,24 @@ def plan_signals(
     return plan
 
 
+def plan_intersections(
+    intersections: Sequence[tuple[Sequence[int], np.ndarray, Sequence[SignalApproach]]],
+) -> SignalPlan:
+    """Poles for whole signalised intersections ((nodes, centre XZ, approaches): every arm,
+    a divided road's two carriageways as one, `intersections.Intersection`)."""
+    plan = SignalPlan()
+    for nodes, centre, legs in intersections:
+        node = min(int(n) for n in nodes)
+        poles, reach = plan_junction(node, centre, legs)
+        if not poles:
+            continue
+        plan.nodes.update(int(n) for n in nodes)
+        plan.poles += poles
+        plan.junctions.append((node, np.asarray(centre, np.float64), reach))
+        plan.approaches += sum(1 for p in poles if not p.post and not p.right_arm)
+    return plan
+
+
 # --------------------------------------------------------------------------------------------
 # Meshes
 # --------------------------------------------------------------------------------------------
@@ -676,10 +715,10 @@ def draw_pole(
         if sign_w:
             if near >= sign_w + 0.6:
                 sign_at = 0.4 + sign_w / 2
-            elif far + 0.4 + sign_w <= MAX_ARM_M + 0.5:
+            elif far + 0.4 + sign_w <= pole.max_arm + 0.5:
                 sign_at = far + 0.2 + sign_w / 2
         length = max(far, (sign_at + sign_w / 2 + 0.2) if sign_at else 0.0, MIN_ARM_M)
-        length = min(length, MAX_ARM_M + 0.5)
+        length = min(length, pole.max_arm + 0.5)
         p0 = np.array([base[0], arm_y, base[2]])
         cell.furn.box(p0 + a3 * length / 2, (length, 0.2, 0.2), a3, metal)
         for along, kind in lanes:

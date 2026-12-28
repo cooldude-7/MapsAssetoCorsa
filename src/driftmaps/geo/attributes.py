@@ -138,7 +138,7 @@ _ONEWAY_REVERSE = {"-1", "reverse"}
 ROUTE_TAG_KEYS = frozenset(
     "highway name ref oneway junction lanes width est_width surface smoothness tracktype bridge "
     "tunnel covered layer level cutting embankment maxspeed sidewalk shoulder barrier access "
-    "motor_vehicle area incline man_made lit".split()
+    "lane_markings motor_vehicle area incline man_made lit".split()
 )
 ROUTE_TAG_PREFIXES = ("lanes:", "width:", "shoulder:", "bridge:", "maxspeed:", "turn:lanes")
 

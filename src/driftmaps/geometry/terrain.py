@@ -43,6 +43,7 @@ from scipy.spatial import Delaunay, cKDTree
 
 from driftmaps.geometry.primitives import MeshData, compute_tangents
 from driftmaps.geometry.road import RoadModel, footprint_polygon
+from driftmaps.geometry.seams import terrain_patches
 
 __all__ = [
     "Terrain",
@@ -53,6 +54,11 @@ __all__ = [
     "drop_above",
     "terrain_points",
 ]
+
+DECK_END_M = 6.0  # no cut ground on a bridge deck this close to its end
+DECK_SIDE_M = 1.0  # ... nor under its parapets, this far beyond the road
+HOLE_GRID_M = 1e-5
+ON_ROAD_M2 = 0.003  # a terrain triangle covers no more of the road than this
 
 HeightFn = Callable[[np.ndarray, bool], np.ndarray]
 
@@ -91,7 +97,8 @@ class TerrainOptions:
 @dataclass
 class Terrain:
     """The triangulated terrain. `points` (M, 2) XZ, `heights` (M,) Y, `triangles` (T, 3)
-    kept triangles, `near` (T,) physical, `dirt` (T,) steep."""
+    kept triangles, then the patches along the road's edge (`seams.terrain_patches`), `near`
+    (T,) physical, `dirt` (T,) steep."""
 
     points: np.ndarray
     heights: np.ndarray
@@ -446,25 +453,26 @@ def build_terrain(
     tri = Delaunay(pts)
     simplices = tri.simplices
     a, b, c = (pts[simplices[:, k]] for k in range(3))
-    centroid = (a + b + c) / 3.0
-    seg_ground = _route_segments(model, extra)
-    foot = footprint_polygon(left_outer, right_outer, seg_ground)
+    # The hole reaches the first station on a bridge: the metre before it is road, and a strip
+    # of ground left there lies across the lanes.
+    seg_road = _route_segments(model, extra)
+    seg_road |= model.bridge[:-1] != model.bridge[1:]
+    if extra is not None and extra.hidden is not None:
+        seg_road &= ~np.asarray(extra.hidden, bool)
+    foot = footprint_polygon(left_outer, right_outer, seg_road)
     keep = np.ones(len(simplices), bool)
+    hole = foot
     if extra is not None and not extra.footprint.is_empty:
-        net = extra.footprint
-        shapely.prepare(net)
-        net_inner = net.buffer(-0.25)  # corners: keep triangles that only clip them
-        shapely.prepare(net_inner)
-        keep &= ~shapely.contains_xy(net, centroid[:, 0], centroid[:, 1])
-        for p, q in ((a, b), (b, c), (c, a)):
-            mid = 0.5 * (p + q)
-            keep &= ~shapely.contains_xy(net_inner, mid[:, 0], mid[:, 1])
-    if not foot.is_empty:
-        inner = foot.buffer(-0.02)
-        keep &= ~shapely.contains_xy(foot, centroid[:, 0], centroid[:, 1])
-        for p, q in ((a, b), (b, c), (c, a)):
-            mid = 0.5 * (p + q)
-            keep &= ~shapely.contains_xy(inner, mid[:, 0], mid[:, 1])
+        hole = shapely.union(extra.footprint, foot)
+    # On a fine grid: with outlines that all but touch, GEOS 3.14 finds that a triangle in the
+    # middle of the road does not meet the hole at all, and the ground stays there.
+    hole = shapely.set_precision(hole, HOLE_GRID_M)
+    if not hole.is_empty:
+        shapely.prepare(hole)
+        polys = shapely.polygons(pts[simplices])
+        touch = np.flatnonzero(shapely.intersects(hole, polys))
+        over = shapely.area(shapely.intersection(hole, polys[touch]))
+        keep[touch[over > ON_ROAD_M2]] = False
     edge_len = np.max(
         [
             np.linalg.norm(a - b, axis=1),
@@ -473,8 +481,28 @@ def build_terrain(
         ],
         axis=0,
     )
-    keep &= edge_len <= options.max_edge_m
+    short = edge_len <= options.max_edge_m
+    # What is left of the triangles over the road's edge, cut along it.
+    edge = is_edge & np.isfinite(heights)
+    # (None on a bridge's first metres: at the road's height they would lie on its deck, and the
+    # abutment hides the gap.)
+    ends = model.s[:-1][model.bridge[:-1] != model.bridge[1:]]
+    if len(ends):
+        mid = 0.5 * (model.s[:-1] + model.s[1:])
+        seg = model.bridge[:-1] & model.bridge[1:]
+        seg &= np.abs(mid[:, None] - ends).min(axis=1) < DECK_END_M
+        across = left_outer - right_outer
+        across *= DECK_SIDE_M / np.maximum(np.linalg.norm(across, axis=1), 1e-9)[:, None]
+        deck = footprint_polygon(left_outer + across, right_outer - across, seg)
+        hole = shapely.set_precision(shapely.union(hole, deck), HOLE_GRID_M)
+    patch = terrain_patches(hole, pts, heights, simplices[short & ~keep], edge)
+    keep &= short
     tris = simplices[keep]
+    if patch is not None:
+        pts = np.concatenate([pts, patch[0]])
+        heights = np.concatenate([heights, patch[1]])
+        is_edge = np.concatenate([is_edge, np.ones(len(patch[0]), bool)])
+        tris = np.concatenate([tris, patch[2]])
 
     # Delaunay simplices may be clockwise; make every kept triangle face up (+Y) in AC space.
     pos = np.stack([pts[:, 0], heights, pts[:, 1]], axis=1)
@@ -570,8 +598,9 @@ def drop_above(
     drop = np.any(y > lim + tolerance_m, axis=1)
     if not drop.any():
         return terrain, 0
-    kept = terrain.kept.copy()
-    kept[np.flatnonzero(terrain.kept)[drop]] = False
+    kept = terrain.kept.copy()  # (the triangles after the kept simplices are the patches)
+    whole = np.flatnonzero(kept)
+    kept[whole[drop[: len(whole)]]] = False
     tris = tris[~drop]
     normals, dirt = _shading(p, h, tris, options.dirt_slope_deg)
     out = dataclasses.replace(

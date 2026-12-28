@@ -64,9 +64,6 @@ SEAM_M = 0.7  # a street's asphalt reaches this far past its modelled edge (gutt
 SLIVER_M = 0.0015
 _HOLE_M = 0.00015  # a sliver at least this wide leaves a hole one can see
 _UNDER_M = 0.002  # the whole triangle this far below closes it (`cut_mesh`)
-# The network's asphalt and gutter are simplified separately, which leaves holes of 1-2 cm between
-# them. They were lost in the pale curb of old; the gutter's edge now goes this far under the road.
-TUCK_M = 0.03
 
 
 def _take(mesh: MeshData, tri: np.ndarray) -> MeshData | None:
@@ -440,32 +437,34 @@ class EdgeUV:
                        mesh.tangents[flat], np.arange(len(flat)))  # fmt: skip
         return _join(_take(good, tri[ok]), own)
 
-    def pull(self, mesh: MeshData, move: np.ndarray, drop_m: float) -> MeshData:
-        """`mesh` with the vertices `move` put on this edge and `drop_m` lower (those farther
-        than 15 cm from it stay)."""
-        k = np.flatnonzero(move)
-        if self.tree is None or not len(k):
-            return mesh
-        pts = shapely.points(mesh.positions[k][:, [0, 2]])
-        line = self.lines[self.tree.nearest(pts)]
-        at = shapely.line_interpolate_point(line, shapely.line_locate_point(line, pts))
-        near = shapely.distance(at, pts) < 0.15
-        pos = mesh.positions.copy()
-        pos[k[near]] = np.column_stack([shapely.get_x(at), mesh.positions[k, 1] - drop_m,
-                                        shapely.get_y(at)])[near]  # fmt: skip
-        return replace(mesh, positions=pos)
-
 
 # --------------------------------------------------------------------------------------------
 # Curbside grass on the aerial photo
 # --------------------------------------------------------------------------------------------
 
 
+def _wide_blur(layers: np.ndarray, sigma: float) -> np.ndarray:
+    """(h, w, n) layers under a Gaussian of `sigma` pixels. A wide one is taken from a smaller
+    copy, where it is just as smooth: a 250 m tile took a minute at full size."""
+    from scipy.ndimage import gaussian_filter, map_coordinates
+
+    h, w, n = layers.shape
+    k = max(1, min(int(sigma / 5.0), min(h, w) // 8))
+    if k > 1:
+        full = np.pad(layers, ((0, -h % k), (0, -w % k), (0, 0)), mode="edge")
+        small = full.reshape(full.shape[0] // k, k, full.shape[1] // k, k, n).mean(axis=(1, 3))
+        small = gaussian_filter(small, (sigma / k, sigma / k, 0))
+        at = np.meshgrid((np.arange(h) + 0.5) / k - 0.5, (np.arange(w) + 0.5) / k - 0.5,
+                         indexing="ij")  # fmt: skip
+        return np.dstack([map_coordinates(small[..., c], at, order=1, mode="nearest")
+                          for c in range(n)])  # fmt: skip
+    return gaussian_filter(layers, (sigma, sigma, 0))
+
+
 def lawn_fill(img: np.ndarray, rect, zone: shapely.Geometry) -> np.ndarray:
     """The photo tile `img` (h, w, 4: R, G, B, NIR) with every pixel of `zone` that is not
     clearly grass replaced by the grass around it. `rect`: `aerial_ground.Rect`."""
     from PIL import Image, ImageDraw
-    from scipy.ndimage import gaussian_filter
 
     box = shapely.Polygon(rect.corners()[[0, 1, 3, 2]])
     near = zone.intersection(box)
@@ -491,11 +490,11 @@ def lawn_fill(img: np.ndarray, rect, zone: shapely.Geometry) -> np.ndarray:
     fill = np.zeros_like(f)
     left = np.ones(f.shape[:2])
     for sigma_m in (2.5, 9.0, 40.0):  # the nearest lawn first, then farther out
-        sigma = sigma_m / rect.res
-        w = gaussian_filter(grass, sigma)
+        got = _wide_blur(np.dstack([grass, f * grass[..., None]]), sigma_m / rect.res)
+        w = got[..., 0]
         take = left * np.clip(w / 0.12, 0.0, 1.0)
         for k in range(4):
-            fill[..., k] += take * gaussian_filter(f[..., k] * grass, sigma) / np.maximum(w, 1e-9)
+            fill[..., k] += take * got[..., k + 1] / np.maximum(w, 1e-9)
         left = left - take
     mean = (f * grass[..., None]).sum((0, 1)) / grass.sum()
     fill += left[..., None] * mean
@@ -567,7 +566,6 @@ class SurfaceLook:
     drive_cuts: list[tuple[str, shapely.Geometry]] = field(default_factory=list)
     shoulder: EdgeUV | None = None
     curb: EdgeUV | None = None
-    under: EdgeUV | None = None  # the curbed asphalt less TUCK_M
     lawn: LawnDrape | None = None
     ages: dict[str, str] = field(default_factory=dict)
 
@@ -608,7 +606,6 @@ class SurfaceLook:
             look.shoulder = EdgeUV(outer)
         if curb_base is not None and not curb_base.is_empty:
             look.curb = EdgeUV(curb_base)
-            look.under = EdgeUV(curb_base.buffer(-TUCK_M, join_style="mitre"))
         return look
 
     def road(self, mesh: MeshData | None, driveway: bool = False):
@@ -636,14 +633,12 @@ class SurfaceLook:
         if name.startswith("1KERB_net") and self.curb is not None:
             tu, tv = TILE_M["curb"]
             mesh = self.curb.apply(mesh, tu, tv, snap=(0.0, 0.30, 0.63))
-            if self.under is not None:  # close the hairline between asphalt and gutter
-                mesh = self.under.pull(mesh, mesh.uvs[:, 0] < 1e-6, 0.004)
             return [replace(piece, material="curb", texture="curb", mesh=mesh)]
         if name.startswith("1ROAD_sw_net") and self.curb is not None:
             t = TILE_M["walk"]
             return [replace(piece, material="walk", texture="walk",
                             mesh=self.curb.apply(mesh, t, t))]  # fmt: skip
-        if name.startswith(("1ROAD_ap_net", "1ROAD_isl", "1KERB_curb")):
+        if name.startswith(("1ROAD_ap_net", "1ROAD_isl", "1KERB_curb", "step_concrete")):
             return [replace(piece, material="concrete_flat", texture="concrete_flat")]
         return [piece]
 

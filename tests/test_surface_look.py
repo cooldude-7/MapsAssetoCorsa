@@ -198,23 +198,6 @@ def test_cut_mesh_leaves_no_slivers():
     assert rest is None and plan_area(inside) == pytest.approx(2400.0, abs=0.01)
 
 
-def test_the_gutter_goes_under_the_asphalt():
-    """The network leaves up to 2 cm between asphalt and gutter: no hole may show."""
-    base = shapely.box(0, -4, 100, 4)
-    asphalt = mesh_polygon(shapely.box(0, -3.985, 100, 3.985), slope)
-    band = mesh_polygon(shapely.box(0, 4, 100, 4.63), slope)
-    look = SurfaceLook.plan([straight("Side Street", 0, "residential", 100.0)], base,
-                            curb_base=base)  # fmt: skip
-    [curb] = look.pieces(ScenePiece("1KERB_net000", "concrete", band))
-    z = curb.mesh.positions[:, 2]
-    assert z.min() == pytest.approx(3.97) and z.max() == pytest.approx(4.63)
-    low = np.abs(z - 3.97) < 1e-6
-    xz = curb.mesh.positions[low][:, [0, 2]]
-    assert (curb.mesh.positions[low, 1] < slope(xz) - 0.002).all()  # below the asphalt
-    assert (up(curb.mesh) > 0).all() == (up(band) > 0).all()
-    assert z.min() < asphalt.positions[:, 2].max()
-
-
 def test_a_sliver_leaves_no_hole():
     mesh = mesh_polygon(shapely.box(0, 0, 60, 40), slope)
     region = shapely.box(-5, -5, 59.999, 50)  # leaves 1 mm over: too thin to keep, not to see
@@ -239,3 +222,14 @@ def test_a_box_that_the_fast_clip_refuses_is_cut_the_slow_way(monkeypatch):
 
     monkeypatch.setattr(shapely, "clip_by_rect", refuse)
     assert clip_box(ring, 0.0, 0.0, 9.0, 9.0).symmetric_difference(fast).area < 1e-9
+
+
+def test_a_wide_blur_from_a_smaller_copy_is_the_same_blur():
+    from scipy.ndimage import gaussian_filter
+
+    from driftmaps.geometry.surface_look import _wide_blur
+
+    layers = np.random.default_rng(5).random((203, 251, 2))
+    layers[:, 120:, 0] = 0.0
+    fast = _wide_blur(layers, 24.0)
+    assert np.abs(fast - gaussian_filter(layers, (24.0, 24.0, 0))).max() < 0.02

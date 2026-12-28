@@ -137,7 +137,7 @@ MapsAssetoCorsa/
 │   ├── web/                   # FastAPI app + static MapLibre page
 │   └── assets/textures/       # CC0 textures (ambientCG / Poly Haven) + CREDITS
 ├── csp/new-modes/touge-battle/  # Lua New Mode (manifest.ini, mode.lua)
-├── tools/                     # ai_dump.py, kn5_dump.py, spike scripts
+├── tools/                     # kn5view/ (look at a track), trackcheck/ (find faults in one)
 ├── tests/
 └── docs/  (PLAN.md, research/, LICENSES.md, in-game test checklists)
 ```

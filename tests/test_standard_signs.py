@@ -8,6 +8,7 @@ import math
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import shapely
 from test_furniture import (
     PROJ,
@@ -271,6 +272,24 @@ def test_lane_signs_over_the_turn_lanes_at_signals():
     assert lane_code("slight_right") == "right" and lane_code("left;right") == "left_right"
 
 
+def test_one_lane_sign_for_two_side_roads_along_one_turn_lane():
+    from driftmaps.geometry.standard_signs import _Ctx
+
+    n = len(STRAIGHT)
+    turns = [("left", "through") if 420.0 < s < 560.0 else () for s in STRAIGHT.s]
+    put = []
+    ctx = SimpleNamespace(
+        m=STRAIGHT, ow=np.zeros(n, int), arms=lambda j: [], signalized=lambda j, a: False,
+        net=SimpleNamespace(junctions=[SimpleNamespace(route_s=v, node=k)
+                                       for k, v in enumerate((520.0, 550.0))]),
+        pl=SimpleNamespace(lanes=SimpleNamespace(turn_fwd=turns, turn_bwd=[()] * n),
+                           frame=SimpleNamespace(s0=0.0, s1=float(STRAIGHT.s[-1]))),
+        _side=lambda kind, s, *a: put.append(kind),
+    )  # fmt: skip
+    _Ctx.lane_signs(ctx)
+    assert put == ["sign:lane:left"]
+
+
 def test_links_yield_and_every_new_face_is_in_the_atlas():
     assert approach_stops("secondary_link", ["primary"]) == "yield"
     assert approach_stops("residential", ["primary"]) == "stop"
@@ -311,3 +330,41 @@ def test_one_way_plates_once_per_spot_and_none_pointing_into_a_junction_box():
     d = np.array([1.0, 0.0])
     assert _into(d, np.array([20.0, 1.0])) and not _into(d, np.array([0.0, 20.0]))
     assert not _into(d, np.array([60.0, 0.0])) and not _into(d, np.array([-20.0, 0.0]))
+
+
+def test_one_way_signs_at_a_divided_road_only_across_a_wide_median():
+    """A divided road crosses the route at x = 500: with a narrow median its keep right signs
+    do; ONE WAY and DO NOT ENTER stand only where the carriageways are 9 m apart or more."""
+
+    def signs(gap):
+        tags = {"highway": "secondary", "name": "Wide Road", "oneway": "yes"}
+        x1, x2 = 500.0 - 3.0 - gap / 2, 500.0 + 3.0 + gap / 2
+        z = np.arange(-150.0, 1.0, 1.0)
+        south = _side(0, np.column_stack([np.full(len(z), x1), z]), tags, start=("cut", 0),
+                      end=("route", 2), oneway=1, start_node=98, end_node=2)  # fmt: skip
+        north = _side(1, np.column_stack([np.full(len(z), x2), z[::-1]]), tags,
+                      start=("route", 5), oneway=1, start_node=5)  # fmt: skip
+        juncs = [Junction(2, np.array([x1, 0.0]), x1, [(0, "end")]),
+                 Junction(5, np.array([x2, 0.0]), x2, [(1, "start")])]  # fmt: skip
+        plan, _ = _plan(_net([south, north], juncs))
+        return sum(len(_of(plan, k)) for k in
+                   (SIGN_ONE_WAY_LEFT, SIGN_ONE_WAY_RIGHT, SIGN_DO_NOT_ENTER))  # fmt: skip
+
+    assert signs(4.0) == 0
+    assert signs(14.0) > 0
+
+
+def test_a_photographed_keep_right_sign_needs_a_median():
+    med = shapely.box(300.0, 6.0, 420.0, 9.0)
+    on = StreetItem(SIGN_KEEP_RIGHT, (310.0, 0.0, 7.5), (-1.0, 0.0), "mapillary")
+    off = StreetItem(SIGN_KEEP_RIGHT, (310.0, 0.0, -12.0), (-1.0, 0.0), "mapillary")
+    keep, n = fu._keep_right_on_medians([on, off], _net([], [], medians=[med]))
+    assert keep == [on] and n == 1
+
+
+def test_a_stray_line_in_the_surface_does_not_hide_its_edge():
+    road = shapely.box(0.0, -4.0, 50.0, 4.0)
+    messy = shapely.GeometryCollection([road, shapely.LineString([(0, 9), (5, 9)])])
+    surface = DrivableSurface(messy, messy, [], [])
+    assert surface.distance(np.array([[25.0, 6.0]]))[0] == pytest.approx(2.0, abs=0.05)
+    assert surface.distance(np.array([[25.0, 1.0]]))[0] <= 0.0

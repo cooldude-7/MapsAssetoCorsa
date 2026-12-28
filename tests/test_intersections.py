@@ -1,0 +1,319 @@
+"""Intersections (geometry.intersections and its use in geometry.network): one control
+decision per intersection, the same signs and paint on every leg, straight crosswalks."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+import shapely
+
+from driftmaps.geometry import intersections as ix
+from driftmaps.geometry.network import NetNode, NetWay, NetworkOptions, build_network
+from driftmaps.geometry.road import RoadModel
+from driftmaps.geometry.street_items import SIGN_ALL_WAY, SIGN_STOP
+
+XS = np.arange(-120.0, 121.0, 10.0)
+MID = len(XS) // 2  # the route's node at x = 0
+R = list(range(1, len(XS) + 1))
+HERE = R[MID]
+
+
+def _model(hw=3.5, z=0.0, bridge=False, y=0.0) -> RoadModel:
+    x = np.arange(XS[0], XS[-1] + 0.5)
+    centre = np.stack([x, np.full(len(x), y), np.full(len(x), z)], axis=1)
+    return RoadModel(s=x - x[0], centre=centre, half_width=hw, shoulder=1.0,
+                     centre_line=True, bridge=bridge)  # fmt: skip
+
+
+def _road(wid, end_node, dz, tags, start=HERE, mid=None):
+    """A road from the route's node at x = 0 to (0, dz), with a node 8 m out (`mid`)."""
+    k = math.copysign(1.0, dz)
+    mid = mid if mid is not None else end_node + 500
+    return NetWay(wid, (start, mid, end_node), np.array([[0, 0], [0, 8 * k], [0, dz]], float),
+                  tags)  # fmt: skip
+
+
+def _build(sides, nodes=(), route=None, seen=(), **kw):
+    route = route or {"highway": "residential", "name": "Main Street"}
+    ways = [NetWay(1, tuple(R), np.stack([XS, 0 * XS], 1), route), *sides]
+    model = kw.pop("model", None) or _model()
+    return build_network(
+        model, ways, route_nodes=R, nodes=nodes, signs_seen=seen,
+        route_segments={(a, a + 1) for a in R[:-1]},
+        route_highway=[route["highway"]] * len(model),
+        dtm=lambda xz: np.zeros(len(np.asarray(xz).reshape(-1, 2))),
+        options=NetworkOptions(radius_m=130.0),
+        route_way_id=np.ones(len(model), np.int64), route_way_tags={1: route}, **kw,
+    )  # fmt: skip
+
+
+RES = {"highway": "residential"}
+NORTH = {**RES, "name": "Side Street"}
+
+
+def _stops(net):
+    return [it for it in net.planned_items if it.kind == SIGN_STOP]
+
+
+def _only(net) -> ix.Intersection:
+    (x,) = [x for x in net.intersections if len(x.arms) >= 3]
+    return x
+
+
+# -- control -------------------------------------------------------------------------------
+
+
+def test_the_stem_of_a_t_always_stops_also_between_two_residential_streets():
+    net = _build([_road(2, 90, 100.0, NORTH)])
+    x = _only(net)
+    assert x.kind == "stop"
+    assert [a.ctrl for a in x.arms if "name:side street" in a.key] == ["stop"]
+    assert len(_stops(net)) == 1
+    arm = next(a for a in x.arms if a.ctrl == "stop")
+    assert arm.stop_t == pytest.approx(3.5 + ix.STOP_BAR_SETBACK_M, abs=0.3)
+
+
+def test_a_crossing_minor_road_stops_on_both_sides_when_one_sign_is_mapped():
+    """The sign's direction decides whose it is: `backward` on a way drawn away from the
+    junction faces the traffic arriving there."""
+    n = NetNode(590, (0.0, 8.0), {"highway": "stop", "direction": "backward"})
+    net = _build([_road(2, 90, 100.0, NORTH), _road(3, 91, -100.0, NORTH)], nodes=[n])
+    assert _only(net).kind == "stop"
+    f = sorted(round(it.facing[1]) for it in _stops(net))
+    assert f == [-1, 1]  # one for each side's drivers
+
+
+def test_a_stop_on_the_through_road_makes_an_all_way_stop_with_a_tab_on_every_leg():
+    stop = NetNode(HERE - 1, (-10.0, 0.0), {"highway": "stop", "direction": "forward"})
+    other = NetNode(590, (0.0, 8.0), {"highway": "stop", "direction": "backward"})
+    net = _build([_road(2, 90, 100.0, NORTH), _road(3, 91, -100.0, NORTH)], nodes=[stop, other])
+    x = _only(net)
+    assert x.kind == "all_way"
+    assert all(a.ctrl == "stop" and a.all_way for a in x.arms)
+    kinds = [it.kind for it in net.planned_items]
+    assert kinds.count(SIGN_STOP) == kinds.count(SIGN_ALL_WAY) == 4
+
+
+def test_a_photographed_stop_sign_counts_for_the_drivers_it_faces():
+    east = ix.SignSeen("stop", (-6.0, 6.0), (-1.0, 0.0))  # faces drivers going east
+    north = ix.SignSeen("stop", (-6.0, -8.0), (0.0, -1.0))  # faces drivers coming from -z
+    sides = [_road(2, 90, 100.0, NORTH), _road(3, 91, -100.0, NORTH)]
+    assert _only(_build(sides, seen=[east, north])).kind == "all_way"
+    assert _only(_build(sides, seen=[north])).kind == "stop"
+
+
+def test_a_commercial_entrance_gets_no_public_control():
+    net = _build([_road(2, 90, 60.0, {"highway": "service"})])
+    assert not _stops(net)
+    assert all(a.ctrl is None for x in net.intersections for a in x.arms)
+
+
+def _leg(d, oneway=False, approach=True, key="a", highway="residential"):
+    d = np.asarray(d, float) / np.linalg.norm(d)
+    return ix.Leg(d, highway, "side", approach=approach, oneway=oneway,
+                  key=frozenset([f"name:{key}"] if key else []))  # fmt: skip
+
+
+def test_a_road_that_only_divides_is_not_an_intersection():
+    split = [_leg((-1, 0)), _leg((1, 0.8), True, True), _leg((1, -0.8), True, False)]
+    arms = [ix.Arm([lg]) for lg in split]
+    assert ix.road_divides(arms) and ix.decide_control(arms) == "none"
+    # A one-way street passing a side street is one.
+    past = [_leg((-1, 0), True, True), _leg((1, 0), True, False), _leg((0, 1), key="b")]
+    arms = [ix.Arm([lg]) for lg in past]
+    assert not ix.road_divides(arms) and ix.decide_control(arms) == "stop"
+
+
+# -- paint ---------------------------------------------------------------------------------
+
+
+DIV = {"highway": "primary", "name": "Big Road", "oneway": "yes", "lanes": "2"}
+
+
+def _signalised_divided(skew=6.0, crossings=(), extra=()):
+    """The route on one carriageway of a divided road, the other 14 m north of it; the cross
+    street's two halves meet them `skew` m apart, so its nodes are not square to the road."""
+    w = list(range(101, 101 + len(XS)))
+    cross = {"highway": "secondary", "name": "Cross Road"}
+    xs2 = XS + skew
+    ways = [
+        NetWay(2, tuple(reversed(w)), np.stack([xs2[::-1], np.full(len(XS), -14.0)], 1), DIV),
+        NetWay(3, (201, HERE), np.array([[0.0, 100.0], [0.0, 0.0]]), cross),
+        NetWay(4, (HERE, w[MID]), np.array([[0.0, 0.0], [skew, -14.0]]), cross),
+        NetWay(5, (w[MID], 202), np.array([[skew, -14.0], [skew, -100.0]]), cross),
+        *extra,
+    ]
+    sig = [NetNode(HERE, (0.0, 0.0), {"highway": "traffic_signals"}), *crossings]
+    return _build(ways, nodes=sig, route=DIV, model=_model(3.6),
+                  route_oneway=np.ones(len(_model()), np.int64))  # fmt: skip
+
+
+def test_a_divided_roads_crosswalk_is_one_straight_line_with_the_stop_line_behind():
+    net = _signalised_divided()
+    x = _only(net)
+    assert x.kind == "signal" and len(x.nodes) == 2 and len(x.arms) == 4
+    for arm in x.arms:
+        assert arm.crosswalk == "ladder" and arm.crosswalk_t is not None
+        assert arm.divided == ("name:big road" in arm.key)
+        # Both carriageways cross at the same distance along the arm.
+        t = [float((lg.at(abs(lg.crosswalk_s - lg.s0))[0] - arm.origin) @ arm.axis)
+             for lg in arm.legs]  # fmt: skip
+        assert t == pytest.approx([arm.crosswalk_t] * len(t), abs=0.05)
+        if any(lg.approach for lg in arm.legs):
+            back = arm.stop_t - ix.STOP_BAR_WIDTH_M / 2 - arm.crosswalk_t
+            assert back == pytest.approx(ix.CROSSWALK_LEN_M / 2 + ix.STOP_LINE_SETBACK_M)
+    # No raised median stands in a crosswalk.
+    walk = shapely.union_all([
+        g for a in x.arms for g in ix.crosswalk_polygons(a, shapely.box(-150, -150, 150, 150))
+    ])  # fmt: skip
+    assert walk.area > 50.0
+    assert not any(isl.intersects(walk) for isl in net.islands)
+
+
+def test_a_stop_line_reaches_the_curb_where_the_corner_widens_the_road():
+    arm = next(a for a in _only(_signalised_divided()).arms if a.stop_t and not a.divided)
+    plain = shapely.union_all(ix.stop_line_polygons(arm))
+    wide = shapely.union_all(
+        ix.stop_line_polygons(arm, pavement=shapely.box(-150, -150, 150, 150))
+    )
+    side = np.array([-arm.axis[1], arm.axis[0]])
+
+    def span(g):
+        v = (shapely.get_coordinates(g) - arm.origin) @ side
+        return float(v.min()), float(v.max())
+
+    # The arriving drivers' right only (- on the way out), never over the centre line.
+    assert span(wide)[0] == pytest.approx(span(plain)[0] - ix.CORNER_WIDENS_M, abs=0.1)
+    assert span(wide)[1] == pytest.approx(span(plain)[1], abs=0.01)
+
+
+def test_a_crosswalk_mapped_farther_out_is_painted_there():
+    p = (float(XS[MID] + 20.0), 0.0)
+    a = _signalised_divided()
+    cw = NetNode(900, p, {"highway": "crossing", "crossing": "marked"})
+    b = _signalised_divided(crossings=[cw])
+
+    def east(net):
+        return max(_only(net).arms, key=lambda arm: arm.direction[0])
+
+    assert east(a).crosswalk_t < 14.0
+    d = 20.0 - _only(b).centre[0]
+    assert east(b).crosswalk_t == pytest.approx(d, abs=0.5)
+    assert 900 in _only(b).crossings
+
+
+def test_a_divided_entrance_without_a_name_is_one_arm():
+    out, back = _leg((0.0, 1.0), True, False, key=""), _leg((0.08, 1.0), True, True, key="")
+    other = _leg((1.0, 0.0), key="b")
+    assert sorted(len(a.legs) for a in ix.make_arms([out, other, back])) == [1, 2]
+    named = _leg((0.08, 1.0), True, True, key="c")
+    assert len(ix.make_arms([out, other, named])) == 3
+
+
+def test_no_lane_line_inside_a_divided_roads_intersection():
+    """The crossing road's short piece between the two carriageways has two lanes one way."""
+    net = _signalised_divided()
+    inside = shapely.Point(*_only(net).centre).buffer(6.0)
+    for p in net.pieces:
+        if p.name.startswith("paint_"):
+            tri = p.mesh.positions[p.mesh.indices.reshape(-1, 3)][:, :, [0, 2]]
+            assert not shapely.intersects(shapely.polygons(tri), inside).any()
+
+
+def test_a_turn_lane_mapped_as_its_own_way_belongs_to_the_road_beside_it():
+    bay = NetWay(6, (301, 302, HERE), np.array([[7.5, 90.0], [7.0, 20.0], [0.0, 0.0]]),
+                 {"highway": "secondary_link", "oneway": "yes"})  # fmt: skip
+    x = _only(_signalised_divided(extra=[bay]))
+    assert len(x.arms) == 4
+    south = max(x.arms, key=lambda a: a.direction[1])
+    assert len(south.legs) == 2 and not south.link
+
+
+def test_stop_signs_stand_right_of_their_drivers_and_just_behind_the_line():
+    net = _build([_road(2, 90, 100.0, NORTH)])
+    (it,) = _stops(net)
+    arm = next(a for a in _only(net).arms if a.ctrl == "stop")
+    assert it.facing == pytest.approx((0.0, 1.0), abs=1e-6)  # drivers go -z
+    assert it.xz[0] > 3.0  # ... and their right is +x
+    assert 0.5 <= it.xz[1] - arm.stop_t <= 7.5
+
+
+# -- the opposite carriageway's bridge ------------------------------------------------------
+
+
+def test_the_other_carriageways_bridge_is_built_beside_the_routes():
+    on = np.abs(np.arange(XS[0], XS[-1] + 0.5)) <= 30.0
+    w = list(range(101, 101 + len(XS)))
+    xs = XS[::-1]
+    w = w[::-1]
+    a, b = int(np.flatnonzero(xs == 30.0)[0]), int(np.flatnonzero(xs == -30.0)[0])
+
+    def way(i, lo, hi, **tags):
+        return NetWay(i, tuple(w[lo : hi + 1]),
+                      np.stack([xs[lo : hi + 1], np.full(hi + 1 - lo, -20.0)], 1),
+                      {**DIV, **tags})  # fmt: skip
+
+    ways = [way(2, 0, a), way(3, a, b, bridge="yes"), way(4, b, len(xs) - 1)]
+    kw = dict(route=DIV, route_oneway=np.ones(len(on), np.int64))
+    net = _build(ways, model=_model(3.6, bridge=on), **kw)
+    (deck,) = net.decks
+    assert deck.model.s[-1] == pytest.approx(60.0, abs=3.0)
+    assert np.all(np.asarray(deck.model.bridge))
+    ends = [p for sr in net.side_roads for p in sr.model.centre[[0, -1]]]
+    for p in deck.model.centre[[0, -1]]:  # it joins the road at both abutments
+        assert min(float(np.linalg.norm(p - q)) for q in ends) < 0.02
+    assert not net.paved.contains(shapely.Point(0.0, -20.0))  # not ground: the valley shows
+    assert net.corridor(3.0).contains(shapely.Point(0.0, -20.0))  # but inside the walls
+    # A bridge with no route bridge beside it (a street over a creek) still ends there.
+    assert not _build(ways, model=_model(3.6), **kw).decks
+
+
+def test_a_window_street_joins_its_road_without_a_stop():
+    """A short loop in front of houses, off a road and back onto it under the same name: no
+    stop sign or line, and the ground between it and the road is not paved over."""
+    b = MID + 8
+    end = float(XS[b])
+    loop = np.array([[0, 0], [2, 14], [10, 19], [end - 10, 19], [end - 2, 14], [end, 0]], float)
+
+    def build(name):
+        way = NetWay(2, (HERE, 21, 22, 23, 24, R[b]), loop, {**RES, "name": name})
+        return _build([way], route={"highway": "tertiary", "name": "Main Street"})
+
+    net = build("Main Street")
+    assert {x.kind for x in net.intersections} == {"none"} and not _stops(net)
+    asphalt = net.polygons["asphalt"]
+    assert not asphalt.contains(shapely.Point(end / 2, 9.0))
+    # The same loop under a name of its own is a side street: it stops at both ends.
+    assert {x.kind for x in build("Loop Court").intersections} == {"stop"}
+
+
+def test_the_loop_at_the_end_of_a_court_has_no_stop():
+    """A court off the main road ending in a loop round an island: its foot is no junction."""
+    loop = np.array([[0, 60], [14, 68], [18, 82], [10, 94], [-10, 94], [-18, 82], [-14, 68],
+                     [0, 60]], float)  # fmt: skip
+    name = {**RES, "name": "Small Court"}
+    ways = [NetWay(2, (HERE, 40), np.array([[0, 0], [0, 60]], float), name),
+            NetWay(3, (40, 41, 42, 43, 44, 45, 46, 40), loop, name)]  # fmt: skip
+    net = _build(ways)
+    kind = {n: x.kind for x in net.intersections for n in x.nodes}
+    assert kind[HERE] == "stop" and kind.get(40, "none") == "none"
+    assert len(_stops(net)) == 1
+
+
+def test_a_strip_of_asphalt_lies_under_every_joint_of_a_median():
+    """The curb of a median and the asphalt beside it have vertices of their own along the
+    joint: the sky showed through in a dotted line."""
+    net = _signalised_divided()
+    strips = [p.mesh for p in net.pieces if p.name.startswith("seam_net")]
+    tris = shapely.polygons(np.concatenate(
+        [m.positions[m.triangles][:, :, [0, 2]] for m in strips]))  # fmt: skip
+    under = shapely.union_all(tris)
+    assert net.islands
+    for isl in net.islands:
+        joint = isl.boundary.buffer(0.01)
+        assert joint.difference(under).area < 0.02 * joint.area
+    top = net.height(np.concatenate([m.positions[:, [0, 2]] for m in strips]))
+    y = np.concatenate([m.positions[:, 1] for m in strips])
+    assert (y < top - 0.004).all() and (y > top - 0.01).all()

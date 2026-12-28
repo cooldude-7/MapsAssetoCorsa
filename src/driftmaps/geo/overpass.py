@@ -34,7 +34,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -61,6 +61,8 @@ __all__ = [
     "load_cached",
     "parse_network",
     "parse_overpass",
+    "paved_streets",
+    "paved_within",
     "query_cache_key",
 ]
 
@@ -575,3 +577,50 @@ def fetch_network(
         return NetworkData(ways, nodes.nodes, base)
     query = build_network_query(line, radius)
     return parse_network(_cached_query(query, cache_dir, offline, mirrors, **post_kwargs))
+
+
+TOWN_KM_PER_KM2 = 4.0  # residential streets: a town, not farmland
+TOWN_REACH_M = 300.0
+
+
+def paved_streets(
+    ways: Sequence[Way], route_lonlat: npt.ArrayLike, around_m: float
+) -> tuple[Way, ...]:
+    """`paved_within` for `ways` fetched `around_m` from the route."""
+    import shapely
+
+    from driftmaps.geo.project import LocalProjection
+
+    route = np.asarray(route_lonlat, np.float64).reshape(-1, 2)
+    proj = LocalProjection(*route.mean(axis=0))
+    return paved_within(ways, shapely.LineString(proj.to_xy(route)).buffer(around_m), proj)
+
+
+def paved_within(ways: Sequence[Way], known, proj) -> tuple[Way, ...]:
+    """`ways` with stale surfaces corrected: subdivision streets are often mapped while they are
+    built and stay tagged `surface=unpaved` for years. In a dense street grid (within
+    TOWN_REACH_M) a named residential street is asphalt, unless the tag names what else it is
+    (gravel, dirt). `known`: the polygon the ways were fetched for, in `proj`'s metres."""
+    import shapely
+
+    def stale(w: Way) -> bool:
+        t = w.tags
+        return (t.get("highway") == "residential" and bool(t.get("name"))
+                and t.get("surface") == "unpaved")  # fmt: skip
+
+    if not any(stale(w) for w in ways):
+        return tuple(ways)
+    streets = shapely.union_all([
+        shapely.LineString(proj.to_xy(w.lonlat)) for w in ways
+        if w.tags.get("highway") == "residential" and len(w.lonlat) >= 2
+    ])  # fmt: skip
+    out = []
+    for w in ways:
+        if stale(w) and len(w.lonlat) >= 2:
+            mid = shapely.LineString(proj.to_xy(w.lonlat)).interpolate(0.5, normalized=True)
+            area = known.intersection(mid.buffer(TOWN_REACH_M))
+            km2 = max(area.area / 1e6, 0.02)
+            if streets.intersection(area).length / 1000.0 / km2 >= TOWN_KM_PER_KM2:
+                w = replace(w, tags={**w.tags, "surface": "asphalt"})
+        out.append(w)
+    return tuple(out)

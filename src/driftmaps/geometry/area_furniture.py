@@ -4,10 +4,10 @@ were the main route, and the results are put together:
 
 - signs, stop bars and crosswalks at the streets' own junctions already come from
   `geometry.network` (every street there is a side road); a stroke adds its lights, hydro
-  poles and wires, speed signs, chevrons and turn arrows;
+  poles and wires, speed signs and chevrons;
 - the spine (the built route) is planned like any route, with the standard signs of all
   junctions (`geometry.standard_signs`);
-- signals are planned once per junction, over all junctions, from the built streets.
+- signals, too, are planned with it, for all of the network's signalised intersections.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from driftmaps.geometry.area_network import Piece, street_strokes
 from driftmaps.geometry.clearance import DrivableSurface, clear_items
 from driftmaps.geometry.network import RoadNetwork
 from driftmaps.geometry.road import RoadModel
-from driftmaps.geometry.signals import SignalApproach
 from driftmaps.geometry.street_items import StreetItem
 
 __all__ = ["StrokeRoute", "area_furniture", "network_strokes", "stroke_route"]
@@ -164,50 +163,6 @@ def stroke_route(
 
 
 # --------------------------------------------------------------------------------------------
-# Signals
-# --------------------------------------------------------------------------------------------
-
-
-def signal_legs(net: RoadNetwork, ways: Mapping[int, Mapping[str, str]], skip: Callable):
-    """(node, centre, legs) of the junctions between side roads for `signals.plan_signals`,
-    from the built streets; `skip(xz)`: junctions the spine's own plan has."""
-    out = []
-    for j in net.junctions:
-        if j.route_s is not None or skip(j.xz):
-            continue
-        legs = []
-        for k, end in j.legs:
-            sr = net.side_roads[k]
-            m = sr.model
-            at_start = end == "start"
-            i = min(12, len(m) - 1) if at_start else max(0, len(m) - 13)
-            v = sr.xz[i] - np.asarray(j.xz)
-            n = float(np.linalg.norm(v))
-            if n < 1e-6:
-                continue
-            tags = ways.get(int(sr.way_ids[0 if at_start else -1]), sr.tags)
-            leaves = sr.oneway if at_start else -sr.oneway
-            toward = (not sr.along) if at_start else sr.along
-            legs.append(SignalApproach(v / n, float(m.half_width[i]), tags, toward, leaves))
-        if len(legs) >= 2:
-            out.append((j.node, np.asarray(j.xz, np.float64), legs))
-    return out
-
-
-class _JunctionPlanner:
-    """What `furniture._signals` reads of its planner, for junctions of side roads."""
-
-    def __init__(self, like: fur._Planner, items: list[StreetItem], junctions: list) -> None:
-        self.proj, self.ground, self.frame = like.proj, like.ground, like.frame
-        self.items = items
-        self.plan = fur.FurniturePlan()
-        self.junctions = junctions
-
-    def signal_junctions(self, _juncs):
-        return self.junctions
-
-
-# --------------------------------------------------------------------------------------------
 # The plan
 # --------------------------------------------------------------------------------------------
 
@@ -272,18 +227,21 @@ def area_furniture(
     wires: list[np.ndarray] = []
     total = fur.FurniturePlan()
     stats: Counter = Counter()
+    # The network decided every junction's control (geometry.intersections): its signs, stop
+    # lines, crosswalks and side roads' turn arrows are there, and `plan_furniture` below puts
+    # up the signals of all of them.
+    decided = bool(net.intersections)
+    crossings = {n for x in net.intersections for n in x.crossings}
     for k, r in enumerate(routes, start=1):
         m = r.model
         pl = fur._Planner(m, projection, r, (float(m.s[0]), float(m.s[-1])), ground, r.way_id,
                           options, coverage, r.lanes, r.urban, town_at)  # fmt: skip
+        pl.crossings_used = crossings
         pl.add_mapillary(mly.get(k, []))
+        if decided:
+            pl.items = _without_controls(pl.items, net)
         pl.add_osm(osm_for(k))
         juncs = fur._junctions(r, pl.frame, projection)
-        before, seen = list(pl.items), list(pl.markings)
-        pl.junction_controls(osm_for(k), mly.get(k, []))
-        # Stop bars, signs and crosswalks are the network's; only the turn arrows are new.
-        arrows = [mk for mk in pl.markings[len(seen) :] if mk.kind.startswith("arrow:")]
-        pl.items, pl.markings = before, seen + arrows
         if m.length >= MIN_STROKE_M:
             pl.speed_signs(juncs)
             pl.chevrons()
@@ -299,30 +257,19 @@ def area_furniture(
         total.osm_nodes += pl.plan.osm_nodes
         total.osm_lines += pl.plan.osm_lines
         total.mapillary_used += pl.plan.mapillary_used
-    signs = [it for it in added if fur._is_sign(it.kind)]
-    rest = [it for it in added if not fur._is_sign(it.kind)]
+    given = {id(it) for it in added if fur._is_sign(it.kind) or it.kind == fur.SIGNAL_TRAFFIC}
+    signs = [it for it in added if id(it) in given]
+    rest = [it for it in added if id(it) not in given]
     plan = fur.plan_furniture(
         net.model, projection, route, ground, items=[*items, *signs], osm=osm_for(0),
         mapillary=mly.get(0, []), coverage=coverage, surface=surface, options=options,
         town_at=town_at, signal_nodes=signal_nodes, network=net, **spine,
     )  # fmt: skip
     marks += [(mk, net.model) for mk in plan.markings]
-    # Signals of every other junction, planned together.
-    like = fur._Planner(net.model, projection, route, spine["s_range"], ground,
-                        spine["way_id"], options, None)  # fmt: skip
-    near = plan.signals.near
-    legs = signal_legs(net, ways, lambda p: near(p, 5.0))
-    jp = _JunctionPlanner(like, [*plan.items, *rest], legs)
-    fur._signals(jp, [], osm, list(mapillary), surface, signal_nodes)
-    spine_poles = list(plan.signals.poles)
-    plan.signals.poles = spine_poles + jp.plan.signals.poles
-    plan.signals.junctions += jp.plan.signals.junctions
-    plan.signals.approaches += jp.plan.signals.approaches
-    plan.signals.nodes |= jp.plan.signals.nodes
-    plan.stops_under_signals += jp.plan.stops_under_signals
     plan.wires += wires
     res = clear_items(
-        jp.items, surface, ground, plate_width=_plate, sign_gap_m=options.sign_edge_gap_m,
+        [*plan.items, *rest], surface, ground, plate_width=_plate,
+        sign_gap_m=options.sign_edge_gap_m,
         pole_edge_m=fur.POLE_EDGE_M, wires=plan.wires, max_span_m=1.8 * options.pole_span_m[1],
         first=False,
     )  # fmt: skip
@@ -335,6 +282,15 @@ def area_furniture(
     plan.clearance = dict(sorted(stats.items())) | fur._on_surface(plan.items, surface)
     plan.counts = _counts(plan)
     return plan, marks
+
+
+def _without_controls(items: list[StreetItem], net: RoadNetwork) -> list[StreetItem]:
+    """Without the photographed stop and yield signs at the network's junctions: it took them as
+    evidence and stands its own at the stop lines (as `_Planner.network_controls`)."""
+    kinds = (fur.SIGN_STOP, fur.SIGN_YIELD, fur.SIGN_ALL_WAY)
+    tree = cKDTree(net.junction_xz)
+    return [it for it in items if it.kind not in kinds or it.source != "mapillary"
+            or tree.query([it.position[0], it.position[2]])[0] >= fur.CONTROL_SIGN_M]  # fmt: skip
 
 
 def _plate(kind: str) -> float:

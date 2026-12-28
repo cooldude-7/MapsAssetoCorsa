@@ -764,6 +764,9 @@ def build_road_meshes(
     road_u = [(hw - f * hw) / ROAD_U_TILE_M for f in fracs]
     gravel_u_l = [np.zeros(len(model)), model.shoulder / GRAVEL_TILE_M]
     gravel_u_r = gravel_u_l[::-1]  # u = distance from the outer (grass) edge on both sides
+    paved_u = [np.zeros(len(model)), model.shoulder / ROAD_U_TILE_M]
+    on_deck = np.broadcast_to(np.asarray(model.bridge, bool), (len(model),))
+    deck = on_deck[:-1] & on_deck[1:]
 
     # Painted lines: solid white edge lines; centre line where `centre_line` (dashed white, or
     # double yellow in North America).
@@ -791,10 +794,16 @@ def build_road_meshes(
                                             mask("shoulder_right") & shown).items():  # fmt: skip
                 urban_out[key].append(_merge(parts))
         rm = _strip(road_cols, model, i0, i1, road_u, ROAD_V_TILE_M, keep_quads=shown)
+        if deck[i0:i1].any():  # a bridge deck is paved up to its parapets
+            gl = _strip([left_outer, road_cols[0]], model, i0, i1, paved_u, ROAD_V_TILE_M,
+                        keep_quads=keep_sl & deck)  # fmt: skip
+            gr = _strip([road_cols[-1], right_outer], model, i0, i1, paved_u, ROAD_V_TILE_M,
+                        keep_quads=keep_sr & deck)  # fmt: skip
+            rm = _merge([m for m in (rm, gl, gr) if m is not None])
         gl = _strip([left_outer, road_cols[0]], model, i0, i1, gravel_u_l, GRAVEL_TILE_M,
-                    keep_quads=keep_sl)  # fmt: skip
+                    keep_quads=keep_sl & ~deck)  # fmt: skip
         gr = _strip([road_cols[-1], right_outer], model, i0, i1, gravel_u_r, GRAVEL_TILE_M,
-                    keep_quads=keep_sr)  # fmt: skip
+                    keep_quads=keep_sr & ~deck)  # fmt: skip
         road.append(rm)
         gravel.append(_merge([m for m in (gl, gr) if m is not None]))
         w_parts: list[MeshData] = []
@@ -827,7 +836,7 @@ def build_road_meshes(
     for name, items in (("road", road), ("gravel", gravel)):
         for m in items:
             # With masks a chunk may be all hidden or have no shoulder left (None).
-            if (m is None and keep is None) or (
+            if (m is None and keep is None and not deck.any()) or (
                 m is not None and m.vertex_count > MAX_MESH_VERTICES
             ):
                 raise ValueError(f"{name} chunk is empty or too large; use a smaller chunk_m")

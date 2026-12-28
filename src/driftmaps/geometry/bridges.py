@@ -402,11 +402,13 @@ def bridge_pieces(
     spans: Sequence[tuple[float, float]],
     ground_fn: GroundFn,
     options: BridgeOptions | None = None,
+    tag: str = "",
 ) -> tuple[list[ScenePiece], list[BridgePlan]]:
     """KN5 pieces and plans for each bridge span (s0, s1) (e.g. `bridge_spans(model)`):
     `bridge##_concrete` (deck, abutments, piers, concrete railing parts), `bridge##_steel`
     (steel railing, if chosen) and hidden collision `1WALL_BRIDGE##_<L|R>##` (no railing and
-    no collision on an at-grade culvert, `BridgePlan.railing`)."""
+    no collision on an at-grade culvert, `BridgePlan.railing`). `tag` keeps the names of a
+    second road's bridges apart (`bridge<tag>##`)."""
     opt = options or BridgeOptions()
     pieces: list[ScenePiece] = []
     plans: list[BridgePlan] = []
@@ -441,7 +443,7 @@ def bridge_pieces(
                 side = "L" if span.side == "left" else "R"
                 pieces.append(
                     ScenePiece(
-                        f"1WALL_BRIDGE{b:02d}_{side}{k:02d}",
+                        f"1WALL_BRIDGE{tag}{b:02d}_{side}{k:02d}",
                         "wall_hidden",
                         coll,
                         dict(HIDDEN_WALL_FLAGS),
@@ -450,12 +452,12 @@ def bridge_pieces(
         if concrete:
             pieces.append(
                 ScenePiece(
-                    f"bridge{b:02d}_concrete", "concrete", merge(concrete), dict(visual_flags)
+                    f"bridge{tag}{b:02d}_concrete", "concrete", merge(concrete), dict(visual_flags)
                 )
             )
         if steel:
             pieces.append(
-                ScenePiece(f"bridge{b:02d}_steel", "steel", merge(steel), dict(visual_flags))
+                ScenePiece(f"bridge{tag}{b:02d}_steel", "steel", merge(steel), dict(visual_flags))
             )
     return pieces, plans
 

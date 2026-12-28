@@ -12,7 +12,13 @@ import shapely
 
 from driftmaps.geo.building_sources import SourceError
 from driftmaps.geo.sidewalks import OAKVILLE_SIDEWALKS, fetch_sidewalks
-from driftmaps.geometry.network import NetWay, NetworkOptions, build_network
+from driftmaps.geometry.network import (
+    NetWay,
+    NetworkOptions,
+    build_driveways,
+    build_network,
+    urban_section_meshes,
+)
 from driftmaps.geometry.road import RoadModel, build_road_meshes
 from driftmaps.geometry.streetscape import (
     CURB_FACE_RUN_M,
@@ -197,6 +203,46 @@ def test_network_side_road_gets_curbs_and_sidewalks():
     ys = np.concatenate([p.mesh.positions[:, 1] for p in net.urban_pieces])
     assert ys.max() == pytest.approx(section_offsets(1.5)[1][-1], abs=0.01)
     assert not any(math.isnan(v) for v in ys)
+
+    # A driveway's curb cut on the side road: every band is as high as the next one along
+    # their shared edge, also where the curb starts and ends to drop (else: a hole there).
+    mouth = shapely.box(95.0, -63.0, 98.5, -60.0)
+    _, meshes = urban_section_meshes(net, mouth, NetworkOptions(radius_m=120.0))
+    tri = np.concatenate([m.positions[m.triangles] for m in meshes])
+    tri = tri[(np.abs(tri.mean(1) - [94.0, 0, -61.5]) < [5.0, 9.0, 9.0]).all(1)]
+    polys = shapely.polygons(tri[:, :, [0, 2]])
+
+    def height(x, z):
+        k = int(np.flatnonzero(shapely.intersects_xy(polys, x, z))[0])
+        a, b, c = tri[k]
+        u = np.linalg.solve(np.array([(b - a)[[0, 2]], (c - a)[[0, 2]]]).T, [x - a[0], z - a[2]])
+        return float(a[1] + u @ [b[1] - a[1], c[1] - a[1]])
+
+    zs = np.arange(-65.0, -58.0, 0.05) + 0.003
+    for o in section_offsets(1.5)[0][1:5]:
+        x = 100.0 - side.model.half_width[0] - o
+        step = [height(x - 1e-3, z) - height(x + 1e-3, z) for z in zs]
+        assert np.abs(step).max() < 0.004, o
+    top = 100.0 - side.model.half_width[0] - section_offsets(1.5)[0][2] - 0.05
+    assert min(height(top, z) for z in zs) == pytest.approx(DEPRESSED_CURB_M, abs=0.005)
+
+    # A sign on the boulevard stands on it, not on the terrain sunk under it.
+    deep = net.on_islands(lambda xz: np.full(len(xz), -0.4))
+    spot = net.urban_bands["boulevard"].representative_point()
+    base = float(net.height(np.array([[spot.x, spot.y]]))[0])
+    assert base < deep(np.array([[spot.x, spot.y]]))[0] < base + 0.3
+    # Its driveway begins at the sidewalk's height, not in a dip down to the road's.
+    house = shapely.box(76.0, -66.0, 86.0, -56.0)
+    door = (np.array([86.05, -61.5]), np.array([1.0, 0.0]), 3.0)
+
+    def ground(xz):
+        inside = shapely.contains_xy(net.paved, xz[:, 0], xz[:, 1])
+        return np.where(inside, 0.0, 0.2)
+
+    res = build_driveways(net, [(house, "house", (door,))], ground, NetworkOptions(radius_m=120.0))
+    assert len(res.driveways) == 1
+    ys = np.concatenate([p.mesh.positions[:, 1] for p in res.pieces])
+    assert ys.min() > 0.2
 
 
 def test_oakville_sidewalks_fetch_filters_and_caches(tmp_path):

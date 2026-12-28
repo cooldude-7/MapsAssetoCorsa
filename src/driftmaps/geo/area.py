@@ -22,8 +22,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
+import shapely
 
-from driftmaps.geo.overpass import NetworkData, OsmData, Way, fetch_network
+from driftmaps.geo.overpass import NetworkData, OsmData, Way, fetch_network, paved_within
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.router import Continuation, Route, route_from_path
 from driftmaps.geometry.network import NetWay, is_oneway, surface_class, way_kind
@@ -699,29 +700,6 @@ def _own_ends(spine: Spine, ways: list[Way], proj: LocalProjection) -> tuple[Spi
     return spine, ways
 
 
-def paved_streets(
-    ways: Sequence[Way], inside, proj: LocalProjection, km2: float
-) -> tuple[Way, ...]:
-    """`ways` with stale surfaces corrected: subdivision streets are often mapped while they are
-    built and stay tagged `surface=unpaved` for years. In a dense street grid a named
-    residential street is asphalt, unless the tag names what else it is (gravel, dirt)."""
-    metres = 0.0
-    for w in ways:
-        if w.tags.get("highway") == "residential":
-            xy = proj.to_xy(w.lonlat)
-            mid = inside(w.lonlat)
-            metres += float((np.linalg.norm(np.diff(xy, axis=0), axis=1) * mid[1:]).sum())
-    if metres / 1000.0 / km2 < TOWN_KM_PER_KM2:
-        return tuple(ways)
-    return tuple(
-        replace(w, tags={**w.tags, "surface": "asphalt"})
-        if w.tags.get("highway") == "residential" and w.tags.get("name")
-        and w.tags.get("surface") == "unpaved"
-        else w
-        for w in ways
-    )  # fmt: skip
-
-
 def plan_area(
     spec: AreaSpec,
     *,
@@ -748,8 +726,7 @@ def plan_area(
     def closed(tags: Mapping[str, str]) -> bool:
         return tags.get("access") in ("private", "no") and tags.get("highway") == "service"
 
-    osm = replace(osm, ways=paved_streets(osm.ways, lambda ll: inside(proj.to_xy(ll)), proj,
-                                          spec.km2))  # fmt: skip
+    osm = replace(osm, ways=paved_within(osm.ways, shapely.box(*-half, *half), proj))
     ways = []
     for w in osm.ways:
         if closed(w.tags) and way_kind(w.tags) == "road":

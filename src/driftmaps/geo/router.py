@@ -231,7 +231,7 @@ class Route:
 
     def to_json(self) -> str:
         """Canonical JSON text: sorted keys, one edge/node/way per line, trailing newline."""
-        return _dump(self.to_dict()) + "\n"
+        return route_text(self.to_dict()) + "\n"
 
     @classmethod
     def from_dict(cls, d: Mapping) -> Route:
@@ -383,7 +383,7 @@ def _compact(value: object) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
-def _dump(d: Mapping) -> str:
+def route_text(d: Mapping) -> str:
     """Deterministic JSON: top-level keys sorted, list items / dict entries one per line."""
     lines = ["{"]
     keys = sorted(d)

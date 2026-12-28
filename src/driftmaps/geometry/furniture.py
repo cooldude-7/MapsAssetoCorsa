@@ -73,6 +73,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
+import shapely
 from scipy.spatial import cKDTree
 
 from driftmaps.ac.furniture_textures import (
@@ -91,12 +92,17 @@ from driftmaps.geometry.clearance import CLEARANCE_M, DrivableSurface, clear_ite
 from driftmaps.geometry.primitives import MeshData, merge, split
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.signals import (
+    LONG_ARM_M,
     MAX_ARM_M,
     MIN_ARM_M,
     SignalApproach,
     SignalPlan,
+    SignalPole,
+    _offsets_in_reach,
     draw_pole,
+    heads_at_arm_end,
     median_poles,
+    plan_intersections,
     plan_signals,
 )
 from driftmaps.geometry.street_items import (
@@ -217,6 +223,7 @@ class FurniturePlan:
     signals: SignalPlan = field(default_factory=SignalPlan)  # signalised junctions, poles
     stops_under_signals: int = 0  # stop / yield signs dropped from signalised approaches
     signal_stations: list[float] = field(default_factory=list)  # metres from the start (A)
+    controls_photographed: int = 0  # Mapillary stop / yield signs the network's own replace
     # `geometry.standard_signs`: rule-made standard signs per kind, and those replaced by a
     # measured sign of their family ("replaced:<family>")
     standard: dict[str, int] = field(default_factory=dict)
@@ -233,6 +240,8 @@ class FurnitureMesh:
 # --------------------------------------------------------------------------------------------
 # Small helpers
 # --------------------------------------------------------------------------------------------
+
+CONTROL_SIGN_M = 32.0  # a photographed stop sign this close to an intersection is one of its
 
 _SPEED_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(mph|km/h|kmh|kph)?\s*$", re.I)
 
@@ -520,6 +529,7 @@ class _Planner:
         self.markings: list[Marking] = []
         self.plan = FurniturePlan()
         self.mly_control: list[tuple[int, float]] = []  # (item index, station) of stop signs
+        self.crossings_used: set[int] = set()  # painted by the network at an intersection
         self.covered = self._coverage(coverage)
 
     # -- coverage -----------------------------------------------------------------------------
@@ -786,6 +796,9 @@ class _Planner:
                 kind = POLE_UTILITY
             elif t.get("emergency") == "fire_hydrant":
                 kind = HYDRANT
+            elif n.id in self.crossings_used:
+                self.plan.osm_nodes.append(n.id)
+                continue
             elif t.get("highway") == "crossing" and ins and abs(lat) < 2.0:
                 if t.get("crossing") not in ("unmarked", "no") and t.get(
                     "crossing:markings"
@@ -823,6 +836,41 @@ class _Planner:
                                         ref=f"osm:w{line.id}"))  # fmt: skip
 
     # -- junction control on the route's own approaches -----------------------------------
+
+    def network_controls(self, net) -> None:
+        """The route's approaches as the network decided them (`geometry.intersections`): the
+        network makes their stop signs, stop lines and crosswalks; here only the turn arrows
+        behind its stop lines. Photographed stop and yield signs at its intersections go: the
+        network took them as evidence and stands its own at the stop line."""
+        nodes, crossings = [], set()
+        for x in net.intersections:
+            nodes += [np.asarray(j.xz, float) for j in net.junctions if j.node in x.nodes]
+            crossings |= x.crossings
+            for arm in x.arms:
+                for lg in arm.legs:
+                    if lg.kind == "side":
+                        continue
+                    forward = lg.kind == "route_in"
+                    others = [a.highway for a in x.arms if a is not arm]
+                    self.plan.controls.append({
+                        "node": lg.node, "s": round(lg.s0, 1), "forward": forward,
+                        "approach": lg.highway, "others": others,
+                        "mapped": "all_way" if lg.all_way else None, "control": lg.ctrl,
+                    })  # fmt: skip
+                    end = lg.stop_s if lg.stop_s is not None else lg.clear_s
+                    if lg.approach and self.frame.s0 <= end <= self.frame.s1:
+                        self.arrows(end, forward)
+        self.crossings_used = crossings
+        if not nodes:
+            return
+        tree = cKDTree(np.array(nodes))
+        gone = {
+            i for i, it in enumerate(self.items)
+            if it.source == "mapillary" and it.kind in (SIGN_STOP, SIGN_YIELD, SIGN_ALL_WAY)
+            and tree.query([it.position[0], it.position[2]])[0] < CONTROL_SIGN_M
+        }  # fmt: skip
+        self.plan.controls_photographed = len(gone)
+        self.items = [it for i, it in enumerate(self.items) if i not in gone]
 
     def junction_controls(self, feats, mly) -> None:
         juncs = _junctions(self.route, self.frame, self.proj)
@@ -957,6 +1005,52 @@ class _Planner:
                 tags = self.route.ways.get(way) or {}
                 legs.append(SignalApproach(np.asarray(d, float), _road_half(tags), tags))
             out.append((j.node, self.frame.point(j.s, 0.0), legs))
+        return out
+
+    def intersection_signals(self, net):
+        """(nodes, centre XZ, approaches) of the network's signalised intersections, for
+        `signals.plan_intersections`: every arm as built, both carriageways of a divided road
+        together, a turning roadway only where it has its own signal."""
+        path = {node: k for k, node in enumerate(self.route.node_path())}
+        right = net.driving_side != "left"
+        out = []
+        for x in net.intersections:
+            if x.kind != "signal":
+                continue
+            c = np.asarray(x.centre, float)
+            legs = []
+            for arm in x.arms:
+                if arm.ctrl != "signal":
+                    continue
+                away = arm.axis if arm.axis is not None else arm.direction
+                r = np.array([away[1], -away[0]])  # right of the arriving traffic (-away)
+                extent, span, main = [], [], None
+                for lg in arm.legs:
+                    d = 0.0 if lg.clear_s is None else abs(lg.clear_s - lg.s0)
+                    p, _, n = lg.at(d)
+                    h = lg.half(d)
+                    extent += [float((p + n * v - c) @ r) for v in (-h, h)]
+                    sp = lg.approach_span(d, right)
+                    if sp is not None:
+                        span += [float((p + n * v - c) @ r) for v in sp]
+                        main = lg
+                lg = main or arm.legs[0]
+                if lg.kind == "side":
+                    sr = net.side_roads[lg.road]
+                    tags, toward = sr.tags, (lg.sgn < 0) == sr.along
+                else:
+                    k = path.get(lg.node, 0)
+                    into = lg.kind == "route_in"
+                    e = self.route.edges[min(max(k - 1 if into else k, 0),
+                                             len(self.route.edges) - 1)]  # fmt: skip
+                    tags, toward = self.route.ways.get(e.way) or {}, (e.dir > 0) == into
+                lo, hi = min(extent), max(extent)
+                legs.append(SignalApproach(
+                    np.asarray(away, float), max(-lo, hi), tags, toward,
+                    0 if main is not None else 1, any(g.kind != "side" for g in arm.legs),
+                    (lo, hi), (min(span), max(span)) if span else None, arm.crosswalk_t,
+                ))  # fmt: skip
+            out.append((x.nodes, c, legs))
         return out
 
     # -- speed limits ---------------------------------------------------------------------------
@@ -1201,6 +1295,27 @@ def _osm_node_controls(feats, projection, frame: _Frame, route=None) -> list:
     return out
 
 
+def signs_seen(features: Sequence, projection: LocalProjection) -> list:
+    """The photographed stop and yield signs and traffic lights among Mapillary's `features`,
+    as evidence for the network's junction control (`geometry.intersections.SignSeen`)."""
+    from driftmaps.geometry.intersections import SignSeen
+
+    kinds = {SIGN_STOP: "stop", SIGN_ALL_WAY: "all_way", SIGN_YIELD: "yield"}
+    out = []
+    for f in features:
+        light = f.value.startswith(_TRAFFIC_LIGHT)
+        kind = "signal" if light else kinds.get(mapillary_kind(f.value) or "")
+        if kind is None:
+            continue
+        p = _xz_of(projection, np.array([(f.lon, f.lat)]))[0]
+        face = None
+        if f.aligned_direction is not None:
+            h = _heading_xz(f.aligned_direction)
+            face = (float(h[0]), float(h[1]))
+        out.append(SignSeen(kind, (float(p[0]), float(p[1])), face))
+    return out
+
+
 def dedupe(
     items: Sequence[StreetItem],
     radius_m: float = 12.0,
@@ -1276,9 +1391,13 @@ def plan_furniture(
     )
     pl.plan.covered_fraction = float(pl.covered.mean()) if len(pl.covered) else 0.0
     pl.add_mapillary(list(mapillary))
+    decided = network is not None and bool(getattr(network, "intersections", None))
+    if decided:
+        pl.network_controls(network)
     pl.add_osm(osm)
     juncs = _junctions(route, pl.frame, projection)
-    pl.junction_controls(osm, list(mapillary))
+    if not decided:
+        pl.junction_controls(osm, list(mapillary))
     pl.speed_signs(juncs)
     pl.chevrons()
     pl.items += list(items)
@@ -1308,10 +1427,14 @@ def plan_furniture(
     pl.pole_lines()
     pl.street_lights(juncs, surf)
     pl.items = dedupe(pl.items, o.dedupe_m, pole_radius_m=o.pole_dedupe_m, sides=sides(pl.items))
-    _signals(pl, juncs, osm, list(mapillary), surf, signal_nodes)
+    _signals(pl, juncs, osm, list(mapillary), surf, signal_nodes, decided,
+             network)  # fmt: skip
     stats += clear(first=False)  # what the pole lines put on a side road or junction
     if network is not None:
         from driftmaps.geometry.standard_signs import standard_signs
+
+        pl.items, n = _keep_right_on_medians(pl.items, network)
+        stats["dropped_no_median:sign"] += n
 
         def clear_new(its: list[StreetItem]) -> list[StreetItem]:
             res = clear_items(
@@ -1344,6 +1467,24 @@ def plan_furniture(
     return plan
 
 
+ON_MEDIAN_M = 0.5
+POLE_CLUSTER_M = 4.0  # signal posts closer than this are one pole
+
+
+def _keep_right_on_medians(items: list[StreetItem], network) -> tuple[list[StreetItem], int]:
+    """Without the photographed keep-right signs that stand on no built median or island:
+    `standard_signs` puts one on every nose, and beside a road the sign is wrong."""
+    ground = [g for g in (*network.medians, *network.islands) if not g.is_empty]
+    tree = shapely.STRtree(ground)
+
+    def on(it: StreetItem) -> bool:
+        p = shapely.Point(it.position[0], it.position[2])
+        return len(tree.query(p, predicate="dwithin", distance=ON_MEDIAN_M)) > 0
+
+    keep = [it for it in items if it.kind != SIGN_KEEP_RIGHT or on(it)]
+    return keep, len(items) - len(keep)
+
+
 _TRAFFIC_LIGHT = "object--traffic-light--"
 _UNDER_SIGNALS = (SIGN_STOP, SIGN_YIELD, SIGN_ALL_WAY)
 SIGNAL_REPLACED_M = 25.0  # other signal items this far beyond a planned junction's poles go
@@ -1356,6 +1497,8 @@ def _signals(
     pl: _Planner, juncs: list[_Junction], osm, mapillary: Sequence,
     surface: DrivableSurface | None = None,
     signal_nodes: Collection[int] = (),
+    decided: bool = False,
+    network=None,
 ) -> None:  # fmt: skip
     """Ontario signals on every approach of each signalised route junction
     (`geometry.signals`): corner poles (signal items, moved off the surface by the next
@@ -1365,7 +1508,10 @@ def _signals(
     does not plan (beyond A and B, in the run-off: the Burlington check's wrongly facing stop
     sign on a signalised side street). Poles planned on the real drivable `surface` (a big
     junction's corners are wider than the roads' tags say) first move to the nearest spot
-    `SIGNAL_POLE_EDGE_M` off it (`_off_surface`), so the clearance pass does not drop them."""
+    `SIGNAL_POLE_EDGE_M` off it (`_off_surface`), so the clearance pass does not drop them.
+    `decided`: the `network` already chose every intersection's control: its signalised
+    intersections get signals, also those of side roads, and its stop and yield signs all
+    stay."""
     nodes = [n for n in (osm.nodes if osm is not None else ()) if
              n.tags.get("highway") == "traffic_signals"]  # fmt: skip
     sig_xz = _xz_of(pl.proj, np.array([(n.lon, n.lat) for n in nodes])) if nodes else np.zeros(
@@ -1373,7 +1519,11 @@ def _signals(
     lights = [f for f in mapillary if f.value.startswith(_TRAFFIC_LIGHT)]
     light_xz = (_xz_of(pl.proj, np.array([(f.lon, f.lat) for f in lights])) if lights
                 else np.zeros((0, 2)))  # fmt: skip
-    plan = plan_signals(pl.signal_junctions(juncs), sig_xz, light_xz, signal_nodes)
+    if decided:
+        sig_xz = light_xz = np.zeros((0, 2))
+        plan = plan_intersections(pl.intersection_signals(network))
+    else:
+        plan = plan_signals(pl.signal_junctions(juncs), sig_xz, light_xz, signal_nodes)
     pl.plan.signals = plan
     if len(sig_xz):
         tree = cKDTree(sig_xz)
@@ -1388,23 +1538,42 @@ def _signals(
         pl.items = keep
     if not plan.junctions:
         return
-    st, _, _ = pl.frame.project(np.array([c for _, c, _ in plan.junctions]))
-    pl.plan.signal_stations = sorted(round(float(v) - pl.frame.s0, 1) for v in st)
+    st, off, _ = pl.frame.project(np.array([c for _, c, _ in plan.junctions]))
+    pl.plan.signal_stations = sorted(
+        round(float(v) - pl.frame.s0, 1) for v, o in zip(st, off, strict=True) if abs(o) < 25.0
+    )
     nodes_sig = {f"junction:{node}" for node in plan.nodes}
     keep = []
     for it in pl.items:
         xz = np.array([it.position[0], it.position[2]])
-        if it.kind in _UNDER_SIGNALS and (it.ref in nodes_sig or plan.near(xz, UNDER_SIGNAL_M)):
+        under = it.ref in nodes_sig or plan.near(xz, UNDER_SIGNAL_M)
+        if not decided and it.kind in _UNDER_SIGNALS and under:
             pl.plan.stops_under_signals += 1
             continue
         if it.kind == SIGNAL_TRAFFIC and plan.near(xz, SIGNAL_REPLACED_M):
             continue  # our corner poles replace it (and the side roads' rule signals there)
         keep.append(it)
+    _fit_poles(plan, surface)
+    for pole in plan.poles:
+        facing = pole.axis if pole.axis is not None else np.array([1.0, 0.0])
+        keep.append(_item(SIGNAL_TRAFFIC, pole.xz, -facing, pl.ground, "rule", ref=pole.ref))
+        if not pole.post:  # Ontario signal poles carry the junction's luminaires
+            keep.append(_item(LIGHT_STREET, pole.xz, -facing, pl.ground, "rule"))
+    pl.items = keep
+
+
+def _fit_poles(plan: SignalPlan, surface: DrivableSurface | None) -> None:
+    """Move the planned poles off the drivable `surface`, and share out the heads their arms
+    no longer reach."""
     for pole in plan.poles:
         if surface is not None:
             pole.xz = _off_surface(pole.xz, pole.origin, surface, pole.axis, pole.right_arm)
     # A corner pole moved out to the real pavement's edge may no longer reach the inner lanes:
-    # a far-side median pole takes them (divided roads), never a longer arm.
+    # a far-side median pole takes them (divided roads); only without room for one, and with no
+    # head left over the lanes, the corner pole gets a longer arm.
+    wanted: dict[str, list[tuple[float, str]]] = {}
+    for q in plan.poles:  # (the planned median pole already has some of its corner pole's)
+        wanted.setdefault(q.ref.removesuffix("m"), []).extend(q.heads)
     by_ref = {q.ref: q for q in plan.poles}
     for m in median_poles(plan.poles):
         q = by_ref.get(m.ref)
@@ -1413,14 +1582,44 @@ def _signals(
             continue
         if surface is not None:
             m.xz = _off_surface(m.xz, m.origin, surface, m.axis, True)
-        if m.arm_heads(m.xz):
-            plan.poles.append(m)
+        plan.poles.append(m)
+        by_ref[m.ref] = m
+    for q in [q for q in plan.poles if q.right_arm]:
+        corner = by_ref.get(q.ref.removesuffix("m"))
+        if corner is not None and not q.arm_heads(q.xz):
+            # The far side's median is right of these lanes (turn lanes beside them): the pole
+            # stands there with its arm to the left.
+            hung = _offsets_in_reach(corner, corner.xz)
+            q.right_arm = False
+            q.heads = [h for h in wanted[corner.ref] if h not in hung]
+            q.right_arm = not q.arm_heads(q.xz)
+    if surface is not None:
+        plan.poles = [q for q in plan.poles if not q.ref.endswith("m")
+                      or surface.distance(q.xz[None, :])[0] >= CLEARANCE_M]  # fmt: skip
+    served = {q.ref.removesuffix("m") for q in plan.poles if q.arm_heads(q.xz)}
     for pole in plan.poles:
-        facing = pole.axis if pole.axis is not None else np.array([1.0, 0.0])
-        keep.append(_item(SIGNAL_TRAFFIC, pole.xz, -facing, pl.ground, "rule", ref=pole.ref))
-        if not pole.post:  # Ontario signal poles carry the junction's luminaires
-            keep.append(_item(LIGHT_STREET, pole.xz, -facing, pl.ground, "rule"))
-    pl.items = keep
+        if pole.post or pole.right_arm or pole.ref in served or not wanted.get(pole.ref):
+            continue
+        pole.max_arm = LONG_ARM_M
+        pole.heads = heads_at_arm_end(pole, wanted[pole.ref])
+    # One pole per corner and per median nose: the pedestrian posts that ended up beside
+    # another pole hang their heads and buttons on it, and a pole without any head goes.
+    kept: list[SignalPole] = []
+    for pole in sorted(plan.poles, key=lambda q: q.post):
+        if pole.post:
+            near = [q for q in kept if np.hypot(*(q.xz - pole.xz)) <= POLE_CLUSTER_M]
+            if near:
+                host = min(near, key=lambda q: float(np.hypot(*(q.xz - pole.xz))))
+                host.ped += pole.ped
+                host.buttons += pole.buttons
+                continue
+        elif not (pole.arm_heads(pole.xz) or pole.side or pole.ped):
+            continue
+        kept.append(pole)
+    plan.poles = kept
+
+
+MEDIAN_SHIFT_M = 9.0  # a median pole looks this far right for the far side's median
 
 
 def _off_surface(
@@ -1438,7 +1637,8 @@ def _off_surface(
     the lanes; a `median` pole along its median), and sideways moves count double: its arm
     must still reach the lanes."""
     p = np.asarray(xz, np.float64)
-    if float(surface.distance(p[None, :])[0]) >= SIGNAL_POLE_EDGE_M:
+    edge = CLEARANCE_M + 0.1 if median else SIGNAL_POLE_EDGE_M  # medians are narrow
+    if float(surface.distance(p[None, :])[0]) >= edge:
         return p
     ang = np.linspace(0.0, 2.0 * np.pi, 48, endpoint=False)
     rad = np.arange(0.5, 20.01, 0.5)
@@ -1451,13 +1651,15 @@ def _off_surface(
         t = np.asarray(axis, np.float64) / max(float(np.hypot(*axis)), 1e-9)
         r = np.array([-t[1], t[0]])
         d_lon, d_lat = (cand - p) @ t, (cand - p) @ r
-        side = np.abs(d_lat) <= 2.0 if median else d_lat >= -1.5
+        # The median beyond the junction often starts farther right than the approach's own
+        # (turn lanes, a skewed crossing): the pole belongs on that one.
+        side = (d_lat >= -2.0) & (d_lat <= MEDIAN_SHIFT_M) if median else d_lat >= -1.5
         own = keep & (d_lon >= -1.0) & side
         if own.any():
             keep = own
             cost = np.abs(d_lon) + 2.0 * np.abs(d_lat)
     cand, cost = cand[keep], cost[keep]
-    good = surface.distance(cand) >= SIGNAL_POLE_EDGE_M
+    good = surface.distance(cand) >= edge
     if not good.any():
         return p
     return cand[good][int(np.argmin(cost[good]))]
@@ -1471,7 +1673,8 @@ def _on_surface(items: Sequence[StreetItem], surf: DrivableSurface) -> dict[str,
     if not its:
         return {"on_surface": 0, "near_surface": 0}
     xz = np.array([(it.position[0], it.position[2]) for it in its])
-    d = surf.distance(xz)
+    sign = np.array([_is_sign(it.kind) for it in its])
+    d = np.where(sign, surf.signs.distance(xz), surf.distance(xz))
     near = int((d < CLEARANCE_M - 0.02).sum())  # 0.02: the distance queries' tolerance
     return {"on_surface": int((d <= 0.0).sum()), "near_surface": near}
 

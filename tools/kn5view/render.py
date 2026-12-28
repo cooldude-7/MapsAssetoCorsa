@@ -167,7 +167,8 @@ def latlon_to_xz(route: dict | None, text: str) -> tuple[float, float]:
     from driftmaps.geo.project import LocalProjection
 
     lat, lon = (float(v) for v in text.split(","))
-    proj = LocalProjection(route["origin"]["lat"], route["origin"]["lon"])
+    origin = route.get("track_origin") or route["origin"]  # older tracks: a few metres off
+    proj = LocalProjection(origin["lat"], origin["lon"])
     p = proj.lonlat_to_ac(lon, lat)
     return float(p[0]), float(p[2])
 
