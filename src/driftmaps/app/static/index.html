@@ -209,6 +209,13 @@
             <label class="switch" title="Exact outlines and roof heights from the City of Burlington. Its open data terms can be withdrawn and travel with the track (LICENSE-DATA.txt)."><input id="opt-burlington" type="checkbox" checked><span>Burlington city data</span></label>
             <label class="switch" title="Sports fields, running tracks, parking lots, bus stops, ponds and playgrounds from OpenStreetMap, checked against the aerial photo."><input id="opt-places" type="checkbox" checked><span>Fields, lots and bus stops</span></label>
           </div>
+          <label class="field-label" for="opt-models">Houses and street objects</label>
+          <select id="opt-models" class="select">
+            <option value="simple" selected>Simple</option>
+            <option value="detailed">Detailed (new, bigger track)</option>
+          </select>
+          <p class="hint small-hint">Detailed models porches, garages, windows and hydro poles, and adds
+            parked cars. New: not yet tried in the game.</p>
           <label class="field-label" for="opt-guardrails">Guardrails</label>
           <select id="opt-guardrails" class="select">
             <option value="auto" selected>Automatic (Ontario road rules)</option>

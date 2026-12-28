@@ -254,6 +254,7 @@ from driftmaps.geometry.buildings import (
     place_buildings,
 )
 from driftmaps.geometry.clearance import DrivableSurface
+from driftmaps.geometry.detail.scene import DetailScene, models_summary  # detailed models
 from driftmaps.geometry.furniture import (
     FurnitureMesh,
     FurnitureOptions,
@@ -526,6 +527,9 @@ class BuildOptions:
     places: bool = True
     place_options: PlaceOptions = field(default_factory=PlaceOptions)
     osm_places: Places | None = None
+    # Buildings, street objects and parked cars (geometry.detail): "simple" (painted boxes) or
+    # "detailed" (modelled houses, poles and cars; a bigger track).
+    models: Literal["simple", "detailed"] = "simple"
     # Called at each major step with a short plain-English step name and the overall progress
     # (0..1), e.g. for the local app's progress bar. None: no reports.
     progress: Callable[[str, float], None] | None = field(default=None, repr=False)
@@ -646,6 +650,8 @@ class BuildResult:
             pl = sc.get("places") or {}
             if pl:  # recognized places (geometry.places)
                 lines.append(_places_summary(pl))
+            if sc.get("models"):  # detailed models (geometry.detail)
+                lines.append(models_summary(sc["models"]))
             ae = sc.get("aerial") or {}
             if ae:
                 ed = ae.get("edges") or {}
@@ -1565,7 +1571,10 @@ def _assemble_kn5(
             _add_split(scene, piece.mesh, piece.name, mat, counts, key, **piece.flags)
         if scenery.buildings:
             scene.textures.setdefault(BUILDING_ATLAS, _atlas(BUILDING_ATLAS))
-            stats = building_scene(scene, scenery.buildings, texture_format="dds")
+            plain = scenery.buildings
+            if scenery.details is not None:  # detailed models (geometry.detail)
+                plain = scenery.details.plain_buildings(plain)
+            stats = building_scene(scene, plain, texture_format="dds")
             counts["buildings"] = stats.vertices
             extra["buildings"] = stats
         if scenery.furniture_meshes:
@@ -1585,6 +1594,12 @@ def _assemble_kn5(
                 _add_split(scene, mesh, name, material, counts, key, **flags)
 
             add_places(scene, scenery.places, ext, add)
+        if scenery.details is not None:  # detailed models (geometry.detail)
+
+            def add_model(mesh, name, material, key, **flags):
+                _add_split(scene, mesh, name, material, counts, key, **flags)
+
+            scenery.details.add(scene, mats["wall_hidden"], add_model)
         if scenery.trees is not None and len(scenery.trees) and ground is not None:
             scene.textures.setdefault(TREE_ATLAS, _atlas(TREE_ATLAS))
             stats = tree_scene(scene, scenery.trees, ground, texture_format="dds")
@@ -1644,6 +1659,7 @@ class _Scenery:
     aerial: dict[str, object] = field(default_factory=dict)  # its stats
     lidar: dict[str, object] = field(default_factory=dict)  # lidar detail stats
     places: PlacesBuild | None = field(default=None, repr=False)  # recognized places
+    details: DetailScene | None = field(default=None, repr=False)  # detailed models
 
 
 def _ground_fn(terrain: Terrain, road_height: Callable[[np.ndarray], np.ndarray]):
@@ -2548,6 +2564,31 @@ def _mapillary_layer(
     return [], None
 
 
+def _detail_street(geo: TrackGeometry, sc: _Scenery, roads: RoadMeshes) -> None:
+    """The second step of the detailed models: cars, yards and street objects."""
+    m = geo.model
+    net = sc.network
+    paved = corridor_polygon(m, m.outer)
+    walk = list(roads.urban.get("sidewalk", ()))
+    if net is not None:
+        if not net.paved.is_empty:
+            paved = shapely.union(paved, net.paved)
+        walk += [p.mesh for p in net.urban_pieces if p.name.startswith("1ROAD_sw_net")]
+    flat = [shapely.polygons(w.positions[:, [0, 2]][w.triangles]) for w in walk]
+    walks = shapely.union_all(np.concatenate(flat), grid_size=0.01) if flat else shapely.Polygon()
+    places = [p.mesh for p in sc.places.meshes if p.name.startswith(
+        ("places_asphalt", "places_gravel", "1ROAD_places", "places_water", "places_court",
+         "places_track"))] if sc.places is not None else []  # fmt: skip
+    ground = [shapely.polygons(w.positions[:, [0, 2]][w.triangles]) for w in places]
+    areas = shapely.union_all(np.concatenate(ground), grid_size=0.01) if ground else None
+    sc.details.plan_street(
+        sc.buildings, paved=paved, sidewalks=walks,
+        driveways=net.driveways if net is not None else (),
+        stalls=sc.places.stall_rects if sc.places is not None else (),
+        route_xz=m.centre[:, [0, 2]], areas=areas,
+    )  # fmt: skip
+
+
 def _furniture(
     geo: TrackGeometry,
     ground: Callable[[np.ndarray], np.ndarray],
@@ -2586,8 +2627,9 @@ def _furniture(
         wid = int(way_id[tree.query(np.asarray(xz, float).reshape(2))[1]])
         return parse_speed((geo.route.ways.get(wid) or {}).get("maxspeed"))
 
+    drawn = plan if sc.details is None else sc.details.plain_furniture(plan)  # detailed models
     sc.furniture_meshes = furniture_meshes(
-        plan, m, s_range=(geo.s_a, geo.s_b), verge_m=options.verge_m, names=names,
+        drawn, m, s_range=(geo.s_a, geo.s_b), verge_m=options.verge_m, names=names,
         speed_at=speed_at, options=options.furniture_options,
     )  # fmt: skip
     for name, mesh in marking_meshes(plan.markings, m, options.furniture_options.cell_m):
@@ -2739,6 +2781,7 @@ def _scenery_stats(sc: _Scenery, geo: TrackGeometry, extra: Mapping[str, object]
         "aerial": dict(sc.aerial),
         "lidar": dict(sc.lidar),
         "places": sc.places.stats() if sc.places is not None else {},
+        **({"models": sc.details.stats()} if sc.details is not None else {}),
     }
 
 
@@ -3110,6 +3153,14 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 t0 = time.perf_counter()
                 sc.aerial["roofs"] = roof_styles(sc.buildings, aerial, _roof_palette())
                 t_aerial += time.perf_counter() - t0
+            if options.models == "detailed" and sc.buildings:  # detailed models
+                progress("Modelling houses", 0.59)
+                sc.details = DetailScene(track_id, ground)
+                clear = corridor_polygon(m, m.outer + 0.3)
+                if net is not None and not net.paved.is_empty:
+                    clear = shapely.union(clear, net.corridor(2.8))
+                sc.details.plan_houses(sc.buildings, keep_clear=clear, aerial=aerial,
+                                       route_xz=m.centre[:, [0, 2]], drivable=corridor)
         if aerial is not None:
             sc.aerial |= {
                 "quality": options.aerial.quality,
@@ -3140,6 +3191,9 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             sc.places = _places(
                 geo, terrain, ground, places_osm, aerial, walks, lot_ids, options, sc
             )
+        if sc.details is not None:  # detailed models (geometry.detail)
+            progress("Adding parked cars, fences and street objects", 0.68)
+            _detail_street(geo, sc, roads)
         if options.trees:
             progress("Planting trees", 0.7)
             if lidar is None:
@@ -3181,6 +3235,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     write_lighting_ini(data_dir / "lighting.ini")
     write_groove_ini(data_dir / "groove.ini")
     write_crew_ini(data_dir / "crew.ini")
+    if sc.details is not None:
+        sc.details.write_data(data_dir)
 
     region = geo.elevation.region
     country = options.country if options.country is not None else _COUNTRIES.get(region, "")

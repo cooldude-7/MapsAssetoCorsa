@@ -1,0 +1,443 @@
+"""Detailed street objects and what stands around houses.
+
+Each function adds one object to a `Kit` in world space (`base`: XYZ on the ground, directions
+as unit XZ vectors). `StreetScene` decides where they go:
+
+- *Measured or mapped* items come from the furniture plan (hydro poles and their wires, street
+  lights, hydrants, rural mailboxes): the same places as in the simple setting, better models.
+- *Rule-made* items have no data behind them and are ASSUMED typical of Ontario suburbs: green
+  pad-mounted transformers and community mailboxes on the boulevard side of the lot lines,
+  wheeled bins beside garages, shrubs under front windows, and board fences around back yards.
+  They keep off roads, sidewalks, driveways, houses and each other.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+import shapely
+
+from driftmaps.geometry.buildings import _u01
+from driftmaps.geometry.detail.kit import Frame, Kit
+
+__all__ = [
+    "bin_cart",
+    "community_mailbox",
+    "fence",
+    "fence_runs",
+    "hydrant",
+    "led_light",
+    "pad_transformer",
+    "rural_mailbox",
+    "shrubs",
+    "signal_base",
+    "signal_cabinet",
+    "utility_pole",
+    "wire",
+]
+
+P2 = tuple[float, float]
+
+
+class Lifted:
+    """A `Frame` with its own ground height, so that objects are drawn from y = 0."""
+
+    def __init__(self, base: Sequence[float], out: Sequence[float]) -> None:
+        o = np.asarray(out, float)
+        o = o / max(float(np.hypot(*o)), 1e-9)
+        # right x up = out: right = (out_z, -out_x)
+        self.f = Frame(float(base[0]), float(base[2]), (float(o[1]), float(-o[0])),
+                       (float(o[0]), float(o[1])))  # fmt: skip
+        self.y = float(base[1])
+
+
+def _put(kit: Kit, part: Kit, y: float) -> None:
+    for m in part.pos:
+        part.pos[m] = [(p[0], p[1] + y, p[2]) for p in part.pos[m]]
+    kit.add(part)
+
+
+def _at(base, out) -> tuple[Frame, float, Kit]:
+    b = Lifted(base, out)
+    return b.f, b.y, Kit()
+
+
+def utility_pole(kit: Kit, base, along, height: float = 11.0, transformer: bool = False
+                 ) -> list[np.ndarray]:  # fmt: skip
+    """A wooden pole with a crossarm on braces, pin insulators, the neutral on a bracket and,
+    on some, a can transformer with its cutout. Returns five wire points: three phases on the
+    arm and the pole top, then neutral and telephone cable."""
+    a = np.asarray(along, float)
+    a = a / max(float(np.hypot(*a)), 1e-9)
+    f, y, k = _at(base, a)  # frame: out = along the line, right = across it
+    r0, r1 = 0.16, 0.11
+    k.prism(f, 0.0, 0.0, -0.5, height, r0, r1, 8, "pole_wood", tile="pole")
+    arm = height - 0.55
+    k.box(f, -1.2, 1.2, arm - 0.06, arm + 0.06, 0.12, 0.22, "deck", "rltbfk")
+    for s in (-1, 1):  # braces from the arm down to the pole
+        p = [f.at(s * 0.75, arm - 0.05, 0.13), f.at(s * 0.69, arm - 0.05, 0.13),
+             f.at(s * 0.05, arm - 0.66, 0.13), f.at(s * 0.10, arm - 0.66, 0.13)]  # fmt: skip
+        k.flat(p if s < 0 else p[::-1], "galvanized")
+        k.flat(p[::-1] if s < 0 else p, "galvanized")
+    out = []
+    for x in (-1.08, 1.08):
+        k.prism(f, x, 0.17, arm + 0.06, arm + 0.24, 0.055, 0.035, 6, "insulator")
+        out.append(np.array(f.at(x, arm + 0.24, 0.17)))
+    k.prism(f, 0.0, 0.0, height, height + 0.2, 0.055, 0.035, 6, "insulator")
+    out.append(np.array(f.at(0.0, height + 0.2, 0.0)))
+    k.box(f, r1, r1 + 0.12, height - 1.9, height - 1.8, -0.04, 0.04, "galvanized", "rltbfk")
+    out.append(np.array(f.at(r1 + 0.1, height - 1.8, 0.0)))
+    k.box(f, -r0 - 0.1, -r1, height - 4.9, height - 4.8, -0.04, 0.04, "galvanized", "rltbfk")
+    out.append(np.array(f.at(-r0 - 0.08, height - 4.8, 0.0)))
+    if transformer:
+        x = r0 + 0.33
+        k.prism(f, x, 0.0, height - 3.3, height - 2.35, 0.24, 0.24, 10, "can_grey")
+        k.flat([f.at(x + 0.24 * math.cos(t), height - 3.3, 0.24 * math.sin(t))
+                for t in np.linspace(2 * math.pi, 0.0, 11)[:-1]][::-1], "dark_metal")  # fmt: skip
+        k.box(f, r1, x - 0.2, height - 2.7, height - 2.6, -0.05, 0.05, "galvanized", "tbfk")
+        k.prism(f, x - 0.08, 0.0, height - 2.35, height - 2.1, 0.045, 0.03, 6, "insulator")
+        k.box(f, r1, r1 + 0.1, height - 1.45, height - 1.1, -0.05, 0.05, "insulator", "rltbfk")
+    _put(kit, k, y)
+    return [p + (0.0, y, 0.0) for p in out]
+
+
+def wire(kit: Kit, a, b, sag: float = 0.02, r: float = 0.014, n: int = 8) -> None:
+    """A sagging wire between two points: a thin upright ribbon seen from both sides and one
+    lying flat, so it never disappears edge-on."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    d = (b - a)[[0, 2]]
+    span = float(np.hypot(*d))
+    if span < 0.5:
+        return
+    s = np.array([-d[1], d[0]]) / span * r
+    t = np.linspace(0.0, 1.0, n + 1)
+    p = a + (b - a) * t[:, None]
+    p[:, 1] -= 4 * sag * span * t * (1 - t)
+    for i in range(n):
+        u, v = p[i], p[i + 1]
+        q = [(u[0], u[1] - r, u[2]), (v[0], v[1] - r, v[2]), (v[0], v[1] + r, v[2]),
+             (u[0], u[1] + r, u[2])]  # fmt: skip
+        kit.flat(q, "wire")
+        kit.flat(q[::-1], "wire")
+        kit.flat([(u[0] - s[0], u[1], u[2] - s[1]), (v[0] - s[0], v[1], v[2] - s[1]),
+                  (v[0] + s[0], v[1], v[2] + s[1]), (u[0] + s[0], u[1], u[2] + s[1])],
+                 "wire")  # fmt: skip
+
+
+def led_light(kit: Kit, base, toward, on_pole: bool = False, mount: float = 8.2) -> None:
+    """A street light: tapered galvanized pole on a flange, curved arm, flat LED head."""
+    f, y, k = _at(base, toward)
+    if not on_pole:
+        k.box(f, -0.16, 0.16, -0.05, 0.05, -0.16, 0.16, "galvanized", "rltfk")
+        k.prism(f, 0.0, 0.0, 0.0, mount + 0.25, 0.10, 0.055, 8, "galvanized")
+        k.box(f, -0.05, 0.05, 0.55, 0.85, 0.05, 0.105, "aluminium", "frltb")
+    # The arm rises in an arc from the pole to the head.
+    pts = [(0.05, mount - 0.1), (0.5, mount + 0.28), (1.15, mount + 0.47), (1.9, mount + 0.52)]
+    w = 0.03
+    for (z0, y0), (z1, y1) in zip(pts[:-1], pts[1:], strict=True):
+        for s in (1, -1):
+            q = [f.at(s * w, y0 - w, z1 * 0 + z0), f.at(s * w, y1 - w, z1),
+                 f.at(s * w, y1 + w, z1), f.at(s * w, y0 + w, z0)]  # fmt: skip
+            k.flat(q[::-1] if s > 0 else q, "galvanized")
+        k.flat([f.at(-w, y0 + w, z0), f.at(w, y0 + w, z0), f.at(w, y1 + w, z1),
+                f.at(-w, y1 + w, z1)][::-1], "galvanized")  # fmt: skip
+        k.flat([f.at(-w, y0 - w, z0), f.at(w, y0 - w, z0), f.at(w, y1 - w, z1),
+                f.at(-w, y1 - w, z1)], "galvanized")  # fmt: skip
+    h = mount + 0.47
+    k.box(f, -0.15, 0.15, h, h + 0.08, 1.85, 2.5, "aluminium", "rltfk")
+    k.box(f, -0.07, 0.07, h + 0.08, h + 0.12, 1.95, 2.25, "aluminium", "rltfk")
+    k.flat([f.at(-0.15, h, 1.85), f.at(0.15, h, 1.85), f.at(0.15, h, 2.5), f.at(-0.15, h, 2.5)],
+           "aluminium")  # fmt: skip
+    k.flat([f.at(-0.10, h - 0.004, 2.0), f.at(0.10, h - 0.004, 2.0), f.at(0.10, h - 0.004, 2.45),
+            f.at(-0.10, h - 0.004, 2.45)], "led")  # fmt: skip
+    _put(kit, k, y)
+
+
+def hydrant(kit: Kit, base, toward, colour: str = "hydrant_red") -> None:
+    """A dry-barrel hydrant with its bonnet, two hose nozzles and the pumper nozzle."""
+    f, y, k = _at(base, toward)
+    k.prism(f, 0, 0, -0.1, 0.07, 0.16, 0.16, 8, colour)
+    k.prism(f, 0, 0, 0.07, 0.56, 0.105, 0.10, 8, colour, top=False)
+    k.prism(f, 0, 0, 0.56, 0.62, 0.145, 0.145, 8, "white")
+    k.prism(f, 0, 0, 0.62, 0.76, 0.12, 0.045, 8, "white")
+    k.prism(f, 0, 0, 0.76, 0.81, 0.03, 0.03, 5, "white")
+    k.box(f, -0.07, 0.07, 0.36, 0.50, 0.08, 0.19, "white", "frltb")
+    for s in (1, -1):
+        g = f.turned(s)
+        k.box(g, -0.05, 0.05, 0.40, 0.50, 0.08, 0.17, "white", "frltb")
+    k.prism(f, 0.0, -0.32, -0.1, 1.35, 0.012, 0.012, 4, "hydrant_yellow")  # the marker rod
+    _put(kit, k, y)
+
+
+def rural_mailbox(kit: Kit, base, toward) -> None:
+    """A box with a rounded lid on a cedar post, with its flag."""
+    f, y, k = _at(base, toward)
+    k.box(f, -0.05, 0.05, -0.3, 1.02, -0.05, 0.05, "wood", "rlfk")
+    k.box(f, -0.09, 0.09, 1.02, 1.06, -0.24, 0.24, "wood", "rlfkb")
+    prof = [(0.09, 1.06), (0.09, 1.16), (0.055, 1.225), (0.0, 1.25), (-0.055, 1.225),
+            (-0.09, 1.16), (-0.09, 1.06)]  # fmt: skip
+    for (x0, y0), (x1, y1) in zip(prof[:-1], prof[1:], strict=True):
+        k.flat([f.at(x0, y0, 0.25), f.at(x0, y0, -0.25), f.at(x1, y1, -0.25), f.at(x1, y1, 0.25)],
+               "can_grey")  # fmt: skip
+    k.flat([f.at(x, v, 0.25) for x, v in prof], "mailbox_grey")
+    k.flat([f.at(x, v, -0.25) for x, v in prof[::-1]], "mailbox_grey")
+    k.box(f, 0.09, 0.105, 1.12, 1.30, 0.0, 0.04, "hydrant_red", "rltfk")
+    _put(kit, k, y)
+
+
+def community_mailbox(kit: Kit, base, toward, modules: int = 2) -> None:
+    """Grey steel modules of locked compartments on a pedestal and a concrete pad."""
+    f, y, k = _at(base, toward)
+    w = 0.52
+    half = 0.5 * modules * w
+    k.box(f, -half - 0.25, half + 0.25, -0.25, 0.06, -0.45, 0.65, "concrete", "tfrlk")
+    k.box(f, -half + 0.1, half - 0.1, 0.06, 0.42, -0.12, 0.12, "dark_metal", "frlk")
+    k.box(f, -half, half, 0.40, 1.52, -0.24, 0.24, "mailbox_grey", "tfrlkb")
+    k.box(f, -half - 0.03, half + 0.03, 1.52, 1.57, -0.28, 0.30, "dark_metal", "tfrlkb")
+    for i in range(modules):
+        x = -half + i * w
+        k.tile(f, x + 0.02, 0.44, x + w - 0.02, 1.49, 0.245, "cmb")
+    _put(kit, k, y)
+
+
+def pad_transformer(kit: Kit, base, toward) -> None:
+    """The green steel box that feeds a dozen houses, on its pad."""
+    f, y, k = _at(base, toward)
+    k.box(f, -0.62, 0.62, -0.25, 0.08, -0.62, 0.62, "concrete", "tfrlk")
+    k.box(f, -0.5, 0.5, 0.08, 0.72, -0.5, 0.45, "transformer", "frlk")
+    # The lid slopes to the front, over the doors.
+    lid = "transformer"
+    a = f.at
+    k.flat([a(-0.53, 0.72, 0.5), a(0.53, 0.72, 0.5), a(0.53, 0.90, -0.05), a(-0.53, 0.90, -0.05)],
+           lid)  # fmt: skip
+    k.flat([a(-0.53, 0.90, -0.05), a(0.53, 0.90, -0.05), a(0.53, 0.90, -0.53),
+            a(-0.53, 0.90, -0.53)], lid)  # fmt: skip
+    for s in (1, -1):
+        q = [a(s * 0.53, 0.72, 0.5), a(s * 0.53, 0.72, -0.53), a(s * 0.53, 0.90, -0.53),
+             a(s * 0.53, 0.90, -0.05)]  # fmt: skip
+        k.flat(q if s > 0 else q[::-1], lid)
+    k.flat([a(0.53, 0.72, -0.53), a(-0.53, 0.72, -0.53), a(-0.53, 0.90, -0.53),
+            a(0.53, 0.90, -0.53)], lid)  # fmt: skip
+    k.flat([a(-0.53, 0.72, -0.53), a(0.53, 0.72, -0.53), a(0.53, 0.72, 0.5), a(-0.53, 0.72, 0.5)],
+           "dark_metal")  # fmt: skip
+    k.rect(f, -0.008, 0.10, 0.008, 0.70, 0.455, "dark_metal")
+    k.rect(f, 0.12, 0.44, 0.30, 0.60, 0.456, "hydrant_yellow")
+    _put(kit, k, y)
+
+
+def bin_cart(kit: Kit, base, toward, colour: str) -> None:
+    """A wheeled cart: tapered body, sloping lid, two wheels."""
+    f, y, k = _at(base, toward)
+    a = f.at
+    lo, hi, top = 0.21, 0.28, 0.92
+    c0 = [(-lo, lo + 0.03), (lo, lo + 0.03), (lo, -lo), (-lo, -lo)]
+    c1 = [(-hi, hi + 0.06), (hi, hi + 0.06), (hi, -hi), (-hi, -hi)]
+    for i in range(4):
+        j = (i + 1) % 4
+        k.flat([a(c0[i][0], 0.04, c0[i][1]), a(c0[j][0], 0.04, c0[j][1]),
+                a(c1[j][0], top, c1[j][1]), a(c1[i][0], top, c1[i][1])], colour)  # fmt: skip
+    k.flat([a(-0.31, top, 0.38), a(0.31, top, 0.38), a(0.31, top + 0.1, -0.33),
+            a(-0.31, top + 0.1, -0.33)], colour)  # fmt: skip
+    k.box(f, -0.31, 0.31, top - 0.03, top, -0.33, 0.38, colour, "fbrl")
+    for s in (1, -1):
+        q = [a(s * 0.31, top, 0.38), a(s * 0.31, top, -0.33), a(s * 0.31, top + 0.1, -0.33)]
+        k.flat(q if s > 0 else q[::-1], colour)
+    k.flat([a(0.31, top, -0.33), a(-0.31, top, -0.33), a(-0.31, top + 0.1, -0.33),
+            a(0.31, top + 0.1, -0.33)], colour)  # fmt: skip
+    for s in (1, -1):
+        k.box(f, *sorted((s * 0.22, s * 0.28)), 0.0, 0.2, -0.33, -0.13, "tire", "rlfkt")
+    _put(kit, k, y)
+
+
+def signal_base(kit: Kit, base, toward) -> None:
+    """The concrete footing, flange and anchor bolts at the foot of a signal pole."""
+    f, y, k = _at(base, toward)
+    k.prism(f, 0, 0, -0.4, 0.10, 0.36, 0.36, 10, "concrete")
+    k.box(f, -0.24, 0.24, 0.10, 0.14, -0.24, 0.24, "galvanized", "rltfk")
+    for x in (-0.19, 0.19):
+        for z in (-0.19, 0.19):
+            k.box(f, x - 0.025, x + 0.025, 0.14, 0.20, z - 0.025, z + 0.025, "dark_metal", "rltfk")
+    k.box(f, -0.06, 0.06, 0.6, 0.95, 0.13, 0.185, "aluminium", "frltb")
+    _put(kit, k, y)
+
+
+def signal_cabinet(kit: Kit, base, toward) -> None:
+    """The traffic signal controller's cabinet on its pad."""
+    f, y, k = _at(base, toward)
+    k.box(f, -0.5, 0.5, -0.25, 0.12, -0.36, 0.36, "concrete", "tfrlk")
+    k.box(f, -0.38, 0.38, 0.12, 1.55, -0.24, 0.24, "aluminium", "frlk")
+    k.box(f, -0.41, 0.41, 1.55, 1.62, -0.28, 0.28, "aluminium", "tfrlkb")
+    k.rect(f, -0.33, 0.2, 0.33, 1.48, 0.245, "cabinet")
+    k.tile(f, -0.2, 0.3, 0.2, 0.55, 0.25, "louvre")
+    k.box(f, 0.26, 0.29, 0.85, 1.0, 0.245, 0.28, "dark_metal", "frltb")
+    _put(kit, k, y)
+
+
+FENCE_PANEL_M = 2.44
+FENCE_H = 1.78
+
+
+def fence(kit: Kit, a, b, ground: Callable[[np.ndarray], np.ndarray], tile: str = "fence",
+          h: float = FENCE_H) -> None:  # fmt: skip
+    """A board fence between two XZ points: panels stepping with the ground, a post at each
+    end of each."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    ln = float(np.hypot(*(b - a)))
+    if ln < 0.4:
+        return
+    n = max(1, round(ln / (1.25 * FENCE_PANEL_M)))
+    pts = a + (b - a) * np.linspace(0, 1, n + 1)[:, None]
+    ys = np.asarray(ground(pts), float)
+    if not np.all(np.isfinite(ys)):
+        return
+    f = Frame.along(tuple(a), tuple(b))
+    step = ln / n
+    for i in range(n):
+        y = float(max(ys[i], ys[i + 1])) + 0.04
+        x0, x1 = i * step, (i + 1) * step
+        k = Kit()
+        k.tile(f, x0, 0.0, x1, h, 0.02, tile)
+        g = f.turned(1).turned(1)
+        # The back, from the other side: its x runs the other way.
+        k.tile(g, -x1, 0.0, -x0, h, 0.02, tile)
+        low = float(min(ys[i], ys[i + 1])) - y
+        if low < -0.12:  # the gap a slope leaves under the panel
+            for q, s0, s1 in ((f, x0, x1), (g, -x1, -x0)):
+                k.rect(q, s0, low - 0.05, s1, 0.01, 0.015, "wood")
+        _put(kit, k, y)
+    for i in range(n + 1):
+        y = float(ys[i])
+        x = min(max(i * step, 0.05), ln - 0.05)
+        kit.box(f, x - 0.05, x + 0.05, y - 0.15, y + h + 0.12, -0.05, 0.05, "wood", "tfk")
+
+
+def shrubs(kit: Kit, f: Frame, x0: float, x1: float, y: float, depth: float, h: float,
+           seed: object) -> None:  # fmt: skip
+    """A row of clipped evergreens along a wall: rounded blocks of leaf texture."""
+    n = max(1, round((x1 - x0) / 1.15))
+    w = (x1 - x0) / n
+    for i in range(n):
+        hh = h * (0.8 + 0.4 * _u01(seed, "shrub", i))
+        a, b = x0 + i * w + 0.03, x0 + (i + 1) * w - 0.03
+        z0, z1 = 0.25, 0.25 + depth * (0.85 + 0.3 * _u01(seed, "shrubd", i))
+        m = 0.16
+        rows = [((a, b, z0, z1), y - 0.15), ((a - 0.02, b + 0.02, z0, z1 + 0.03), y + 0.55 * hh),
+                ((a + m, b - m, z0 + m, z1 - m), y + hh)]  # fmt: skip
+        for (r0, y0), (r1, y1) in zip(rows[:-1], rows[1:], strict=True):
+            c0 = [(r0[0], r0[3]), (r0[1], r0[3]), (r0[1], r0[2]), (r0[0], r0[2])]
+            c1 = [(r1[0], r1[3]), (r1[1], r1[3]), (r1[1], r1[2]), (r1[0], r1[2])]
+            for q in range(3 if r0[2] < 0.4 else 4):
+                if q == 2:
+                    continue  # against the wall
+                j = (q + 1) % 4
+                _leaf(kit, [f.at(c0[q][0], y0, c0[q][1]), f.at(c0[j][0], y0, c0[j][1]),
+                            f.at(c1[j][0], y1, c1[j][1]), f.at(c1[q][0], y1, c1[q][1])])
+            q, j = 3, 0
+            _leaf(kit, [f.at(c0[q][0], y0, c0[q][1]), f.at(c0[j][0], y0, c0[j][1]),
+                        f.at(c1[j][0], y1, c1[j][1]), f.at(c1[q][0], y1, c1[q][1])])  # fmt: skip
+        r, yt = rows[-1]
+        _leaf(kit, [f.at(r[0], yt, r[3]), f.at(r[1], yt, r[3]), f.at(r[1], yt, r[2]),
+                    f.at(r[0], yt, r[2])])  # fmt: skip
+
+
+def _leaf(kit: Kit, q) -> None:
+    from driftmaps.ac.model_textures import tile_uv
+    from driftmaps.geometry.detail.kit import PARTS
+
+    u0, v0, u1, v1 = tile_uv("hedge")
+    w = min(1.0, math.dist(q[0], q[1]) / 1.8)
+    h = min(1.0, math.dist(q[1], q[2]) / 1.8)
+    ue, ve = u0 + (u1 - u0) * w, v1 + (v0 - v1) * h
+    kit.poly(PARTS, q, [(u0, v1), (ue, v1), (ue, ve), (u0, ve)])
+
+
+# --------------------------------------------------------------------------------------------
+# Back yard fences
+# --------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Yard:
+    """What the fences need of a house: its outline's bounds in a frame with +z to the street
+    (`right` = the viewer's right there)."""
+
+    key: str
+    centre: np.ndarray
+    front: np.ndarray  # unit XZ to the street
+    x0: float
+    x1: float
+    z0: float  # rear wall
+    z1: float  # front wall
+    tile: str = "fence"
+
+    def world(self, x: float, z: float) -> np.ndarray:
+        r = np.array([self.front[1], -self.front[0]])
+        return self.centre + x * r + z * self.front
+
+
+@dataclass
+class _Lines:
+    segs: list[shapely.LineString] = field(default_factory=list)
+
+    def near(self, s: shapely.LineString) -> bool:
+        """Most of this line already has a fence beside it."""
+        for o in self.segs:
+            if o.distance(s) < 1.1 and s.intersection(o.buffer(1.3)).length > 0.5 * s.length:
+                return True
+        return False
+
+
+def fence_runs(yards: Sequence[Yard], solid: shapely.Geometry, clear: shapely.Geometry,
+               gap: Callable[[np.ndarray, np.ndarray], float], count: Counter,
+               seen: Callable[[np.ndarray], bool] = lambda p: True
+               ) -> list[tuple[np.ndarray, np.ndarray, str]]:  # fmt: skip
+    """Board fences around back yards, as XZ segments.
+
+    A gate panel joins each side of a house to the lot line, set back from its front; the lot
+    line runs from there to the back of the yard, and the back closes it. A lot line lies
+    halfway to the neighbour (at most 2.4 m from the wall). `solid`: buildings, `clear`:
+    roads, sidewalks, lots and driveways, which no fence crosses. `seen(p)`: can a driver see
+    this point? Runs nobody sees are left out."""
+    out: list[tuple[np.ndarray, np.ndarray, str]] = []
+    done = _Lines()
+    shapely.prepare(solid)
+    shapely.prepare(clear)
+
+    def put(a, b, tile: str) -> bool:
+        s = shapely.LineString([a, b])
+        if s.length < 0.5 or clear.intersects(s.buffer(0.35)) or done.near(s):
+            return False
+        inner = shapely.LineString([a + (b - a) * 0.03, b - (b - a) * 0.03])
+        if solid.intersects(inner):
+            return False
+        if not any(seen(a + (b - a) * t) for t in (0.1, 0.5, 0.9)):
+            return True
+        out.append((a, b, tile))
+        done.segs.append(s)
+        count["fence metres"] += round(s.length)
+        return True
+
+    for y in yards:
+        r = y.world(1.0, 0.0) - y.world(0.0, 0.0)
+        depth = y.z1 - y.z0
+        gate = y.z0 + 0.35 * depth
+        back = gap(y.world(0.5 * (y.x0 + y.x1), y.z0 - 0.1), -y.front)
+        deep = float(np.clip(0.5 * back if back < 40 else 11.0, 0.0, 11.0))
+        lots = []
+        for x, s in ((y.x0, -1.0), (y.x1, 1.0)):
+            g = min(gap(y.world(x + 0.05 * s, z), r * s) for z in (gate, y.z0 + 0.5))
+            lots.append(x + s * float(np.clip(0.5 * g, 0.0, 2.4)))
+            if g < 0.7:
+                continue
+            put(y.world(x, gate), y.world(lots[-1], gate), y.tile)
+        if deep < 3.0:
+            continue
+        for x in lots:
+            if not put(y.world(x, gate), y.world(x, y.z0 - deep), y.tile):
+                put(y.world(x, y.z0 - 0.6), y.world(x, y.z0 - deep), y.tile)
+        put(y.world(lots[0], y.z0 - deep), y.world(lots[1], y.z0 - deep), y.tile)
+    return out

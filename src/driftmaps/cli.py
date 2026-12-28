@@ -337,6 +337,11 @@ def build(
         help="Recognized places from OSM, checked against the aerial photo: sports fields, "
         "running tracks, parking lots, bus stops, ponds and playgrounds.",
     ),
+    models: str = typer.Option(
+        "simple",
+        help="Houses, street objects and parked cars: simple (painted boxes, no parked cars) "
+        "or detailed (modelled porches, garages, windows, poles and cars; a bigger track).",
+    ),
     guardrails_file: Path = typer.Option(
         None,
         exists=True,
@@ -392,6 +397,8 @@ def build(
         r = _route(_pins(start, end, via), cache_dir, osm_json, buffer_m, offline, refresh, loop)
     if reverse:
         r = r.reverse()
+    if models not in ("simple", "detailed"):
+        raise typer.BadParameter("--models must be simple or detailed.")
     options = BuildOptions(
         name=name,
         track_id=track_id,
@@ -416,6 +423,7 @@ def build(
         aerial=AerialOptions(quality=aerial, colours=aerial_colours.replace("-", "_")),
         lidar=LidarOptions(on=lidar),
         places=places,
+        models=models,
     )
     if dem_file is not None:
         from driftmaps.elevation.sources import local_dem_source
