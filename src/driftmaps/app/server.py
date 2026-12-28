@@ -33,7 +33,8 @@ Binds 127.0.0.1 only. Endpoints (all JSON; errors are `{"error": "<plain English
   `scenery_density` (0..2), `aerial` ("off" | "normal" | "high", the photo on the ground),
   `aerial_colours` ("summer" | "as_is"), `lidar` (lidar point clouds: measured roofs, trees
   and near ground; default true), `places` (sports fields, running tracks, parking lots, bus
-  stops, ponds and playgrounds; default true);
+  stops, ponds and playgrounds; default true), `models` ("simple" | "detailed": houses, street
+  objects and parked cars; default simple);
   `GET /api/jobs/<job_id>`: one build at a time, the rest queued (see `jobs.py`). A loop route
   builds a circuit; `loop` is optional and, if sent, must match the route.
 - `POST /api/roads {tiles: ["14/x/y", ...]}` (at most 16): the drivable roads crossing those
@@ -1083,6 +1084,9 @@ class App:
         colours = opts.get("aerial_colours", "summer")
         if colours not in ("summer", "as_is"):
             raise ApiError(400, "aerial_colours must be summer or as_is.")
+        models = opts.get("models", "simple")
+        if models not in ("simple", "detailed"):
+            raise ApiError(400, "models must be simple or detailed.")
 
         folders = [self.settings.output_dir]
         if install:
@@ -1111,6 +1115,7 @@ class App:
                 lidar=bool(opts.get("lidar", True)),
                 places=bool(opts.get("places", True)),
                 area=area,
+                models=models,
             )
         )
         return {"job_id": job.id}

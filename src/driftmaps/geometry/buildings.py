@@ -746,6 +746,7 @@ class Building:
     ground_edges: tuple[bool, ...] | None = None
     parapet_m: float = 0.0
     landmark: bool = False  # placed whatever the budget (`_landmark`)
+    palette: object | None = None  # a house's `building_colours.HousePalette`, by its street
     mesh: MeshData | None = field(default=None, repr=False, compare=False)
 
     @property

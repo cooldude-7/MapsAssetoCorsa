@@ -167,8 +167,8 @@ def colour_houses(
     buildings: Sequence, streets: Sequence[tuple[str, np.ndarray]], front_m: float = 60.0
 ) -> dict[str, HousePalette]:
     """Give the houses among `buildings` (`geometry.buildings.Building`: `wall_style`,
-    `roof_style`, `ground_style`, `ground_edges` are set) their street's colours. `streets`:
-    (name, XZ polyline). Returns each house's palette by its id."""
+    `roof_style`, `ground_style`, `ground_edges`, `palette` are set) their street's colours.
+    `streets`: (name, XZ polyline). Returns each house's palette by its id."""
     houses = [b for b in buildings if b.category in ("house", "townhouse") and b.kind not in
               ("church", "chapel")]  # fmt: skip
     lines = [(k, shapely.LineString(xz)) for k, xz in streets if len(xz) >= 2]
@@ -192,7 +192,7 @@ def colour_houses(
             era = street_era([b.eave_h for b in some], rows, town)
             for b in some:
                 p = house_palette(key or b.id, b.id, era)
-                out[b.id] = p
+                out[b.id] = b.palette = p
                 b.wall_style = p.wall
                 if b.roof_style != "flat_membrane":
                     b.roof_style = p.roof

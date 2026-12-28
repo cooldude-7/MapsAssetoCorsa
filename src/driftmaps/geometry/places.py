@@ -172,6 +172,7 @@ class PlacesBuild:
     props: dict[str, int] = field(default_factory=dict)
     detected: list[dict] = field(default_factory=list)
     stalls: int = 0
+    stall_rects: list = field(default_factory=list, repr=False)  # aisle side first
     drivable_lots: int = 0
     seconds: float = 0.0
     log: list[tuple[int, str, list[str]]] = field(default_factory=list)  # (osm id, kind, what)
@@ -734,7 +735,7 @@ class _Planner:
                         mine.append(np.asarray(part.coords))
             if mine:
                 ln, n = lay.parking_stalls(poly, mine, self.blds if not self.blds.is_empty
-                                           else None)  # fmt: skip
+                                           else None, self.out.stall_rects)  # fmt: skip
                 self.lines(ln, g.buffer(0.05))
                 self.out.stalls += n
         for hole in poly.interiors if poly.geom_type == "Polygon" else []:

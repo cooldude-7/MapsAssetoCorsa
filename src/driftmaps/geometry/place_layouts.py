@@ -444,12 +444,14 @@ AISLE_HALF = 3.35
 
 
 def parking_stalls(
-    lot: shapely.Geometry, aisles: list[np.ndarray], keep_out: shapely.Geometry | None = None
-) -> tuple[shapely.Geometry, int]:
+    lot: shapely.Geometry, aisles: list[np.ndarray], keep_out: shapely.Geometry | None = None,
+    placed: list | None = None,
+) -> tuple[shapely.Geometry, int]:  # fmt: skip
     """Stall lines along the aisles (XZ polylines) inside the lot: perpendicular to each
     aisle on both sides, every `STALL_W`, from the aisle's edge `STALL_D` deep, wherever the
     stall lies in the lot and off the other aisles, `keep_out` and stalls already laid out
-    (aisles closer than two stall rows, bends). (lines, stall count)."""
+    (aisles closer than two stall rows, bends). (lines, stall count). `placed` receives the
+    stalls' rectangles (for parked cars, geometry.detail)."""
     if not aisles:
         return shapely.Polygon(), 0
     grid: dict[tuple[int, int], list] = {}
@@ -493,6 +495,8 @@ def parking_stalls(
                           and not lanes.intersects(stall.buffer(-0.3)) and free(stall))  # fmt: skip
                     if ok:
                         stalls += 1
+                        if placed is not None:
+                            placed.append(stall)
                     if ok or ok_prev:
                         lines.append(shapely.buffer(shapely.LineString([base, tip]), 0.05,
                                                     cap_style="flat"))  # fmt: skip

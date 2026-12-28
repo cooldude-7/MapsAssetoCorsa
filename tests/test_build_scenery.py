@@ -548,3 +548,40 @@ def test_cli_prints_the_zip_size_and_stops_big_zips(tmp_path, capsys):
     with pytest.raises(typer.Exit):
         check_zip_size(zip_of(ZIP_ERROR_MB))
     assert "error" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------------------------
+# Detailed models (geometry.detail)
+# --------------------------------------------------------------------------------------------
+
+
+def test_simple_models_leave_no_trace_of_the_detailed_ones(built, kn5):
+    assert not [n.name for n in kn5.root.children if n.name.startswith(("models_", "acmg_parked"))]
+    assert not (built.track_dir / "data" / "acmg_parked.json").exists()
+    assert "models" not in built.stats["scenery"]
+
+
+def test_detailed_models_replace_the_house_and_the_poles(forks_route, tmp_path, kn5):
+    opts = scenery_options(forks_route, tmp_path, trees=False, debug_png=False, models="detailed")
+    res = build_track(forks_route, tmp_path / "out", opts)
+    new = read_kn5(res.track_dir / f"{TRACK_ID}.kn5")
+    stats = res.stats["scenery"]["models"]
+    assert stats["houses"] == 1 and stats["hydro poles"] > 0
+    assert meshes(new, "models_house_") and meshes(new, "models_poles_")
+    # The plain house and the plain poles are gone, the rest of the furniture stays.
+    count = lambda k, p: sum(len(m.positions) for m in meshes(k, p))  # noqa: E731
+    assert count(new, "buildings_") < count(kn5, "buildings_")
+    assert count(new, "signs_") == count(kn5, "signs_") > 0
+    data = json.loads((res.track_dir / "data" / "acmg_parked.json").read_text(encoding="utf-8"))
+    assert data["version"] == 1
+    assert {c["mesh"] for c in data["cars"]} == {m.name for m in meshes(new, "acmg_parked_")}
+
+
+def test_cli_rejects_an_unknown_models_setting():
+    from typer.testing import CliRunner
+
+    from driftmaps.cli import app
+
+    res = CliRunner().invoke(app, ["build", "--start", "43.8,-80.0", "--end", "43.81,-80.0",
+                                   "--name", "x", "--models", "fancy"])  # fmt: skip
+    assert res.exit_code != 0 and "models" in res.output

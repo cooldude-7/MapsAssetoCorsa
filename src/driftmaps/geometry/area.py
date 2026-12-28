@@ -283,8 +283,9 @@ class AreaBuild:
         def speed_at(xz: np.ndarray) -> int | None:
             return int(limit[at.query(np.asarray(xz, float).reshape(2))[1]]) or None
 
+        drawn = plan if sc.details is None else sc.details.plain_furniture(plan)
         sc.furniture_meshes = fur.furniture_meshes(
-            plan, line, verge_m=options.verge_m, names=names, speed_at=speed_at,
+            drawn, line, verge_m=options.verge_m, names=names, speed_at=speed_at,
             options=options.furniture_options,
         )  # fmt: skip
         cells: dict[tuple[int, int], list[MeshData]] = defaultdict(list)
