@@ -114,6 +114,7 @@ from driftmaps.ac.model import (
     Texture,
     TextureMapping,
 )
+from driftmaps.ac.rounding import round_vertices
 from driftmaps.ac.scene import (
     DECAL_FLAGS,
     HIDDEN_WALL_FLAGS,
@@ -3522,7 +3523,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     (track_dir / MARKER_FILE).write_text(MARKER_TEXT, encoding="utf-8", newline="\n")
     # graphics hook: Custom Shaders Patch lights, grass, signals ... (driftmaps.graphics)
     graphics_stats = _add_graphics(kn5, geo, sc, options, track_dir, notes)
-    kn5_path = write_kn5(kn5, track_dir / f"{track_id}.kn5")
+    kn5_path = write_kn5(round_vertices(kn5), track_dir / f"{track_id}.kn5")
     write_ai_files(ai, track_dir)
 
     line = m.centre

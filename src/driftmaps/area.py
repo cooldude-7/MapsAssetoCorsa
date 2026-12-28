@@ -11,8 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from driftmaps.ac.kn5 import read_kn5, write_kn5
-from driftmaps.ac.model import Mesh
+from driftmaps.ac.kn5 import read_kn5
 from driftmaps.build import GRID_TAIL_M, BuildOptions, BuildResult, build_track, grid_length_m
 from driftmaps.geo.area import AreaPlan, AreaSpec, parse_area, plan_area
 from driftmaps.geo.named_places import fetch_named_places
@@ -102,19 +101,6 @@ def check_surface(area: AreaBuild, kn5_path: Path) -> SurfaceReport:
                          np.concatenate(beside) if beside else None)  # fmt: skip
 
 
-def _round_vertices(path: Path) -> None:
-    """Positions to 1 mm, normals to 1/256, UVs to 1/4096: a smaller zip, no visible change.
-    Equal vertices stay equal, so no seam opens (the surface check runs on the result)."""
-    kn5 = read_kn5(path)
-    for m in kn5.iter_nodes():
-        if isinstance(m, Mesh):
-            for name, step in (("positions", 1024), ("normals", 256), ("tangents", 256),
-                               ("uvs", 4096)):  # fmt: skip
-                setattr(m, name, (np.round(getattr(m, name) * step) / step).astype(np.float32))
-            m.bounding_sphere = None  # computed again when written
-    write_kn5(kn5, path)
-
-
 def build_area(
     spec: AreaSpec,
     out_dir: Path,
@@ -150,7 +136,6 @@ def build_area(
         if options.progress is not None:
             options.progress("Checking every street", 0.99)
         kn5 = result.track_dir / f"{result.track_id}.kn5"
-        _round_vertices(kn5)
         report = check_surface(opts.area, kn5)
         result.stats["area"]["surface_check"] = report.summary()
         if not report.clean:
