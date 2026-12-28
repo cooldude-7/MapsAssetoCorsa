@@ -31,6 +31,7 @@ from driftmaps.geo.area import AreaError, AreaSpec, parse_area, plan_area
 from driftmaps.geo.named_places import parse_named_places
 from driftmaps.geo.overpass import NetworkData, OsmNode, Way, paved_within
 from driftmaps.geo.project import LocalProjection
+from driftmaps.geo.roadside_osm import RoadsideOsm
 from driftmaps.geometry import area as area_mod
 from driftmaps.geometry.area import AreaBuild
 from driftmaps.geometry.area_network import AreaNetwork
@@ -89,6 +90,18 @@ def town() -> NetworkData:
 SPEC = AreaSpec.around(*ORIGIN, 640.0)
 
 
+def roadside() -> RoadsideOsm:
+    """Two street cabinets, the second one just past the area's edge, and a fence."""
+    lon, lat = PROJ.to_lonlat(
+        np.array([60.0, 323.0, 30.0, 80.0]), np.array([-9.0, -9.0, 22.0, 22.0])
+    )
+    box = {"man_made": "street_cabinet"}
+    return RoadsideOsm(
+        lines=[(np.stack([lon[2:], lat[2:]], axis=1), {"barrier": "fence", "fence_type": "wood"})],
+        nodes=[(float(lon[k]), float(lat[k]), box) for k in (0, 1)],
+    )
+
+
 @pytest.fixture(scope="module")
 def dem(tmp_path_factory) -> CogSource:
     path = tmp_path_factory.mktemp("dem") / "hills.tif"
@@ -111,7 +124,7 @@ def built(dem, tmp_path_factory):
     options = BuildOptions(
         name="Area Test", track_id=TRACK_ID, cache_dir=tmp_path_factory.mktemp("cache"),
         elevation_sources={"hills": dem}, elevation_chain=["hills"], trees=False,
-        buildings=False, places=False, osm_barriers=(), offline=True,
+        buildings=False, places=False, osm_barriers=(), offline=True, roadside_osm=roadside(),
     )  # fmt: skip
     with warnings.catch_warnings():  # no photos, lidar ... offline
         warnings.simplefilter("ignore")
@@ -204,6 +217,12 @@ def test_every_street_is_built(built):
     assert total > 2500.0
     assert not any(e["class"] == "service" for e in nav["edges"])  # the private lane
     assert all(e["oneway"] for e in nav["edges"] if e["name"] == "Twin Avenue")
+
+
+def test_roadside_boxes_and_fences_stay_in_the_area(built):
+    side = built.stats["scenery"]["roadside"]
+    assert side["fence_m"]["osm"] == pytest.approx(50, abs=3)
+    assert built.stats["scenery"]["furniture"]["by_kind"]["box:green"] == {"osm": 1}
 
 
 def test_surface_is_whole(built):

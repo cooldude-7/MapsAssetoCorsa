@@ -3082,7 +3082,8 @@ def _roadside_stage(geo, net, lidar, mly, ground, options, sc) -> list[StreetIte
         centre_xz=geo.model.centre[:, [0, 2]] if geo.area is None else None,
     )  # fmt: skip
     if geo.area is not None:
-        items = [i for i in items if net.contains(np.array([[i.position[0], i.position[2]]]))[0]]
+        box = geo.area.network
+        items = [i for i in items if box.contains(np.array([i.position[0], i.position[2]]))[0]]
     return items
 
 
