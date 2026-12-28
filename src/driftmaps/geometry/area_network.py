@@ -29,6 +29,7 @@ from driftmaps.geo.area import StreetEnd, link_pieces, pair_ends, street_rank
 from driftmaps.geometry import network as netmod
 from driftmaps.geometry.network import CentreLine, HeightField, PlaneZone, SideRoad, is_oneway
 from driftmaps.geometry.road import RoadModel
+from driftmaps.geometry.street_items import highway_rank
 
 __all__ = ["AreaHeight", "AreaNetwork", "StreetLine", "solve_heights", "street_strokes"]
 
@@ -36,7 +37,9 @@ DEAD_END_OUTSIDE_M = 60.0  # a cul-de-sac reaching this far past the edge is bui
 SMOOTH_WAVE_M = 45.0  # bumps in the ground much shorter than this are smoothed away
 BLEND_M = 5.0  # a smaller street blends into a bigger one over this (as into the route)
 EXTEND_M = 12.0  # a street's end carries on at its slope this far (turning circles)
-JOINED_M = 2.0
+JOINED_M = 2.0  # ... and this far where other streets join it
+CONTROL_REACH_M = 40.0
+LOCAL_STREETS = ("residential", "unclassified", "living_street")
 REACH_M = 40.0
 CELL_M = 32.0
 MIN_PAINT_SPAN_M = 8.0
@@ -461,6 +464,7 @@ class AreaNetwork:
 
     box: tuple[float, float, float, float]
     lines: list[StreetLine] = field(default_factory=list, repr=False)
+    _junctions: cKDTree | None = field(default=None, repr=False)
     low_bridges: set[int] = field(default_factory=set)
     _bridges: dict[int, bool] = field(default_factory=dict, repr=False)
 
@@ -545,6 +549,30 @@ class AreaNetwork:
             return []
         ys, self.lines = solve_heights(pieces, [m.half_width for m in models], ground, fixed)
         return ys
+
+    def controls(self, j, legs, controls: Sequence, junctions: Sequence) -> list:
+        """The mapped traffic control of junction `j`: signs belong to the nearest junction
+        only (blocks are short here), and the stem of a T of two equal local streets stops,
+        as in Ontario's subdivisions, when nothing is mapped there."""
+        if self._junctions is None or self._junctions.n != len(junctions):
+            self._junctions = cKDTree(np.array([k.xz for k in junctions]).reshape(-1, 2))
+        near = [c for c in controls if np.linalg.norm(c.xz - j.xz) <= CONTROL_REACH_M]
+        mine = []
+        for c in near:
+            if c.tags.get("highway") != "traffic_signals":
+                d = float(self._junctions.query(c.xz)[0])
+                if np.linalg.norm(c.xz - j.xz) > d + 0.5:
+                    continue
+            mine.append(c)
+        through = netmod._through(legs)
+        if mine or len(legs) != 3 or through is None:
+            return mine
+        stem = legs[next(k for k in range(3) if k not in through)]
+        ranks = {highway_rank(leg.highway) for leg in legs}
+        if stem.approach and len(ranks) == 1 and stem.highway in LOCAL_STREETS:
+            xz = j.xz + stem.direction * 5.0
+            mine.append(netmod.NetNode(-1, xz, {"highway": "stop"}))
+        return mine
 
     def height_field(
         self, route: Sequence[CentreLine], planes: Sequence[PlaneZone]

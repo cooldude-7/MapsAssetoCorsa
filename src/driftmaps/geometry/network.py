@@ -1686,7 +1686,9 @@ def build_network(
         _control(
             j,
             legs,
-            controls,
+            controls
+            if options.area is None  # free roam: which mapped signs belong to this junction
+            else options.area.controls(j, legs, controls, junctions),
             sides,
             model,
             carriage,

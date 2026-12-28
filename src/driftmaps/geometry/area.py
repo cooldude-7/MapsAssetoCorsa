@@ -36,7 +36,7 @@ from driftmaps.geometry.aerial_ground import (
 from driftmaps.geometry.area_network import AreaNetwork
 from driftmaps.geometry.barriers import ScenePiece
 from driftmaps.geometry.buildings import BuildingOptions
-from driftmaps.geometry.clearance import DrivableSurface, footprint_polygon
+from driftmaps.geometry.clearance import DrivableSurface
 from driftmaps.geometry.network import RoadNetwork
 from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tangents
 from driftmaps.geometry.road import RoadModel
@@ -46,10 +46,12 @@ __all__ = ["AreaBuild", "Stations", "area_terrain_options", "edge_barriers", "pl
 
 # Terrain: 2 m cells within 8 m of the streets (`TerrainExtra.fine_m`), then coarser. Only
 # what a car can reach is physical: the hidden walls stand 4 m from the streets.
-AREA_RINGS = ((8.0, 2.0), (60.0, 5.0), (150.0, 10.0), (900.0, 30.0))
+AREA_RINGS = ((8.0, 4.0), (60.0, 8.0), (150.0, 14.0), (900.0, 40.0))
 AREA_NEAR_M = 14.0
 REACH_M = 0.75
-CURB_M = 0.05
+EDGE_MERGE_M = 0.05  # the ground joins the streets' edges at points at least this far apart
+FINE_CELL_M = 4.0
+RING_REACH_M = 0.0
 BUILDING_BYTES = 48_000_000  # mesh bytes for 4 square kilometres
 FAR_DEM_M = 250.0  # the coarse elevation source is used this far outside the box
 TILE_M = 250.0  # photo tiles: a plain square grid, the size the tile streaming test uses
@@ -152,8 +154,9 @@ class AreaBuild:
             a, b = left_outer[i], right_outer[i]
             n = max(2, math.ceil(float(np.linalg.norm(b - a))))
             caps.append(a + np.linspace(0.0, 1.0, n + 1)[1:-1, None] * (b - a))
-        edge = np.concatenate([net.edge_points, *caps])
-        extra = TerrainExtra(net.footprint, edge, edge, np.zeros(len(edge)), hidden)
+        edge = _thin(np.concatenate([net.edge_points, *caps]), EDGE_MERGE_M)
+        extra = TerrainExtra(net.footprint, edge, edge, np.zeros(len(edge)), hidden,
+                             fine_cell_m=FINE_CELL_M, ring_reach_m=RING_REACH_M)  # fmt: skip
         box = self.network
 
         def fn(xz: np.ndarray, far: bool) -> np.ndarray:
@@ -337,30 +340,22 @@ class AreaBuild:
         return street_stats(self.plan, net) | {"lap_m": round(self.lap_m)}
 
 
+def _thin(p: np.ndarray, merge_m: float) -> np.ndarray:
+    """`p` without points closer than `merge_m` to an earlier one."""
+    keep = np.ones(len(p), bool)
+    for a, b in sorted(cKDTree(p).query_pairs(merge_m)):
+        if keep[a]:
+            keep[b] = False
+    return p[keep]
+
+
 def street_surface(net: RoadNetwork, geo) -> DrivableSurface:
     """What cars drive on, for placing poles and signs. The network's own footprint counts the
     boulevards and sidewalks of curbed streets, where all the poles stand."""
-    curbed, asphalt = [], []
-    for sr in net.side_roads:
-        if sr.urban is not None and np.any(sr.urban) and len(sr.xz) >= 2:
-            reach = float(np.max(sr.model.half_width)) + 8.0
-            keep = np.asarray(sr.urban, bool)
-            for run in np.split(np.arange(len(keep)), np.flatnonzero(np.diff(keep)) + 1):
-                if keep[run[0]] and len(run) >= 2:
-                    line = shapely.LineString(sr.xz[run])
-                    curbed.append(line.buffer(reach, cap_style="flat"))
-                    m = sr.model
-                    side = m.left[run] * (m.half_width[run] + CURB_M)[:, None]
-                    asphalt.append(footprint_polygon(m.centre[run] + side, m.centre[run] - side))
     like = copy.copy(net)
-    foot = net.footprint
-    if curbed:
-        for j in net.junctions:  # the rounded corners
-            wide = max((float(net.side_roads[k].model.half_width.max()) for k, _ in j.legs),
-                       default=3.0)  # fmt: skip
-            asphalt.append(shapely.Point(j.xz).buffer(1.25 * wide + 2.0, quad_segs=4))
-        foot = shapely.union_all([foot.difference(shapely.union_all(curbed)), *asphalt])
-    like.footprint = shapely.make_valid(foot)
+    like.footprint = shapely.make_valid(
+        shapely.union(net.polygons["asphalt"], net.polygons["gravel"])
+    )
     return DrivableSurface.build(geo.model, oneway=geo.oneway, net=like,
                                  driving_side=geo.driving_side)  # fmt: skip
 

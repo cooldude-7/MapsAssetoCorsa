@@ -401,7 +401,7 @@ class BuildRunner:
             "trees": int(_num((scenery.get("trees") or {}).get("total"))),
             "buildings": int(_num((scenery.get("buildings") or {}).get("buildings"))),
             "loop": bool(getattr(req.route, "closed", False)),
-            "street_km": (stats.get("area") or {}).get("street_km"),  # free roam
+            **({"street_km": stats["area"].get("street_km")} if stats.get("area") else {}),
             # What the player must know about the track (e.g. no side roads were built).
             "warnings": [str(w) for w in (getattr(result, "alerts", None) or [])],
         }
