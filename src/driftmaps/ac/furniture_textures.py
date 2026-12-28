@@ -149,6 +149,8 @@ SWATCHES: dict[str, tuple[int, int, int]] = {
     "paint_white": (235, 235, 230),
     "backplate_yellow": (222, 228, 40),  # fluorescent yellow retroreflective border
     "lens_off": (34, 34, 32),
+    "box_green": (62, 88, 66),  # utility boxes (geometry.roadside_items)
+    "box_grey": (158, 162, 158),
 }
 _SWATCH_Y = 288
 _SWATCH = 32

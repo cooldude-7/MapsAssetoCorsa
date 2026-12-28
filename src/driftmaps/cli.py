@@ -384,6 +384,12 @@ def build(
         help="Recognized places from OSM, checked against the aerial photo: sports fields, "
         "running tracks, parking lots, bus stops, ponds and playgrounds.",
     ),
+    roadside: bool = typer.Option(
+        True,
+        "--roadside/--no-roadside",
+        help="Fences, long grass, wood edges and the tree line on the horizon, from lidar, OSM "
+        "and the aerial photo.",
+    ),
     models: str = typer.Option(
         "simple",
         help="Houses, street objects and parked cars: simple (painted boxes, no parked cars) "
@@ -503,6 +509,7 @@ def build(
         aerial=AerialOptions(quality=aerial, colours=aerial_colours.replace("-", "_")),
         lidar=LidarOptions(on=lidar),
         places=places,
+        roadside=roadside,
         models=models,
         graphics=graphics,
     )
