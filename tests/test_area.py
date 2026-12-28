@@ -1,0 +1,306 @@
+"""A free roam area: every street of a box built alike (docs/FREE_ROAM.md).
+
+The town is made up (a grid with a divided avenue, a roundabout, a cul-de-sac, a signalled
+crossing and a street that leaves the box), on made-up rolling ground. One module-wide build
+goes through the real pipeline without any download and the written folder is read back."""
+
+from __future__ import annotations
+
+import json
+import math
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pytest
+import rasterio
+from rasterio.transform import from_origin
+from rasterio.warp import transform
+
+from driftmaps import cli
+from driftmaps.ac.ai_line import read_ai
+from driftmaps.ac.kn5 import read_kn5, validate
+from driftmaps.ac.model import Dummy, Mesh
+from driftmaps.app.server import ApiError, _parse_area
+from driftmaps.area import build_area
+from driftmaps.build import BuildOptions
+from driftmaps.elevation.sources import CogSource, SourceInfo
+from driftmaps.geo.area import AreaError, AreaSpec, parse_area, plan_area
+from driftmaps.geo.named_places import parse_named_places
+from driftmaps.geo.overpass import NetworkData, OsmNode, Way
+from driftmaps.geo.project import LocalProjection
+from driftmaps.geometry import area as area_mod
+from driftmaps.geometry.surface_check import Street, check_streets
+
+ORIGIN = (43.8075, -79.9870)
+PROJ = LocalProjection(*ORIGIN)
+TRACK_ID = "dm_area_test"
+
+
+def town() -> NetworkData:
+    at: dict[int, tuple[float, float]] = {}
+    ids: dict[tuple[float, float], int] = {}
+
+    def node(x: float, y: float) -> int:
+        key = (round(x, 2), round(y, 2))
+        if key not in ids:
+            ids[key] = 100 + len(ids)
+            at[ids[key]] = key
+        return ids[key]
+
+    ways: list[Way] = []
+
+    def way(points, name: str, highway: str = "residential", **tags) -> list[int]:
+        nids = [p if isinstance(p, int) else node(*p) for p in points]
+        xy = np.array([at[n] for n in nids])
+        lon, lat = PROJ.to_lonlat(xy[:, 0], xy[:, 1])
+        tags = {"highway": highway, "name": name, "surface": "asphalt", **tags}
+        ways.append(Way(1000 + len(ways), tuple(nids), np.stack([lon, lat], -1), tags))
+        return nids
+
+    xs = (-600, -450, -200, -100, 0, 100, 200, 450, 600)
+    way([(x, 0) for x in xs], "Main Street", "tertiary", maxspeed="50", lanes="2")
+    way([(x, 186) for x in xs], "Twin Avenue", "secondary", oneway="yes", lanes="2")
+    way([(x, 200) for x in reversed(xs)], "Twin Avenue", "secondary", oneway="yes", lanes="2")
+    for x, name in ((-200, "West Street"), (0, "Middle Street")):
+        way([(x, -200), (x, -100), (x, 0), (x, 100), (x, 186), (x, 200)], name)
+    # A roundabout at the south east corner of the grid.
+    ring = [(200 + 18 * math.cos(a), -200 + 18 * math.sin(a))
+            for a in np.linspace(0.0, 2.0 * math.pi, 25)[:-1]]  # fmt: skip
+    way([*ring, ring[0]], "", "residential", junction="roundabout", oneway="yes")
+    way([(-200, -200), (0, -200), ring[12]], "Bottom Street")
+    way([ring[6], (200, -100), (200, 0), (200, 100), (200, 186), (200, 200)], "East Street")
+    way([(0, -100), (60, -100), (110, -110)], "Short Court")
+    way([(-100, 0), (-100, 40)], "", "service", access="private")
+    tagged = {node(0, 0): {"highway": "traffic_signals"},
+              node(110, -110): {"highway": "turning_circle"}}  # fmt: skip
+    nodes = []
+    for n, tags in tagged.items():
+        lon, lat = PROJ.to_lonlat(*at[n])
+        nodes.append(OsmNode(n, (float(lon), float(lat)), tags))
+    return NetworkData(tuple(ways), tuple(nodes), "2026-01-01T00:00:00Z")
+
+
+SPEC = AreaSpec.around(*ORIGIN, 640.0)
+
+
+@pytest.fixture(scope="module")
+def dem(tmp_path_factory) -> CogSource:
+    path = tmp_path_factory.mktemp("dem") / "hills.tif"
+    (x0,), (y0,) = transform("EPSG:4326", "EPSG:32617", [ORIGIN[1]], [ORIGIN[0]])
+    a = np.arange(-1500.0, 1500.0, 5.0)
+    e, n = np.meshgrid(a, -a)
+    z = 100.0 + 4.0 * np.sin(e / 130.0) + 3.0 * np.cos(n / 110.0)
+    with rasterio.open(
+        path, "w", driver="GTiff", height=len(a), width=len(a), count=1, dtype="float32",
+        crs="EPSG:32617", transform=from_origin(x0 - 1502.5, y0 + 1502.5, 5.0, 5.0),
+    ) as dst:  # fmt: skip
+        dst.write(z.astype(np.float32), 1)
+    return CogSource(SourceInfo("hills", "Made-up hills", 5.0, "DTM", "none", "none"), str(path))
+
+
+@pytest.fixture(scope="module")
+def built(dem, tmp_path_factory):
+    mp = pytest.MonkeyPatch()
+    mp.setattr(area_mod, "AREA_RINGS", ((8.0, 3.0), (60.0, 10.0), (200.0, 40.0)))
+    options = BuildOptions(
+        name="Area Test", track_id=TRACK_ID, cache_dir=tmp_path_factory.mktemp("cache"),
+        elevation_sources={"hills": dem}, elevation_chain=["hills"], trees=False,
+        buildings=False, places=False, osm_barriers=(), offline=True,
+    )  # fmt: skip
+    with warnings.catch_warnings():  # no photos, lidar ... offline
+        warnings.simplefilter("ignore")
+        result = build_area(SPEC, tmp_path_factory.mktemp("out"), options, osm=town())
+    mp.undo()
+    return result
+
+
+# --------------------------------------------------------------------------------------------
+# The box and the plan
+# --------------------------------------------------------------------------------------------
+
+
+def test_parse_area():
+    s = parse_area("43.80,-79.99,43.82,-79.96")
+    assert (s.south, s.west, s.north, s.east) == (43.80, -79.99, 43.82, -79.96)
+    assert parse_area("43.82,-79.96,43.80,-79.99") == s  # any two opposite corners
+    for text in ("43.81,-79.98,2km", "43.81,-79.98,2000m", "43.81,-79.98,2000"):
+        assert parse_area(text).size_m == pytest.approx((2000.0, 2000.0), rel=0.01)
+    for bad in ("43.81", "a,b,c", "43.81,-79.98,-2km", "1,2,3,4,5"):
+        with pytest.raises(AreaError):
+            parse_area(bad)
+
+
+def test_size_limits():
+    assert AreaSpec.around(*ORIGIN, 2000.0).check() is None
+    assert "heavy" in AreaSpec.around(*ORIGIN, 2400.0).check()
+    for side in (300.0, 2600.0):
+        with pytest.raises(AreaError):
+            AreaSpec.around(*ORIGIN, side).check()
+
+
+def test_sweep_leaves_nothing_out():
+    xy = PROJ.to_xy(SPEC.sweep(50.0))
+    step = np.linspace(-320.0, 320.0, 33)
+    q = np.stack(np.meshgrid(step, step), -1).reshape(-1, 2)
+    a, b = xy[:-1], xy[1:]
+    d = b - a
+    t = np.clip(((q[:, None] - a) * d).sum(-1) / np.maximum((d * d).sum(-1), 1e-9), 0.0, 1.0)
+    assert np.linalg.norm(q[:, None] - a - t[..., None] * d, axis=-1).min(axis=1).max() < 26.0
+
+
+def test_plan():
+    plan = plan_area(SPEC, behind_m=150.0, osm=town())
+    assert plan.spine_name == "Main Street"
+    assert plan.loop_nodes[0] != 0 and plan.loop_lonlat is not None
+    assert plan.run_up_m >= 150.0
+    assert plan.street_km > 2.5
+
+
+# --------------------------------------------------------------------------------------------
+# The built track
+# --------------------------------------------------------------------------------------------
+
+
+def test_files(built):
+    d = built.track_dir
+    kn5 = read_kn5(d / f"{TRACK_ID}.kn5")
+    assert validate(kn5) == []
+    ui = json.loads((d / "ui" / "ui_track.json").read_text(encoding="utf-8"))
+    assert "free roam" in ui["tags"] and "touge" not in ui["tags"]
+    assert int(ui["pitboxes"]) >= 1
+    assert not (d / "data" / "acmg_touge.json").exists()
+    dummies = {n.name for n in kn5.iter_nodes() if isinstance(n, Dummy)}
+    for name in ("AC_START_0", "AC_PIT_0", "AC_TIME_0_L", "AC_TIME_1_R", "AC_TIME_2_L"):
+        assert name in dummies
+    assert not any(n.startswith("AC_AB_") for n in dummies)
+
+
+def test_every_street_is_built(built):
+    nav = json.loads((built.track_dir / "data" / "acmg_nav.json").read_text(encoding="utf-8"))
+    names = {e["name"] for e in nav["edges"]}
+    assert {"Main Street", "Twin Avenue", "West Street", "Middle Street", "Bottom Street",
+            "East Street", "Short Court"} <= names  # fmt: skip
+    total = sum(math.dist(p[::2], q[::2]) for e in nav["edges"]
+                for p, q in zip(e["pts"][:-1], e["pts"][1:], strict=True))  # fmt: skip
+    assert total > 2500.0
+    assert not any(e["class"] == "service" for e in nav["edges"])  # the private lane
+    assert all(e["oneway"] for e in nav["edges"] if e["name"] == "Twin Avenue")
+
+
+def test_surface_is_whole(built):
+    check = built.stats["area"]["surface_check"]
+    assert "0 gaps, 0 steps" in check and "0 with terrain" in check and "0 holes" in check, check
+
+
+def test_streets_end_at_barriers(built):
+    kn5 = read_kn5(built.track_dir / f"{TRACK_ID}.kn5")
+    walls = [n for n in kn5.iter_nodes() if isinstance(n, Mesh) and n.name.startswith("1WALL_edge")]
+    # Main Street and both carriageways of Twin Avenue leave the box at both ends.
+    assert len(walls) == 6 and all(w.is_renderable for w in walls)
+    for w in walls:
+        x, z = np.abs(w.positions[:, [0, 2]].mean(axis=0) - _centre(built))
+        assert max(x, z) == pytest.approx(320.0, abs=8.0)
+
+
+def _centre(built) -> np.ndarray:
+    p = built.geometry.projection.to_xy(np.array([[ORIGIN[1], ORIGIN[0]]]))[0]
+    return np.array([p[0], -p[1]])
+
+
+def test_ai_line_is_a_lap_on_the_streets(built):
+    ai = read_ai(built.track_dir / "ai" / "fast_lane.ai")
+    p = np.asarray(ai.positions, np.float64)
+    assert np.linalg.norm(p[0] - p[-1]) < 5.0
+    kn5 = read_kn5(built.track_dir / f"{TRACK_ID}.kn5")
+    from driftmaps.geometry.surface_check import _field, mesh_list
+
+    road = _field(mesh_list(kn5), ("1ROAD",))
+    y = road.heights(p[:, [0, 2]], p[:, 1], 1.0, 1.0)
+    assert np.isfinite(y).mean() > 0.995
+    above = p[:, 1] - y  # the game's own height over the road
+    assert np.nanmax(np.abs(above - np.nanmedian(above))) < 0.1
+
+
+# --------------------------------------------------------------------------------------------
+# The surface check itself
+# --------------------------------------------------------------------------------------------
+
+
+def _slab(name, x0, x1, y0, y1, half=4.0):
+    p = np.array([[x0, y0, -half], [x1, y1, -half], [x1, y1, half], [x0, y0, half]], float)
+    return name, p, np.array([[0, 1, 2], [0, 2, 3]])
+
+
+def _street():
+    x = np.linspace(1.0, 99.0, 99)
+    return Street(np.stack([x, 0 * x, 0 * x], 1), np.full(99, 3.0), "test")
+
+
+def test_check_finds_each_fault():
+    ok = [_slab("1ROAD_a", 0, 50, 0, 0), _slab("1ROAD_b", 50, 100, 0, 0)]
+    assert check_streets(ok, [_street()]).clean
+    gap = check_streets([ok[0], _slab("1ROAD_b", 51.2, 100, 0, 0)], [_street()])
+    assert gap.gaps and not gap.steps
+    step = check_streets([ok[0], _slab("1ROAD_b", 50, 100, 0.1, 0.1)], [_street()])
+    assert len(step.steps) == 5 and step.steps[0][2] == pytest.approx(0.1)
+    poke = check_streets([*ok, _slab("1GRASS_x", 20, 22, 0.05, 0.05)], [_street()])
+    assert poke.pokes and not poke.gaps and poke.pokes[0][2] == pytest.approx(0.05)
+    ground = [*ok, _slab("1GRASS_x", 0, 60, -0.1, -0.1, half=8.0)]
+    beside = np.array([[30.0, 0.0, 6.0], [80.0, 0.0, 6.0]])
+    assert check_streets(ground, [_street()], None, beside).holes == [(80.0, 6.0)]
+
+
+def test_raised_islands_are_no_fault():
+    ok = [_slab("1ROAD_a", 0, 100, 0, 0), _slab("1ROAD_isl", 40, 50, 0.15, 0.15, half=0.5)]
+    assert check_streets(ok, [_street()]).clean
+
+
+# --------------------------------------------------------------------------------------------
+# Places, app, command line
+# --------------------------------------------------------------------------------------------
+
+
+def test_named_places():
+    def el(name, lat, **tags):
+        return {"type": "node", "lat": lat, "lon": -79.9, "tags": {"name": name, **tags}}
+
+    got = parse_named_places(json.dumps({"elements": [
+        el("Oak School", 43.8, amenity="school"), el("Oak School", 43.8001, building="school"),
+        el("Lot 3", 43.8, amenity="parking"), el("Corner Mall", 43.81, shop="mall"),
+        el("Fresh Bread", 43.81, shop="bakery"), el("Elm House", 43.8, building="house"),
+        {"type": "way", "center": {"lat": 43.82, "lon": -79.9},
+         "tags": {"name": "Hill Park", "leisure": "park"}},
+    ]}))  # fmt: skip
+    assert [(n, k) for n, k, _, _ in got] == [
+        ("Corner Mall", "plaza"), ("Fresh Bread", "shop"), ("Hill Park", "park"),
+        ("Oak School", "school"),
+    ]  # fmt: skip
+
+
+def test_app_checks_the_box():
+    assert _parse_area(None) is None
+    assert _parse_area([SPEC.south, SPEC.west, SPEC.north, SPEC.east]) == SPEC
+    for bad in ("43", [1, 2, 3], [1, 2, 3, "x"], [43.0, -80.0, 43.5, -79.5]):
+        with pytest.raises(ApiError):
+            _parse_area(bad)
+
+
+def test_cli(monkeypatch, tmp_path: Path):
+    from typer.testing import CliRunner
+
+    seen = []
+
+    def fake(spec, out, options, **kw):
+        seen.append((spec, options.name))
+        raise AreaError("No streets there.")
+
+    monkeypatch.setattr("driftmaps.area.build_area", fake)
+    base = ["build", "--name", "Town", "--out", str(tmp_path)]
+    res = CliRunner().invoke(cli.app, [*base, "--area", "43.8075,-79.987,1km"])
+    assert res.exit_code == 1 and "No streets there." in res.output
+    assert seen[0][0].size_m == pytest.approx((1000.0, 1000.0), rel=0.01)
+    res = CliRunner().invoke(cli.app, [*base, "--area", "43.8,-79.9,9km"])
+    assert res.exit_code == 2 and len(seen) == 1
+    res = CliRunner().invoke(cli.app, [*base, "--area", "43.8,-79.9,1km", "--loop"])
+    assert res.exit_code == 2 and len(seen) == 1

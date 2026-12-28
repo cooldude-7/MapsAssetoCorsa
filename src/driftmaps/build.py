@@ -2364,7 +2364,7 @@ def _buildings(
             res.footprints, geo.projection, geo.near_model, ground,
             corridor=corridor, canopy=c, seed=track_id, roads=roads, landcover=landcover,
             paved=paved, report=sc.building_report, areas=areas, local_roads=local,
-            roof_fit=roof_fit,
+            roof_fit=roof_fit, options=geo.area.building_options() if geo.area else None,
         )  # fmt: skip
 
     try:
@@ -2606,7 +2606,7 @@ def _furniture(
         m, oneway=geo.oneway, net=sc.network, driving_side=geo.driving_side
     )
     if geo.area is not None and sc.network is not None:
-        geo.area.furniture(geo, ground, options, sc, street_items, osm, mly, coverage, surface,
+        geo.area.furniture(geo, ground, options, sc, street_items, osm, mly, coverage,
                            _town_at(sc), _signal_nodes(sc))  # fmt: skip
         return
     plan = plan_furniture(
@@ -2660,7 +2660,8 @@ def _trees(
     exclude = _tree_exclusion(geo, sc)
     try:
         sc.trees = place_trees(
-            geo.near_model, canopy, landcover=landcover, exclude=exclude, seed=track_id, options=vopt,
+            geo.near_model, canopy, landcover=landcover, exclude=exclude, seed=track_id,
+            options=vopt,
             crowns=crowns,
         )
     except _DATA_ERRORS as e:
@@ -3106,6 +3107,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             wall_corridor, lot_ids = drivable_corridor(
                 places_osm, geo.projection, corridor, near_model.centre[:, [0, 2]]
             )
+        if area is not None:  # free roam: only ground a car can reach is physical
+            area.reach(terrain, wall_corridor)
         lines = wall_lines(wall_corridor, fine_zone=fine_zone)
         if net is not None:
             lines.rings += net.island_walls
@@ -3286,7 +3289,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         run=run,
     )
     write_ui_track_json(ui_dir / "ui_track.json", ui)
-    if not geo.closed and area is None:  # the "touge" tag's New Mode reads its gates and starts from here
+    if not geo.closed and area is None:  # the "touge" tag's New Mode reads its gates from here
         (data_dir / TOUGE_FILE).write_text(
             json.dumps(_touge_data(geo, dummies, track_id), indent=1) + "\n",
             encoding="utf-8",

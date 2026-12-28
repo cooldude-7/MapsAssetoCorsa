@@ -36,6 +36,7 @@ DEAD_END_OUTSIDE_M = 60.0  # a cul-de-sac reaching this far past the edge is bui
 SMOOTH_WAVE_M = 45.0  # bumps in the ground much shorter than this are smoothed away
 BLEND_M = 5.0  # a smaller street blends into a bigger one over this (as into the route)
 EXTEND_M = 12.0  # a street's end carries on at its slope this far (turning circles)
+JOINED_M = 2.0
 REACH_M = 40.0
 CELL_M = 32.0
 MIN_PAINT_SPAN_M = 8.0
@@ -88,16 +89,18 @@ def street_strokes(pieces: Sequence[Piece]) -> list[list[tuple[int, bool]]]:
 
 
 class StreetLine:
-    """One stroke for height queries: its line runs on past both ends at the end slope."""
+    """One stroke for height queries: its line runs on past both ends at the end slope, only a
+    little (`JOINED_M`) at an end that is `joined` to other streets, whose ground that is."""
 
-    def __init__(self, xz: np.ndarray, y: np.ndarray, hw: np.ndarray):
+    def __init__(self, xz: np.ndarray, y: np.ndarray, hw: np.ndarray,
+                 joined: tuple[bool, bool] = (False, False)):  # fmt: skip
         keep = np.concatenate([[True], np.linalg.norm(np.diff(xz, axis=0), axis=1) > 1e-6])
         xz, y, hw = xz[keep], y[keep], hw[keep]
         self.core = len(xz)
         if len(xz) >= 2:
             k = min(3, len(xz) - 1)
-            before = self._beyond(xz[0], xz[k], y[0], y[k])
-            after = self._beyond(xz[-1], xz[-1 - k], y[-1], y[-1 - k])
+            before = self._beyond(xz[0], xz[k], y[0], y[k], joined[0])
+            after = self._beyond(xz[-1], xz[-1 - k], y[-1], y[-1 - k], joined[1])
             xz = np.vstack([before[0], xz, after[0]])
             y = np.concatenate([[before[1]], y, [after[1]]])
             hw = np.concatenate([hw[:1], hw, hw[-1:]])
@@ -106,11 +109,12 @@ class StreetLine:
         self.line = CentreLine(*_dense(xz, y, hw))
 
     @staticmethod
-    def _beyond(p0, p1, y0, y1) -> tuple[np.ndarray, float]:
+    def _beyond(p0, p1, y0, y1, joined) -> tuple[np.ndarray, float]:
         v = p0 - p1
         run = max(float(np.linalg.norm(v)), 1e-6)
         slope = float(np.clip((y0 - y1) / run, -0.15, 0.15))
-        return p0 + v / run * EXTEND_M, float(y0 + slope * EXTEND_M)
+        far = JOINED_M if joined else EXTEND_M
+        return p0 + v / run * far, float(y0 + slope * far)
 
 
 def _dense(xz: np.ndarray, y: np.ndarray, hw: np.ndarray, step: float = 1.5):
@@ -135,6 +139,17 @@ def _dense(xz: np.ndarray, y: np.ndarray, hw: np.ndarray, step: float = 1.5):
 def _smoothstep(t: np.ndarray) -> np.ndarray:
     t = np.clip(t, 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
+
+
+LEVEL_M = 16.0
+JUMP_M = 0.03  # a jump: more than this beyond a slope of JUMP_SLOPE
+JUMP_SLOPE = 0.2
+EASE_M = 2.0
+_DISC = np.array(
+    [(0.0, 0.0)]
+    + [(r * math.cos(a), r * math.sin(a)) for r, n in ((0.35, 6), (0.65, 10), (0.95, 14))
+       for a in np.arange(n) * 2.0 * math.pi / n]
+)  # fmt: skip
 
 
 class AreaHeight(HeightField):
@@ -165,6 +180,31 @@ class AreaHeight(HeightField):
         allp = np.concatenate([ln.xz for ln in self.lines]) if self.lines else np.zeros((0, 2))
         self._all_y = np.concatenate([ln.y for ln in self.lines]) if self.lines else np.zeros(0)
         self._all = cKDTree(allp) if len(allp) else None
+        self._jumps: cKDTree | None = None
+        jumps = self._find_jumps()
+        if len(jumps):
+            self._jumps = cKDTree(jumps)
+
+    def _find_jumps(self) -> np.ndarray:
+        """Points on the streets where the height jumps: a line's nearest point changes from one
+        stretch of it to another there (inside a tight bend, between two joined ends)."""
+        out = []
+        for ln in (s.line for s in self.streets):
+            if len(ln.xz) < 2:
+                continue
+            t = np.gradient(ln.xz, axis=0)
+            t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-9)
+            side = np.stack([t[:, 1], -t[:, 0]], axis=1)
+            across = np.arange(-1.0, 1.01, 0.1)
+            q = ln.xz[:, None] + side[:, None] * (across[:, None] * (ln.hw[:, None, None] + 2.0))
+            h = self._raw(q.reshape(-1, 2)).reshape(q.shape[:2])
+            for axis in (0, 1):
+                step = np.linalg.norm(np.diff(q, axis=axis), axis=2)
+                bad = np.abs(np.diff(h, axis=axis)) > JUMP_M + JUMP_SLOPE * step
+                i, j = np.nonzero(bad)
+                out.append(q[i, j])
+                out.append(q[i + (axis == 0), j + (axis == 1)])
+        return np.concatenate(out) if out else np.zeros((0, 2))
 
     def _near(self, p: np.ndarray) -> dict[int, np.ndarray]:
         """Line index -> the points it may matter for."""
@@ -181,6 +221,25 @@ class AreaHeight(HeightField):
 
     def __call__(self, xz: np.ndarray) -> np.ndarray:
         p = np.asarray(xz, np.float64).reshape(-1, 2)
+        out = self._raw(p)
+        if self._jumps is None or not len(p):
+            return out
+        d, _ = self._jumps.query(p, distance_upper_bound=2.0 * EASE_M)
+        near = np.flatnonzero(np.isfinite(d))
+        if not len(near):
+            return out
+        # A jump becomes a ramp: the mean over a disc, fading in around it, but never on the
+        # route or a roundabout, whose own meshes are already there.
+        ease = 1.0 - _smoothstep((d[near] - EASE_M) / EASE_M)
+        for ln in self.lines[: self.n_route]:
+            ease *= _smoothstep(ln.project(p[near], REACH_M)[0] / EASE_M)
+        for z in self.planes:
+            ease *= _smoothstep(z.distance(p[near]) / EASE_M)
+        mean = self._raw((p[near][:, None] + EASE_M * _DISC).reshape(-1, 2))
+        out[near] += ease * (mean.reshape(len(near), -1).mean(axis=1) - out[near])
+        return out
+
+    def _raw(self, p: np.ndarray) -> np.ndarray:
         num, den = np.zeros(len(p)), np.zeros(len(p))
         hits = []
         for k, idx in self._near(p).items():
@@ -324,6 +383,13 @@ def solve_heights(
         scale = bend / np.sqrt(0.5 * (h[:-1] + h[1:]))
         coef = np.stack([a, -(a + b), b], axis=1) * scale[:, None]
         add(np.stack([ids[:-2], ids[1:-1], ids[2:]], axis=1), coef, np.zeros(len(ids) - 2))
+    # Two junctions a few metres apart (a double entrance) are level with each other.
+    for p, v in zip(pieces, prob.var, strict=True):
+        length = float(np.linalg.norm(np.diff(p.xz, axis=0), axis=1).sum())
+        joined = all(k not in ("cut", "end") for k in (p.start_kind, p.end_kind))
+        if joined and length < LEVEL_M and v[0] != v[-1]:
+            pull = 12.0 * (1.0 - length / LEVEL_M)
+            add(np.array([[v[0], v[-1]]]), np.array([[pull, -pull]]), np.zeros(1))
     tie = 60.0
     # A smaller street inside a bigger one's asphalt lies on the bigger one's surface.
     owner = np.full(n, -1)
@@ -354,7 +420,7 @@ def solve_heights(
         cand, a, b, t = cand[on], a[on], b[on], t[on]
         taken[cand] = True
         add(np.stack([cand, ids[a], ids[b]], axis=1),
-            tie * np.stack([np.ones(len(t)), -(1.0 - t), -t], axis=1), np.zeros(len(t)))  # fmt: skip
+            tie * np.stack([np.ones(len(t)), t - 1.0, -t], axis=1), np.zeros(len(t)))  # fmt: skip
     w[taken] = 0.0
     pinned = np.flatnonzero(np.isfinite(pin))
     if len(pinned):
@@ -374,8 +440,11 @@ def solve_heights(
         y = splu(M).solve(Atb + ww * g + weak * base)
         miss = np.abs(y - g)  # the ground's odd spots (a parked truck, a ditch) count less
         ww = w * np.where(miss > 0.15, 0.15 / np.maximum(miss, 1e-9), 1.0)
+    uses = np.zeros(n, int)
+    for ids in prob.lines:
+        uses[np.unique(ids)] += 1
     lines = [
-        StreetLine(xz, y[ids], hw)
+        StreetLine(xz, y[ids], hw, (uses[ids[0]] > 1, uses[ids[-1]] > 1))
         for ids, xz, hw in zip(prob.lines, prob.line_xz, prob.line_hw, strict=True)
     ]
     return [y[v] for v in prob.var], lines

@@ -23,7 +23,7 @@ __all__ = ["AreaSpec", "area_options", "build_area", "check_surface", "parse_are
 
 # The size budget: made so a 2 x 2 km suburb stays drivable on a mid-range gaming laptop.
 AREA_TREES = 24_000
-MESH_CELL_M = 256.0
+MESH_CELL_M = 250.0
 
 
 def area_options(options: BuildOptions, plan: AreaPlan) -> BuildOptions:
@@ -59,9 +59,16 @@ def area_options(options: BuildOptions, plan: AreaPlan) -> BuildOptions:
 def check_surface(area: AreaBuild, kn5_path: Path) -> SurfaceReport:
     """Drive every lane of the finished track (`geometry.surface_check`)."""
     net, m = area.net, area.model
-    streets = [Street(m.centre, m.half_width, "spine")]
-    streets += [Street(sr.model.centre, sr.model.half_width, sr.tags.get("name", sr.highway))
-                for sr in net.side_roads]  # fmt: skip
+
+    def cut(line: np.ndarray, start: bool, end: bool) -> slice:
+        """Without the last metre behind an edge barrier."""
+        return slice(1 if start else 0, len(line) - 1 if end else len(line))
+
+    streets = [Street(m.centre[1:-1], m.half_width[1:-1], "spine")]
+    for sr in net.side_roads:
+        keep = cut(sr.xz, sr.start[0] == "cut", sr.end[0] == "cut")
+        streets.append(Street(sr.model.centre[keep], sr.model.half_width[keep],
+                              sr.tags.get("name", sr.highway)))  # fmt: skip
     rings = [(np.asarray(rb.centre), rb.radius - rb.width / 2.0) for rb in net.roundabouts]
     for rb in net.roundabouts:
         a = np.linspace(0.0, 2.0 * np.pi, 121)
@@ -116,8 +123,8 @@ def build_area(
                 offline=options.offline,
             )  # fmt: skip
         except (OverpassError, OSError, ValueError) as e:
-            text = str(e).splitlines()
-            opts.area.notes.append(f"places for the GPS unavailable ({text[0][:120] if text else e})")
+            why = (str(e).splitlines() or [type(e).__name__])[0][:120]
+            opts.area.notes.append(f"places for the GPS unavailable ({why})")
     with warnings.catch_warnings():
         result = build_track(plan.route, out_dir, opts)
     if plan.warning:
@@ -125,7 +132,7 @@ def build_area(
     if opts.area.net is not None:
         if options.progress is not None:
             options.progress("Checking every street", 0.99)
-        report = check_surface(opts.area, result.kn5_path)
+        report = check_surface(opts.area, result.track_dir / f"{result.track_id}.kn5")
         result.stats["area"]["surface_check"] = report.summary()
         if not report.clean:
             result.warnings.append(report.summary())

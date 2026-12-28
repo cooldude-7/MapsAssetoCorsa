@@ -187,8 +187,8 @@ def signal_legs(net: RoadNetwork, ways: Mapping[int, Mapping[str, str]], skip: C
                 continue
             tags = ways.get(int(sr.way_ids[0 if at_start else -1]), sr.tags)
             leaves = sr.oneway if at_start else -sr.oneway
-            legs.append(SignalApproach(v / n, float(m.half_width[i]), tags,
-                                       (not sr.along) if at_start else sr.along, leaves))  # fmt: skip
+            toward = (not sr.along) if at_start else sr.along
+            legs.append(SignalApproach(v / n, float(m.half_width[i]), tags, toward, leaves))
         if len(legs) >= 2:
             out.append((j.node, np.asarray(j.xz, np.float64), legs))
     return out
@@ -311,7 +311,8 @@ def area_furniture(
     like = fur._Planner(net.model, projection, route, spine["s_range"], ground,
                         spine["way_id"], options, None)  # fmt: skip
     near = plan.signals.near
-    jp = _JunctionPlanner(like, [*plan.items, *rest], signal_legs(net, ways, lambda p: near(p, 5.0)))
+    legs = signal_legs(net, ways, lambda p: near(p, 5.0))
+    jp = _JunctionPlanner(like, [*plan.items, *rest], legs)
     fur._signals(jp, [], osm, list(mapillary), surface, signal_nodes)
     spine_poles = list(plan.signals.poles)
     plan.signals.poles = spine_poles + jp.plan.signals.poles
@@ -370,8 +371,9 @@ def _far_apart(items: list[StreetItem], options) -> list[StreetItem]:
 
 def _counts(plan: fur.FurniturePlan) -> dict[str, dict[str, int]]:
     out: dict[str, dict[str, int]] = {}
-    keys = [(fur._dedupe_group(it.kind) if it.kind.startswith(
-        (fur.SIGN_SPEED_LIMIT, fur.SIGN_ADVISORY)) else it.kind, it.source) for it in plan.items]  # fmt: skip
+    numbered = (fur.SIGN_SPEED_LIMIT, fur.SIGN_ADVISORY)
+    keys = [(fur._dedupe_group(it.kind) if it.kind.startswith(numbered) else it.kind, it.source)
+            for it in plan.items]  # fmt: skip
     keys += [(f"marking:{mk.kind.split(':')[0]}", mk.source) for mk in plan.markings]
     for kind, source in keys:
         out.setdefault(kind, {})

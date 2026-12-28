@@ -689,7 +689,8 @@ def _own_ends(spine: Spine, ways: list[Way], proj: LocalProjection) -> tuple[Spi
             if at:
                 nodes.insert(at[0] + 1, new)
                 w = replace(w, nodes=tuple(nodes),
-                            lonlat=np.insert(np.asarray(w.lonlat), at[0] + 1, ll, axis=0))  # fmt: skip
+                            lonlat=np.insert(np.asarray(w.lonlat), at[0] + 1, ll,
+                                             axis=0))  # fmt: skip
             out.append(w)
         ways = out
         part = (xy, (*passed[:-1], new))

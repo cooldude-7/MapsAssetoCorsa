@@ -396,8 +396,7 @@ class BuildRunner:
             "name": req.name,
             "track_dir": str(track_dir),
             "installed_to": installed_to,
-            "length_m": round(_num(stats.get("length_m"),
-                                   req.route.length_m if req.route is not None else 0.0), 1),  # fmt: skip
+            "length_m": round(_num(stats.get("length_m"), getattr(req.route, "length_m", 0.0)), 1),
             "kn5_mb": round(_num(kn5_bytes) / 1e6, 2),
             "trees": int(_num((scenery.get("trees") or {}).get("total"))),
             "buildings": int(_num((scenery.get("buildings") or {}).get("buildings"))),

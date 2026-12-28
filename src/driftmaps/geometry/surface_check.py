@@ -31,6 +31,12 @@ SLOPE = 0.12
 POKE_M = 0.01
 REACH_M = 1.0  # a surface this far from the expected height is another road's
 CELL_M = 4.0
+SEAM_M = 0.03  # openings narrower than this are seams, not gaps
+ISLAND = ("1ROAD_isl", "1GRASS_isl", "1GRASS_blvd", "1KERB_curb")  # raised on purpose
+ISLAND_REACH_M = 0.8  # its curb
+
+
+_RING = np.array([[0.0, 0.0]] + [[np.cos(a), np.sin(a)] for a in np.arange(8) * np.pi / 4])
 
 
 @dataclass
@@ -122,6 +128,18 @@ class TriangleField:
         return np.where(np.isfinite(out), out, np.nan)
 
 
+def _open(fields: Sequence[TriangleField], xz: np.ndarray, y: np.ndarray, reach: float):
+    """Which points have no surface under them nor within `SEAM_M`: a real opening. Meshes that
+    only touch leave seams under a millimetre wide, which one plumb line in 50,000 finds."""
+    out = np.ones(len(xz), bool)
+    for dx, dz in ((0.0, 0.0), (SEAM_M, 0.0), (-SEAM_M, 0.0), (0.0, SEAM_M), (0.0, -SEAM_M)):
+        i = np.flatnonzero(out)
+        for f in fields:
+            if len(i):
+                out[i] &= ~np.isfinite(f.heights(xz[i] + (dx, dz), y[i], reach, reach))
+    return out
+
+
 def _field(meshes: Sequence[tuple[str, np.ndarray, np.ndarray]], prefixes) -> TriangleField | None:
     pos, tri, base = [], [], 0
     for name, p, t in meshes:
@@ -159,6 +177,7 @@ def check_streets(
     that must have some ground under them."""
     meshes = list(meshes)
     road, ground = _field(meshes, ROAD), _field(meshes, GROUND)
+    islands = _field(meshes, ISLAND)
     rep = SurfaceReport()
     if road is None:
         raise ValueError("the track has no road meshes")
@@ -172,7 +191,9 @@ def check_streets(
         top = road.heights(flat, ref, REACH_M, REACH_M)
         rep.samples += int(use.sum())
         rep.street_km += float(s[-1]) / 1000.0
-        for i in np.flatnonzero(use & ~np.isfinite(top)):
+        miss = np.flatnonzero(use & ~np.isfinite(top))
+        whole = [road] if islands is None else [road, islands]  # an island may be grass
+        for i in miss[_open(whole, flat[miss], ref[miss], REACH_M)]:
             rep.gaps.append((float(flat[i, 0]), float(flat[i, 1]), st.name))
         if ground is not None:
             g = ground.heights(flat, ref, REACH_M, REACH_M)
@@ -184,15 +205,18 @@ def check_streets(
         jump = np.diff(h, axis=0)
         bad = np.abs(jump) > JUMP_M + SLOPE * run
         for i, j in np.argwhere(bad & u[:-1] & u[1:]):
+            around = q[i, j] + ISLAND_REACH_M * _RING
+            if islands is not None and np.isfinite(
+                islands.heights(around, np.full(len(around), y[i]), REACH_M, REACH_M)
+            ).any():
+                continue
             rep.steps.append((float(q[i, j, 0]), float(q[i, j, 1]), float(jump[i, j]), st.name))
     if beside is not None and len(beside):
         b = np.asarray(beside, np.float64)
         rep.ground_samples = len(b)
-        found = np.zeros(len(b), bool)
-        for fld in (road, ground):
-            if fld is not None:
-                found |= np.isfinite(fld.heights(b[:, [0, 2]], b[:, 1], 6.0, 6.0))
-        rep.holes = [(float(x), float(z)) for x, _, z in b[~found]]
+        fields = [f for f in (road, ground) if f is not None]
+        rep.holes = [(float(x), float(z)) for x, _, z in
+                     b[_open(fields, b[:, [0, 2]], b[:, 1], 6.0)]]  # fmt: skip
     return rep
 
 

@@ -11,6 +11,7 @@ Models it makes from the finished network:
 
 from __future__ import annotations
 
+import copy
 import math
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -34,6 +35,8 @@ from driftmaps.geometry.aerial_ground import (
 )
 from driftmaps.geometry.area_network import AreaNetwork
 from driftmaps.geometry.barriers import ScenePiece
+from driftmaps.geometry.buildings import BuildingOptions
+from driftmaps.geometry.clearance import DrivableSurface, footprint_polygon
 from driftmaps.geometry.network import RoadNetwork
 from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tangents
 from driftmaps.geometry.road import RoadModel
@@ -45,10 +48,13 @@ __all__ = ["AreaBuild", "Stations", "area_terrain_options", "edge_barriers", "pl
 # what a car can reach is physical: the hidden walls stand 4 m from the streets.
 AREA_RINGS = ((8.0, 2.0), (60.0, 5.0), (150.0, 10.0), (900.0, 30.0))
 AREA_NEAR_M = 14.0
+REACH_M = 0.75
+CURB_M = 0.05
+BUILDING_BYTES = 48_000_000  # mesh bytes for 4 square kilometres
 FAR_DEM_M = 250.0  # the coarse elevation source is used this far outside the box
-TILE_M = 256.0  # photo tiles: a plain square grid, easy to load tile by tile later
+TILE_M = 250.0  # photo tiles: a plain square grid, the size the tile streaming test uses
 TILE_PX = 1024
-FAR_TILE_M = 1024.0
+FAR_TILE_M = 1000.0
 FAR_TILE_PX = 512
 QUERY_PITCH_M = 45.0
 WIDE_PITCH_M = 600.0
@@ -161,6 +167,27 @@ class AreaBuild:
         return (st, np.concatenate(lefts), np.concatenate(rights), fn, area_terrain_options(),
                 extra)  # fmt: skip
 
+    def reach(self, terrain, corridor: shapely.Geometry) -> None:
+        """Only the ground inside the hidden walls (plus `REACH_M`) stays physical: the game
+        keeps every physical triangle loaded, and nobody can get to the rest."""
+        zone = corridor.buffer(REACH_M, quad_segs=2)
+        shapely.prepare(zone)
+        tri = terrain.points[terrain.triangles]
+        near = np.zeros(len(tri), bool)
+        near[shapely.intersects_xy(zone, tri.mean(axis=1))] = True
+        for k in range(3):  # a corner inside is enough
+            rest = np.flatnonzero(~near)
+            near[rest[shapely.intersects_xy(zone, tri[rest, k])]] = True
+        terrain.near = near
+
+    def building_options(self) -> BuildingOptions:
+        """Room for the houses of every street. Only buildings the hidden walls do not already
+        keep cars away from get walls of their own."""
+        share = max(self.plan.spec.km2 / 4.0, 0.25)
+        size = int(BUILDING_BYTES * share)
+        return BuildingOptions(max_buildings=int(7000 * share), budget_bytes=size,
+                               town_budget_bytes=size, collide_within_m=4.5)  # fmt: skip
+
     def drape(self, aerial: AerialGround, terrain, paved) -> DrapePlan:
         return plan_area_drape(aerial, terrain, paved, self.network.box)
 
@@ -177,7 +204,7 @@ class AreaBuild:
 
     # -- furniture ----------------------------------------------------------------------------
 
-    def furniture(self, geo, ground, options, sc, items, osm, mapillary, coverage, surface,
+    def furniture(self, geo, ground, options, sc, items, osm, mapillary, coverage,
                   town_at, signal_nodes) -> None:  # fmt: skip
         """`build._furniture` for every street (`geometry.area_furniture`)."""
         from driftmaps.ac.scene import DECAL_FLAGS
@@ -186,6 +213,7 @@ class AreaBuild:
         from driftmaps.geometry.primitives import merge
 
         net = sc.network
+        surface = street_surface(net, geo)
         ways = {**{w.id: w.tags for w in self.plan.osm.ways}, **geo.route.ways}
         plan, marks = area_furniture(
             net, geo.projection, geo.route, ground,
@@ -307,6 +335,34 @@ class AreaBuild:
 
     def stats(self, net: RoadNetwork) -> dict[str, object]:
         return street_stats(self.plan, net) | {"lap_m": round(self.lap_m)}
+
+
+def street_surface(net: RoadNetwork, geo) -> DrivableSurface:
+    """What cars drive on, for placing poles and signs. The network's own footprint counts the
+    boulevards and sidewalks of curbed streets, where all the poles stand."""
+    curbed, asphalt = [], []
+    for sr in net.side_roads:
+        if sr.urban is not None and np.any(sr.urban) and len(sr.xz) >= 2:
+            reach = float(np.max(sr.model.half_width)) + 8.0
+            keep = np.asarray(sr.urban, bool)
+            for run in np.split(np.arange(len(keep)), np.flatnonzero(np.diff(keep)) + 1):
+                if keep[run[0]] and len(run) >= 2:
+                    line = shapely.LineString(sr.xz[run])
+                    curbed.append(line.buffer(reach, cap_style="flat"))
+                    m = sr.model
+                    side = m.left[run] * (m.half_width[run] + CURB_M)[:, None]
+                    asphalt.append(footprint_polygon(m.centre[run] + side, m.centre[run] - side))
+    like = copy.copy(net)
+    foot = net.footprint
+    if curbed:
+        for j in net.junctions:  # the rounded corners
+            wide = max((float(net.side_roads[k].model.half_width.max()) for k, _ in j.legs),
+                       default=3.0)  # fmt: skip
+            asphalt.append(shapely.Point(j.xz).buffer(1.25 * wide + 2.0, quad_segs=4))
+        foot = shapely.union_all([foot.difference(shapely.union_all(curbed)), *asphalt])
+    like.footprint = shapely.make_valid(foot)
+    return DrivableSurface.build(geo.model, oneway=geo.oneway, net=like,
+                                 driving_side=geo.driving_side)  # fmt: skip
 
 
 def _street_model(net: RoadNetwork) -> RoadModel:
