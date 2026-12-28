@@ -337,6 +337,14 @@ def build(
         help="Recognized places from OSM, checked against the aerial photo: sports fields, "
         "running tracks, parking lots, bus stops, ponds and playgrounds.",
     ),
+    stream_tiles: float = typer.Option(
+        0.0,
+        min=0.0,
+        help="EXPERIMENTAL, untested in the game: also make <id>_tiles, the same track with its "
+        "scenery in square tiles of this many metres (e.g. 250), loaded near the car by a CSP "
+        "script. The normal track gets a script that measures frame times (docs/tile_streaming.md)."
+        " 0: off.",
+    ),
     guardrails_file: Path = typer.Option(
         None,
         exists=True,
@@ -430,6 +438,21 @@ def build(
     if zip_path:
         zip_tracks([result.track_dir], zip_path)
         check_zip_size(zip_path)
+    if stream_tiles > 0:  # hook: tile streaming (stream_tiles.py)
+        from driftmaps import stream_tiles as st
+
+        st.prepare_all_loaded(result.track_dir)
+        folder, sizes = st.write_tiles_track(
+            result.track_dir, f"{result.track_id}_tiles", f"{name} (tiles)",
+            result.scenery.buildings, st.TileOptions(tile_m=stream_tiles),
+        )  # fmt: skip
+        typer.echo(
+            f"tiles    {len(sizes['items'])} tile files, "
+            f"{(sizes['objects_bytes'] + sizes['ground_bytes']) / 1e6:.1f} MB; "
+            f"always loaded {sizes['main_bytes'] / 1e6:.1f} MB -> {folder}"
+        )
+        for track in (result.track_dir, folder):
+            typer.echo(f"pack     {st.pack_for_game(track, out / f'{track.name}.zip')}")
     if ac_tracks is not None:
         typer.echo(f"install  {install_track(result.track_dir, ac_tracks, force=force)}")
 
