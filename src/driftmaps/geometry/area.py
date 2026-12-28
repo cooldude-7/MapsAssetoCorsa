@@ -51,7 +51,7 @@ AREA_NEAR_M = 14.0
 REACH_M = 0.75
 EDGE_MERGE_M = 0.05  # the ground joins the streets' edges at points at least this far apart
 FINE_CELL_M = 4.0
-RING_REACH_M = 0.0
+CORNER_DEG, CORNER_M = 10.0, 3.0  # the ground follows a corner this sharp, this far around
 BUILDING_BYTES = 48_000_000  # mesh bytes for 4 square kilometres
 FAR_DEM_M = 250.0  # the coarse elevation source is used this far outside the box
 TILE_M = 250.0  # photo tiles: a plain square grid, the size the tile streaming test uses
@@ -156,7 +156,8 @@ class AreaBuild:
             caps.append(a + np.linspace(0.0, 1.0, n + 1)[1:-1, None] * (b - a))
         edge = _thin(np.concatenate([net.edge_points, *caps]), EDGE_MERGE_M)
         extra = TerrainExtra(net.footprint, edge, edge, np.zeros(len(edge)), hidden,
-                             fine_cell_m=FINE_CELL_M, ring_reach_m=RING_REACH_M)  # fmt: skip
+                             fine_cell_m=FINE_CELL_M,
+                             ring_zone=_corners(net.footprint))  # fmt: skip
         box = self.network
 
         def fn(xz: np.ndarray, far: bool) -> np.ndarray:
@@ -338,6 +339,20 @@ class AreaBuild:
 
     def stats(self, net: RoadNetwork) -> dict[str, object]:
         return street_stats(self.plan, net) | {"lap_m": round(self.lap_m)}
+
+
+def _corners(foot: shapely.Geometry) -> shapely.Geometry:
+    """The surroundings of the paved outline's corners."""
+    out = []
+    for ring in shapely.get_rings(shapely.simplify(shapely.get_parts(foot), 0.03)):
+        p = shapely.get_coordinates(ring)[:-1]
+        d = np.diff(np.vstack([p, p[:1]]), axis=0)
+        a = np.arctan2(d[:, 1], d[:, 0])
+        turn = np.abs((a - np.roll(a, 1) + math.pi) % (2.0 * math.pi) - math.pi)
+        out.append(p[turn > math.radians(CORNER_DEG)])
+    zone = shapely.union_all(shapely.buffer(shapely.points(np.concatenate(out)), CORNER_M, 2))
+    shapely.prepare(zone)
+    return zone
 
 
 def _thin(p: np.ndarray, merge_m: float) -> np.ndarray:

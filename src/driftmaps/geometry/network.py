@@ -1585,12 +1585,17 @@ def build_network(
         for p in _polygons(notch.difference(whole), 0.02)
         if p.area <= NOTCH_MAX_M2 and p.distance(network_area) < 0.01
     ]
+    if options.area is not None:  # free roam: on curbed streets the curb fills them
+        curbed = _union([c for c, sr in zip(carriage, sides, strict=True)
+                         if sr.urban is not None and float(np.mean(sr.urban)) > 0.5])  # fmt: skip
+        fill = [p for p in fill if p.distance(curbed) > 1.0]
     shoulder_all = _union([shoulder_all, *fill])
 
     # ---- The urban section around curbed roads (geometry.streetscape) ---------------------
     bands, urban_base = _urban_section(
         sides, carriage, junctions, model, route_useg, near, hidden_seg, asphalt_q,
         sh_left_q, sh_right_q, masks, _union([paved_all, islands_all, shoulder_all]), walks,
+        () if options.area is None else [p.pavement for p in rb_parts],  # free roam
     )  # fmt: skip
     gap = _urban_gap(
         sh_left_q, sh_right_q, removed, near_idx[route_useg[near_idx]],
@@ -1866,6 +1871,7 @@ def _urban_section(
     masks: RouteMasks,
     taken: shapely.Geometry,
     walks,
+    rings: Sequence[shapely.Geometry] = (),
 ) -> tuple[dict[str, shapely.Geometry], shapely.Geometry]:
     """(band polygons, curbed asphalt) of the urban section around the curbed side roads and
     round the route's urban junction mouths (`streetscape.urban_bands`)."""
@@ -1890,6 +1896,10 @@ def _urban_section(
     parts += list(asphalt_q[ri])
     if not parts:
         return {}, shapely.Polygon()
+    curbed = _union(parts)
+    for ring in rings:  # roundabouts that curbed streets lead into get the curb all round
+        if shapely.intersects(ring, curbed):
+            parts += [shapely.Polygon(p.exterior) for p in _polygons(ring, 1.0)]
     base = _union(parts)
     # Everything else keeps its surface: the network's paved areas, islands and shoulders, the
     # route's asphalt and the route's own shoulders or urban section where they stay.

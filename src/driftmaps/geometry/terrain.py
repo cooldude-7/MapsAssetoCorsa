@@ -194,6 +194,7 @@ class TerrainExtra:
     fine_cell_m: float = 2.0
     ring_m: float = 0.6  # extra points this far outside the network near the route ...
     ring_reach_m: float = 8.0  # ... where they are within this of the route's footprint
+    ring_zone: shapely.Geometry | None = None  # ... and inside this (free roam)
 
 
 def _route_segments(model: RoadModel, extra: TerrainExtra | None) -> np.ndarray:
@@ -343,6 +344,8 @@ def _network_grid(
         d, i = tree.query(q)
         fd = d - model.outer[i]
         ok = (fd >= 0.5) & (fd <= extra.ring_reach_m)
+        if extra.ring_zone is not None:
+            ok &= shapely.intersects_xy(extra.ring_zone, q)
         q, fd = q[ok], fd[ok]
         ok = ~shapely.dwithin(foot, shapely.points(q), 0.9 * extra.ring_m)
         out_g.append(q[ok])

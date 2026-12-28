@@ -24,6 +24,7 @@ __all__ = ["AreaSpec", "area_options", "build_area", "check_surface", "parse_are
 # The size budget: made so a 2 x 2 km suburb stays drivable on a mid-range gaming laptop.
 AREA_TREES = 24_000
 MESH_CELL_M = 250.0
+PLACES_OUTSIDE_DEG = 0.0012  # about 100-130 m
 
 
 def area_options(options: BuildOptions, plan: AreaPlan) -> BuildOptions:
@@ -118,8 +119,10 @@ def build_area(
     opts = area_options(options, plan)
     if osm is None:
         try:
+            d = PLACES_OUTSIDE_DEG  # a school just outside the box is still a place to go
             opts.area.places = fetch_named_places(
-                spec.south, spec.west, spec.north, spec.east, cache_dir=options.cache_dir,
+                spec.south - d, spec.west - d, spec.north + d, spec.east + d,
+                cache_dir=options.cache_dir,
                 offline=options.offline,
             )  # fmt: skip
         except (OverpassError, OSError, ValueError) as e:
