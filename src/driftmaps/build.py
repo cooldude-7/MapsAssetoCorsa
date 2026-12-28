@@ -2168,23 +2168,36 @@ def _off_driveways(
     items: Sequence[PlannedItem], net: RoadNetwork, mouths: Sequence[shapely.Geometry]
 ) -> list[PlannedItem]:
     """The planned signs, those a driveway or its apron (`mouths`) was laid under moved along
-    their road beside it."""
+    their road beside it, or a little away from it where driveways lie side by side. Signs on
+    one post stay together."""
     lanes = shapely.union_all([*(d.polygon for d in net.driveways), *mouths])
     if lanes.is_empty:
         return list(items)
     road = shapely.union_all([net.urban_base, net.polygons.get("asphalt")])
     shapely.prepare(lanes)
     shapely.prepare(road)
-    out = []
-    for it in items:
-        if it.kind.startswith("sign:") and lanes.dwithin(shapely.Point(it.xz), 0.4):
-            for t in sorted(np.arange(-6.0, 6.1, 0.5), key=abs):
-                xz = np.asarray(it.xz) + t * np.asarray(it.facing)
-                p = shapely.Point(xz)
-                if lanes.distance(p) >= 0.5 and road.distance(p) >= 0.7:
-                    it = dataclasses.replace(it, xz=(float(xz[0]), float(xz[1])))
-                    break
-        out.append(it)
+    steps = [(t, u) for t in np.arange(-6.0, 6.1, 0.5) for u in np.arange(-3.0, 3.1, 0.5)]
+    steps.sort(key=lambda s: (s[1] != 0.0, abs(s[0]) + 2.0 * abs(s[1])))
+    moved: dict[tuple[float, float], tuple[float, float]] = {}
+
+    def free(it: PlannedItem) -> tuple[float, float]:
+        f = np.asarray(it.facing, np.float64)
+        for t, u in steps:
+            xz = np.asarray(it.xz) + t * f + u * np.array([-f[1], f[0]])
+            p = shapely.Point(xz)
+            if lanes.distance(p) >= 0.6 and road.distance(p) >= 0.7:
+                return float(xz[0]), float(xz[1])
+        return it.xz
+
+    out: list[PlannedItem] = list(items)
+    # A stop sign chooses first: the street names hang on its post.
+    for i in sorted(range(len(out)), key=lambda i: out[i].kind != "sign:stop"):
+        it = out[i]
+        if it.kind.startswith("sign:") and lanes.dwithin(shapely.Point(it.xz), 0.55):
+            key = (round(float(it.xz[0]), 2), round(float(it.xz[1]), 2))
+            if key not in moved:
+                moved[key] = free(it)
+            out[i] = dataclasses.replace(it, xz=moved[key])
     return out
 
 
