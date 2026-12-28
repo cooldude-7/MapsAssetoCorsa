@@ -73,7 +73,7 @@ __all__ = [
 
 ATLAS_SIZE = 1024  # width; the atlas is BAND_COUNT / 16 times as tall
 ATLAS_SEED = 20261016
-BAND_COUNT = 64  # 42 used: room to grow without moving a band (each is size / 16 px tall)
+BAND_COUNT = 64  # 51 used: room to grow without moving a band (each is size / 16 px tall)
 STOREY_M = 3.0  # a wall band is one storey tall
 ATLAS_U_M = 48.0  # metres of wall/roof per atlas width (square pixels at 1024 px: 16 x 3 m)
 INSET_PX = 1.5  # v inset at each band edge (texels at the top level)
@@ -140,6 +140,16 @@ _STYLE_NAMES: tuple[tuple[str, Surface], ...] = (
     ("institutional_buff", "wall"),  # buff brick with long ribbon windows (schools, hospitals)
     ("institutional_red", "wall"),
     ("curtain_wall", "wall"),  # office glass curtain wall with spandrels
+    # Colours of whole streets and of large buildings (geometry.building_colours).
+    ("brick_tan", "wall"),  # tan clay brick (1990s-2010s subdivisions)
+    ("brick_taupe", "wall"),  # grey-brown brick
+    ("stone_tan", "wall"),  # warm buff ledgestone: ground floors under tan and brown brick
+    ("precast_ribbon", "wall"),  # light precast with ribbon windows (hospitals, offices)
+    ("panel_glass", "wall"),  # white metal panels and strips of glass (hospitals, clinics)
+    ("parking_deck", "wall"),  # open parking levels: a precast spandrel over a dark gap
+    ("apartment_light", "wall"),  # tall blocks: light walls, balconies, wide windows
+    ("apartment_brick", "wall"),
+    ("brick_umber", "wall"),  # dark grey-brown brick
 )
 STYLES: tuple[BuildingStyle, ...] = tuple(
     BuildingStyle(n, i, s) for i, (n, s) in enumerate(_STYLE_NAMES)
@@ -148,7 +158,8 @@ _BY_NAME = {s.name: s for s in STYLES}
 WINDOWED = frozenset({
     "siding_white", "siding_cream", "siding_grey", "siding_blue", "siding_tan", "siding_brown",
     "board_white", "brick_red", "brick_brown", "brick_buff", "brick_orange", "brick_charcoal",
-    "brick_grey", "brick_pale_red", "stone", "stucco",
+    "brick_grey", "brick_pale_red", "stone", "stucco", "brick_tan", "brick_taupe", "stone_tan",
+    "brick_umber",
 })  # fmt: skip
 
 
@@ -395,7 +406,7 @@ def _brick(
     return rgb
 
 
-def _stone(shape, rng, px_per_m: float) -> np.ndarray:
+def _stone(shape, rng, px_per_m: float, warm_stone: bool = False) -> np.ndarray:
     """Fieldstone: irregular stones (Voronoi-ish cells from jittered rows) in grey-brown."""
     h, w = shape
     ss = 2
@@ -416,9 +427,13 @@ def _stone(shape, rng, px_per_m: float) -> np.ndarray:
     warm = hue[row % n_rows, col]
     base = _rgb(150, 144, 134)[None, None, :] * (1 - warm[..., None] * 0.25) + _rgb(
         168, 140, 110)[None, None, :] * (warm[..., None] * 0.25)  # fmt: skip
+    joint = _rgb(118, 114, 108)
+    if warm_stone:  # buff limestone in sand-coloured mortar
+        base = _rgb(186, 170, 140) * (1 - warm[..., None]) + _rgb(162, 138, 106) * warm[..., None]
+        joint = _rgb(142, 128, 106)
     mortar = ((y / row_h) % 1.0 < 0.12) | ((xs / cell) % 1.0 < 0.06)
     rgb = base * lum[..., None]
-    rgb = np.where(mortar[..., None], _rgb(118, 114, 108), rgb)
+    rgb = np.where(mortar[..., None], joint, rgb)
     rgb = rgb.reshape(h, ss, w, ss, 3).mean(axis=(1, 3))
     rgb *= (1.0 + 0.04 * _noise(shape, rng, 1.0))[..., None]
     _paint_windows(rgb, rng, px_per_m, _house_window_spans(px_per_m), trim=_rgb(222, 218, 206))
@@ -790,7 +805,7 @@ def _curtain_wall(shape, rng, px_per_m: float) -> np.ndarray:
     gy = np.linspace(0.0, 1.0, h)[:, None]
     refl = 0.08 * _noise(shape, rng, 3.2)
     lum = 0.85 + 0.35 * (1.0 - gy) + refl
-    rgb = _shade(_rgb(70, 104, 112), lum)
+    rgb = _shade(_rgb(68, 94, 104), lum)
     spandrel = h - int(round(0.85 * px_per_m))
     rgb[spandrel:] = _shade(_rgb(46, 60, 66), 1.0 + 0.03 * _noise((h - spandrel, w), rng, 2.0))
     frame = _rgb(150, 156, 160)
@@ -803,6 +818,73 @@ def _curtain_wall(shape, rng, px_per_m: float) -> np.ndarray:
     return rgb
 
 
+def _precast_ribbon(shape, rng, px_per_m: float) -> np.ndarray:
+    """Light precast spandrels with a ribbon of glass at every floor."""
+    h, w = shape
+    rgb = _precast_base(shape, rng, _rgb(200, 195, 184), px_per_m)
+    cols = _periodic_x(w, 6.0 * px_per_m)[0] < 0.03 / 6.0 * 2.0
+    rgb[:, cols] *= 0.86
+    _ribbon_windows(rgb, rng, px_per_m, _random_spans(w, rng, px_per_m, (0.8, 1.8), (9.0, 14.0)),
+                    sill_m=1.0, head_m=2.5, frame=_rgb(148, 152, 154), glass=_rgb(62, 84, 98),
+                    mullion_m=1.5)  # fmt: skip
+    return rgb
+
+
+def _panel_glass(shape, rng, px_per_m: float) -> np.ndarray:
+    """White metal panels (1.5 m wide) with glass strips and a few full-height glass bays."""
+    h, w = shape
+    y = np.arange(h)[:, None] + 0.5
+    rgb = _shade(_rgb(208, 212, 213), 1.0 + 0.015 * _noise(shape, rng, 2.5))
+    joint = (_periodic_x(w, 1.5 * px_per_m)[0] < 0.03)[None, :] | (np.abs(y - 0.12 * h) < 0.6)
+    rgb = np.where(joint[..., None], rgb * 0.84, rgb)
+    _ribbon_windows(rgb, rng, px_per_m, _random_spans(w, rng, px_per_m, (1.5, 3.0), (4.5, 9.0)),
+                    sill_m=0.8, head_m=2.5, frame=_rgb(168, 174, 178), glass=_rgb(70, 100, 116),
+                    mullion_m=1.5)  # fmt: skip
+    bay = _curtain_wall(shape, rng, px_per_m)
+    for x0, x1 in _random_spans(w, rng, px_per_m, (12.0, 18.0), (3.0, 6.0)):
+        rgb[:, x0:x1] = bay[:, x0:x1]
+    return rgb
+
+
+def _parking_deck(shape, rng, px_per_m: float) -> np.ndarray:
+    """A parking level: a concrete spandrel, the dark open gap above it, columns every 8 m."""
+    h, w = shape
+    rgb = _precast_base(shape, rng, _rgb(182, 178, 168), px_per_m)
+    top, bottom = int(0.10 * h), h - int(round(1.15 * px_per_m))
+    depth = np.linspace(0.55, 1.0, bottom - top)[:, None]
+    rgb[top:bottom] = _shade(_rgb(62, 62, 62), np.broadcast_to(depth, (bottom - top, w)))
+    cols = _periodic_x(w, 8.0 * px_per_m)[0] < 0.075
+    rgb[top:bottom, cols] = _rgb(150, 147, 139)
+    rgb[top : top + 1] *= 0.6
+    return rgb
+
+
+def _apartment(shape, rng, base: np.ndarray, px_per_m: float) -> np.ndarray:
+    """A storey of a tall apartment block: wide windows and recessed balconies with a slab
+    edge and a light glass railing."""
+    h, w = shape
+    rgb = base
+    n = max(1, int(round(w / (8.0 * px_per_m))))
+    cell = w / n
+    glass, frame = _rgb(54, 66, 78), _rgb(196, 196, 192)
+    for k in range(n):
+        x = k * cell
+        a, b = int(x + 0.9 * px_per_m), int(x + 3.7 * px_per_m)  # balcony
+        rgb[int(0.10 * h) : h, a:b] = _shade(glass, 0.62 + 0.25 * np.linspace(
+            0, 1, h - int(0.10 * h))[:, None] * np.ones((1, b - a)))  # fmt: skip
+        rail = h - int(1.15 * px_per_m)
+        rgb[rail:h, a:b] = _rgb(148, 162, 168)
+        rgb[rail : rail + 1, a:b] = _rgb(210, 212, 210)
+        rgb[h - max(1, int(0.2 * px_per_m)) :, a:b] = _rgb(188, 184, 176)
+        c = int(x + 5.0 * px_per_m)
+        d = int(c + 1.9 * px_per_m)
+        y0, y1 = h - int(2.45 * px_per_m), h - int(0.75 * px_per_m)
+        rgb[y0:y1, c:d] = frame
+        rgb[y0 + 1 : y1 - 1, c + 1 : d - 1] = glass * (0.9 + 0.2 * rng.random())
+        rgb[y0:y1, (c + d) // 2] = frame
+    return rgb
+
+
 _SIDING = {
     "siding_white": _rgb(230, 229, 222),
     "siding_cream": _rgb(216, 204, 174),
@@ -812,16 +894,21 @@ _SIDING = {
     "siding_brown": _rgb(104, 84, 66),
 }
 _BRICK = {
-    "brick_red": _rgb(148, 66, 50),
-    "brick_brown": _rgb(112, 78, 60),
-    "brick_buff": _rgb(198, 170, 122),
-    "brick_orange": _rgb(170, 88, 56),
+    "brick_red": _rgb(134, 82, 68),
+    "brick_brown": _rgb(114, 82, 64),
+    "brick_buff": _rgb(190, 164, 122),
+    "brick_tan": _rgb(178, 154, 122),
+    "brick_taupe": _rgb(146, 126, 108),
+    "brick_umber": _rgb(116, 99, 85),
+    "brick_orange": _rgb(158, 96, 68),
     "brick_charcoal": _rgb(92, 84, 82),
-    "brick_grey": _rgb(196, 192, 184),
-    "brick_pale_red": _rgb(170, 106, 88),
+    "brick_grey": _rgb(172, 161, 144),
+    "brick_pale_red": _rgb(160, 110, 94),
 }
 # Light bricks are laid with grey mortar, darker than the brick; blends vary more per brick.
-_BRICK_MORTAR = {"brick_grey": _rgb(150, 148, 142), "brick_buff": _rgb(168, 160, 146)}
+_BRICK_MORTAR = {"brick_grey": _rgb(150, 148, 142), "brick_buff": _rgb(168, 160, 146),
+                 "brick_tan": _rgb(164, 152, 134), "brick_taupe": _rgb(158, 148, 136),
+                 "brick_umber": _rgb(132, 122, 110)}  # fmt: skip
 _BRICK_SPREAD = {"brick_grey": 0.06, "brick_pale_red": 0.09}
 _SHINGLE = {
     "shingle_charcoal": _rgb(62, 62, 64),
@@ -897,6 +984,20 @@ def _paint_band(s: BuildingStyle, shape: tuple[int, int], rng: np.random.Generat
         return _institutional(shape, rng, _rgb(140, 70, 54), px_per_m)
     if n == "curtain_wall":
         return _curtain_wall(shape, rng, px_per_m)
+    if n == "stone_tan":
+        return _stone(shape, rng, px_per_m, warm_stone=True)
+    if n == "precast_ribbon":
+        return _precast_ribbon(shape, rng, px_per_m)
+    if n == "panel_glass":
+        return _panel_glass(shape, rng, px_per_m)
+    if n == "parking_deck":
+        return _parking_deck(shape, rng, px_per_m)
+    if n == "apartment_light":
+        base = _precast_base(shape, rng, _rgb(204, 198, 186), px_per_m)
+        return _apartment(shape, rng, base, px_per_m)
+    if n == "apartment_brick":
+        base = _brick(shape, rng, _rgb(150, 116, 94), px_per_m, windows=False)
+        return _apartment(shape, rng, base, px_per_m)
     raise ValueError(f"no painter for style {n!r}")
 
 

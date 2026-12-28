@@ -119,6 +119,13 @@ from driftmaps.ac.building_textures import (
     wall_u_start,
 )
 from driftmaps.ac.model import Material, MaterialProperty, TextureMapping
+from driftmaps.geometry.building_colours import (
+    USE_WALLS,
+    colour_houses,
+    farm_like,
+    large_use,
+    large_wall,
+)
 from driftmaps.geometry.primitives import (
     MeshData,
     MeshFlags,
@@ -415,21 +422,22 @@ _USE_WALLS: dict[str, tuple[tuple[str, float], ...]] = {
                ("brick_red", 10)),
     "industrial": (("metal_panel", 35), ("precast", 30), ("metal_panel_blue", 20),
                    ("steel_white", 15)),
-    "institutional": (("institutional_buff", 50), ("institutional_red", 40), ("precast", 10)),
-    "office": (("curtain_wall", 60), ("precast", 20), ("institutional_buff", 20)),
-    "apartments": (("brick_buff", 30), ("brick_grey", 25), ("brick_red", 20),
-                   ("brick_brown", 15), ("stucco", 10)),
+    **USE_WALLS,  # hospitals, schools, offices, apartments ... (geometry.building_colours)
 }  # fmt: skip
 _USE_GROUND = {"retail": "storefront", "industrial": "loading_docks"}
 _USE_PARAPET_M = {"retail": 0.9, "industrial": 0.6, "institutional": 0.9, "office": 1.0,
-                  "apartments": 0.6}  # fmt: skip
+                  "apartments": 0.6, "health": 1.0, "care": 0.6, "hall": 0.6,
+                  "worship": 0.6, "parking": 0.3}  # fmt: skip
 _USE_DEFAULT_PEAK_M = {"retail": 6.0, "industrial": 8.5, "institutional": 8.0, "office": 12.0,
-                       "apartments": 12.0}  # fmt: skip
+                       "apartments": 12.0, "health": 8.0, "care": 9.0, "hall": 9.0,
+                       "worship": 8.0, "parking": 9.0}  # fmt: skip
 _HOSPITAL_PEAK_M = 18.0  # an untyped-height hospital: five or six storeys (ASSUMED)
 _GROUND_STOREY_M = 3.3  # a storefront's / dock wall's ground storey
 # Storey heights of commercial uses (the wall bands stretch to them; houses keep 3 m), and the
 # tallest storey an OSM `building:levels` allows (eave <= levels x this + a parapet).
-_USE_STOREY_M = {"retail": 4.0, "industrial": 4.5, "institutional": 4.0, "office": 3.8}
+_USE_STOREY_M = {"retail": 4.0, "industrial": 4.2, "institutional": 4.0, "office": 4.0,
+                 "health": 4.2, "hall": 4.2, "worship": 4.2, "care": 3.8,
+                 "parking": 3.2}  # fmt: skip
 _MAX_LEVEL_M = 4.2
 _DEFAULT_PEAK_M = {"shed": 3.2, "garage": 4.0, "house": 6.0, "townhouse": 9.5, "barn": 8.5,
                    "commercial": 6.0}  # fmt: skip
@@ -812,7 +820,7 @@ def choose_height(
 
 def _category(
     fp: Footprint, area: float, town: bool = False, length_m: float = 0.0, depth_m: float = 0.0,
-    o: BuildingOptions | None = None, dense: bool = False,
+    o: BuildingOptions | None = None, dense: bool = False, farm: bool = True,
 ) -> str:  # fmt: skip
     """house / townhouse / garage / shed / barn / commercial (module docstring, step 3).
 
@@ -820,7 +828,8 @@ def _category(
     roof is known to be flat. In a town (`town`) nothing untyped is a barn: in a dense town
     (`dense`) a long, house-deep footprint (`length_m` x `depth_m`, the minimum rectangle) is
     a townhouse row, a big one a house (it becomes commercial when its roof is flat), and only
-    OSM-tagged barns stay barns.
+    OSM-tagged barns stay barns. `farm`: whether an untyped one can be a barn at all
+    (`building_colours.farm_like`); otherwise it is commercial, or a house when smaller.
     """
     o = o or BuildingOptions()
     kind = fp.kind
@@ -850,6 +859,8 @@ def _category(
     if area < 70.0:
         return "garage"
     if area >= 450.0 and not town:
+        if not farm:
+            return "commercial" if area >= 700.0 else "house"
         return "barn"
     return "house"
 
@@ -878,6 +889,9 @@ def _use(
     if cat != "commercial":
         return ""
     t, kind = fp.tags, fp.kind
+    known = large_use(t, kind, around, area, depth_m, eave_h)
+    if known:
+        return known
     amenity = t.get("amenity", "")
     if kind in _INSTITUTION_KINDS or amenity in _INSTITUTION_AMENITIES:
         return "institutional"
@@ -938,6 +952,30 @@ def _area_tags(
         hits = [int(j) for j in tree.query(c, predicate="within")]
         out.append(areas[min(hits, key=lambda j: geoms[j].area)][1] if hits else None)
     return out
+
+
+_BARN_EAVE_M = 8.5
+
+
+def _farm_share(
+    polys: Sequence[shapely.Polygon], landcover: LandcoverFn | None
+) -> list[float | None]:
+    """Per polygon: the share of the land 120-220 m around it that is fields (`_LC_FARM`), or
+    None where the land cover is unknown."""
+    if landcover is None or not polys:
+        return [None] * len(polys)
+    ang = np.linspace(0.0, 2.0 * np.pi, 8, endpoint=False)
+    unit = np.stack([np.cos(ang), np.sin(ang)], axis=1)
+    ring = np.vstack([120.0 * unit, 220.0 * unit])
+    cents = np.array([[p.centroid.x, p.centroid.y] for p in polys])
+    try:
+        lc = np.asarray(landcover((cents[:, None] + ring[None]).reshape(-1, 2)))
+    except (OSError, RuntimeError, ValueError):  # logged by `_town_context` already
+        return [None] * len(polys)
+    lc = lc.reshape(len(polys), len(ring))
+    known = (lc > 0).sum(axis=1)
+    share = np.isin(lc, _LC_FARM).sum(axis=1) / np.maximum(known, 1)
+    return [float(s) if k else None for s, k in zip(share, known, strict=True)]
 
 
 def _town_context(
@@ -1030,12 +1068,12 @@ def _roof_shape(
 
 def _styles(
     fp: Footprint, cat: str, area: float, roof: str, seed: object, town: bool = False,
-    use: str = "",
+    use: str = "", eave_h: float = 0.0,
 ) -> tuple[str, str]:  # fmt: skip
     uw, ur = _u01(seed, fp.id, "wall"), _u01(seed, fp.id, "roofstyle")
     if use in _USE_WALLS:
         roof_style = "flat_membrane" if roof == ROOF_FLAT else _pick(_BARN_ROOFS[:2], ur)
-        return _pick(_USE_WALLS[use], uw), roof_style
+        return large_wall(use, fp.tags, fp.id, eave_h, _USE_WALLS[use]), roof_style
     walls, roofs = {
         "commercial": (_COMMERCIAL_WALLS, None),
         "barn": (_BARN_WALLS, _BARN_ROOFS),
@@ -1394,6 +1432,7 @@ def place_buildings(
     areas: Sequence[tuple[shapely.Geometry, Mapping[str, str]]] | None = None,
     local_roads: Sequence[np.ndarray] | None = None,
     roof_fit: Callable[..., object] | None = None,
+    streets: Sequence[tuple[str, np.ndarray]] | None = None,
 ) -> list[Building]:
     """Turn footprints into `Building`s (module docstring, steps 1-7), sorted by id.
 
@@ -1416,6 +1455,8 @@ def place_buildings(
     the road instead of dropped. `roof_fit(footprint, polygon, frame)` (frame: the minimum
     rotated rectangle's centre, axes, half sizes) may return a roof measured from lidar points
     (`geometry.lidar_detail.RoofFit`): it then sets the shape, ridge direction, eave and rise.
+    `streets` ((name, XZ polyline)): houses wear their street's colours
+    (`building_colours.colour_houses`); None keeps the colours drawn per house.
     """
     o = options or BuildingOptions()
     rep = report if report is not None else {}
@@ -1553,6 +1594,7 @@ def place_buildings(
     local_tree = shapely.STRtree(local_lines) if local_lines else None
 
     around = _area_tags([c[2] for c in cand], areas or ())
+    farm_share = _farm_share([c[2] for c in cand], landcover)
     out: list[Building] = []
     for k, (d_edge, fp, poly, ctx, lm) in enumerate(cand):
         town, dense = ctx >= 1, ctx == 2
@@ -1562,7 +1604,9 @@ def place_buildings(
             continue
         ground_y, base_y = float(np.median(g)), float(g.min()) - o.sink_m
         centre, L, S, hl, hw = _min_rect(poly)
-        cat = _category(fp, poly.area, town, 2.0 * hl, 2.0 * hw, o, dense)
+        farm = farm_like(poly, 2.0 * hl, 2.0 * hw, around[k], farm_share[k],
+                         bool(fp.tags.get("name")))  # fmt: skip
+        cat = _category(fp, poly.area, town, 2.0 * hl, 2.0 * hw, o, dense, farm)
         small = poly.area < o.small_area_m2 and fp.kind in _SMALL_CAPPED_KINDS
         src_l, _, med, p90 = choose_height(
             lidar[k], max_lidar_m=o.small_max_lidar_m if small else None, options=o
@@ -1577,15 +1621,26 @@ def place_buildings(
             src, eave, rise, shape = "lidar_pc", fit.eave_h, fit.rise, fit.shape
             if fit.across:  # the ridge runs along the short axis (same handedness)
                 L, S, hl, hw = S, -L, hw, hl
+        if cat == "barn" and fp.kind not in _BARN_KINDS | _GARAGE_KINDS and eave > _BARN_EAVE_M:
+            cat = "commercial"  # three storeys of wall are no barn
         if town and cat == "house" and shape == ROOF_FLAT and poly.area >= 400.0:
             cat = "commercial"  # a big flat-roofed building in town: shops, offices, a school
         use = _use(fp, cat, poly.area, 2.0 * hl, 2.0 * hw, eave, around[k])
         if use and src == "default" and shape == ROOF_FLAT:
-            hosp = fp.kind == "hospital" or fp.tags.get("amenity") == "hospital"
+            hosp = (fp.kind == "hospital" or fp.tags.get("amenity") == "hospital"
+                    or (use == "health" and poly.area >= 6000.0))  # fmt: skip
             eave = _HOSPITAL_PEAK_M if hosp else _USE_DEFAULT_PEAK_M[use]
+        if use and shape == ROOF_FLAT and fit is None and fp.peak_m and fp.eave_m is None:
+            # Only the highest point is measured: a stair tower or one tall wing. The wall goes
+            # up to the height a quarter of the roof reaches instead.
+            v = np.asarray(lidar[k] if lidar[k] is not None else [], np.float64)
+            v = v[np.isfinite(v) & (v >= o.min_lidar_height_m)]
+            if v.size >= o.min_lidar_samples:
+                eave = max(min(eave, float(np.percentile(v, 75)) + _PARAPET_M), _MIN_EAVE_M[cat])
         if use and fp.levels and shape == ROOF_FLAT and fit is None:  # a gym is not a storey
-            eave = max(min(eave, fp.levels * _MAX_LEVEL_M + _PARAPET_M), _MIN_EAVE_M[cat])
-        wall_style, roof_style = _styles(fp, cat, poly.area, shape, seed, town, use)
+            level_m = _USE_STOREY_M["parking"] if use == "parking" else _MAX_LEVEL_M
+            eave = max(min(eave, fp.levels * level_m + _PARAPET_M), _MIN_EAVE_M[cat])
+        wall_style, roof_style = _styles(fp, cat, poly.area, shape, seed, town, use, eave)
         roof = Roof(shape, centre, L, S, hl, hw, rise if shape != ROOF_FLAT else 0.0)
         if town and d_edge > o.frontage_m and o.far_simplify_m > 0:
             poly = _simplified(poly, o.far_simplify_m)
@@ -1636,6 +1691,8 @@ def place_buildings(
                 landmark=lm,
             )
         )
+    if streets is not None:  # a street is one family (geometry.building_colours)
+        colour_houses(out, streets)
     _match_outbuildings(out, seed)
     for b in out:
         b.wall_u0 = _wall_starts(b, seed)
@@ -1762,11 +1819,12 @@ def _floors(b: Building, storey_m: float = STOREY_M) -> np.ndarray:
     a `_GROUND_STOREY_M` ground storey with equal storeys above it."""
     h = b.eave_y - b.ground_y
     storey_m = _USE_STOREY_M.get(b.use, storey_m)
-    if b.ground_style and h >= _GROUND_STOREY_M + 1.0:
+    if b.ground_style and b.use and h >= _GROUND_STOREY_M + 1.0:  # a house: equal storeys
         n = max(1, round((h - _GROUND_STOREY_M) / storey_m))
         upper = b.ground_y + _GROUND_STOREY_M + np.arange(n + 1) * ((h - _GROUND_STOREY_M) / n)
         return np.concatenate([[b.ground_y], upper])
-    n = max(1, round(h / storey_m))
+    # Tall storeys round down (a two-storey school of 9.8 m has two, not three).
+    n = max(1, int(h / storey_m + 0.4) if b.use in _USE_STOREY_M else round(h / storey_m))
     return b.ground_y + np.arange(n + 1) * (h / n)
 
 

@@ -181,7 +181,8 @@ def test_barns_only_in_the_country():
     # A hamlet (12 houses within 100 m): in the country among fields and woods, else a town.
     hamlet = _subdivision(1)[:12]
     assert _place([big, *hamlet], landcover=_cover(15))["ms:q:big"].category == "barn"
-    assert _place([big, *hamlet], landcover=_cover(6))["ms:q:big"].category == "barn"
+    # ... but a barn needs fields around it, not only woods.
+    assert _place([big, *hamlet], landcover=_cover(6))["ms:q:big"].category == "house"
     assert _place([big, *hamlet], landcover=_cover(17))["ms:q:big"].category != "barn"
     assert _place([big, *hamlet])["ms:q:big"].category != "barn"  # no land cover: a town
     # A farm: a house or two among barns and sheds (which do not count), even where NRCan maps
@@ -313,7 +314,8 @@ def test_big_landmarks_are_always_placed():
     assert got["osm:w1"].area_m2 == pytest.approx(40_000.0, rel=0.01)  # no 20,000 m2 cap
     s = got["oakville:2"]
     assert not s.polygon.intersects(lane) and s.area_m2 > 0.9 * 80 * 85  # cut back, not dropped
-    assert got["osm:w1"].use == s.use == "institutional"
+    assert got["osm:w1"].use == "health" and s.use == "institutional"
+    assert not got["osm:w1"].wall_style.startswith(("brick", "institutional"))
     assert got["osm:w1"].eave_h >= 15.0  # a hospital is several storeys
 
 
@@ -345,7 +347,8 @@ def test_stores_industrial_and_houses_wear_their_own_skins():
     assert [bool(f) for f in plaza.ground_edges] == [bool(z < -0.5) for z in outward_z]
     assert plant.use == "industrial" and plant.ground_style == "loading_docks"
     assert plant.wall_style in ("metal_panel", "metal_panel_blue", "precast", "steel_white")
-    assert school.use == "institutional" and school.wall_style.startswith("institutional")
+    assert school.use == "institutional"
+    assert school.wall_style.startswith(("institutional", "precast_ribbon"))
     assert office.use == "office"
     assert untyped.use == "industrial"  # from the land use around it
     assert house.use == "" and house.ground_style is None and house.parapet_m == 0.0
@@ -359,3 +362,16 @@ def test_stores_industrial_and_houses_wear_their_own_skins():
     # The parapet: the flat roof sits below the wall top.
     up = m.normals[:, 1] > 0.99
     assert m.positions[up, 1].max() == pytest.approx(plaza.eave_y - plaza.parapet_m)
+
+
+def test_one_tall_wing_adds_no_floors():
+    """Only the peak is measured (19 m), but five sixths of the roof is 11 m up."""
+    from driftmaps.geometry.buildings import _floors
+
+    office = _fp("nrcan:7", _rect(-60, 40, 120, 40), "nrcan", tags={"building": "office"},
+                 lidar=True, peak_m=19.0)  # fmt: skip
+    b = _one(office, canopy=lambda xz: np.where(xz[:, 0] > 40.0, 19.0, 11.0))
+    assert b.use == "office" and b.eave_h == pytest.approx(11.6, abs=0.1)
+    assert len(_floors(b)) - 1 == 3
+    tall = _one(office, canopy=lambda xz: np.full(len(xz), 19.0))
+    assert tall.eave_h == pytest.approx(19.0) and 3.6 <= np.diff(_floors(tall)).max() <= 4.8
