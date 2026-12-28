@@ -41,6 +41,7 @@ LOW_M = 1.55  # up to here nobody has privacy: rails, pickets, wire or mesh
 PICKET_PER_M = 0.9  # fewer returns than this from a tall fence: pickets, not boards
 CLEAR_M = 0.35  # a fence keeps this far from pavement, sidewalks and driveways
 SHORT_M = 3.5  # pieces shorter than this are left out
+CAR_TOP_M, CAR_ROW_M, PAVED_NDVI = 1.85, 16.0, 0.065
 STRAY_M = 10.0  # a fence this short does not stand alone
 WHITE_BY = (10.0, 22.0)  # `whiteness` of a painted fence: country, town
 RAIL_M = 3.0  # guide rails stand this near the pavement
@@ -200,6 +201,28 @@ def whiteness(xz: np.ndarray, photo: Callable[[np.ndarray], np.ndarray]) -> floa
     return float(v[np.abs(off) < 0.95].max() - max(left, right))
 
 
+def _cars_on_a_driveway(f: FenceLine, site: FenceSite) -> bool:
+    """A row of parked cars looks like a fence along the street, but the ground towards the
+    road is pavement in the photo; before a fence it is lawn or the sidewalk's own edge."""
+    if site.photo is None or f.top > CAR_TOP_M or f.length > CAR_ROW_M or not len(site.road_xz):
+        return False
+    if np.median(site.edge(f.xz)) < 3.0:
+        return False
+    way = (f.xz[-1] - f.xz[0]) / max(float(np.hypot(*(f.xz[-1] - f.xz[0]))), 1e-9)
+    j = int(np.argmin(np.hypot(*(site.road_xz - f.xz.mean(axis=0)).T)))
+    if abs(float(way @ site.road_dir[j])) < 0.85:
+        return False
+    line = shapely.LineString(f.xz)
+    n = max(4, int(f.length))
+    q = shapely.get_coordinates(line.interpolate((np.arange(n) + 0.5) / n, normalized=True))
+    side = np.array([-way[1], way[0]])
+    side *= 1.0 if (site.road_xz[j] - f.xz.mean(axis=0)) @ side > 0.0 else -1.0
+    v = np.asarray(site.photo(np.concatenate([q + 1.5 * side, q + 2.5 * side])), float)
+    red, nir = v[:, 0], v[:, 3]
+    ndvi = (nir - red) / np.maximum(nir + red, 1.0)
+    return bool(np.isfinite(ndvi).any() and np.nanmedian(ndvi) < PAVED_NDVI)
+
+
 def _kink_deg(xz: np.ndarray) -> float:
     """The sharpest corner of a line, small jitter left out."""
     q = shapely.get_coordinates(shapely.LineString(xz).simplify(0.4))
@@ -222,6 +245,8 @@ def material_of(f: FenceLine, site: FenceSite) -> str | None:
             whiteness(f.xz, site.photo) >= WHITE_BY[town]  # fmt: skip
 
     if town:
+        if _cars_on_a_driveway(f, site):
+            return None
         if low and (_kink_deg(f.xz) > 35.0 or house < 1.2):
             return None
         if thick:
@@ -349,8 +374,9 @@ def _cut(fences: list[Fence], away: shapely.Geometry) -> list[Fence]:
 def _drop_strays(
     fences: list[Fence], house_m: Callable[[shapely.Geometry], float], reach: float = 2.5
 ) -> list[Fence]:
-    """Without the short pieces that touch no other fence: planters, bikes, a parked car. Tall
-    boards may stand alone where they run from a house."""
+    """Without the short pieces that touch no other fence: planters, bikes, parked cars. Tall
+    boards may stand alone where they run away from a house; two cars before a garage lie along
+    its front."""
     lines = [shapely.LineString(f.xz) for f in fences]
     if not lines:
         return []
@@ -359,7 +385,8 @@ def _drop_strays(
     for i, f in enumerate(fences):
         stray = f.source == "lidar" and f.length < STRAY_M
         if stray and f.height >= LOW_M and f.kind != "hedge":
-            stray = house_m(lines[i]) > 3.0
+            a, b = (house_m(shapely.Point(p)) for p in (f.xz[0], f.xz[-1]))
+            stray = min(a, b) > 3.0 or abs(a - b) < 0.5 * f.length
         if not stray or len(tree.query(lines[i], predicate="dwithin", distance=reach)) > 1:
             keep.append(f)
     return keep

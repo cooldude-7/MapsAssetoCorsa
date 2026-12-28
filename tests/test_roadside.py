@@ -109,15 +109,21 @@ def test_country_fences_wire_board_guide_rail_and_brush():
     assert plan_fences(site(town=False), board_points(-40, 40, 12.0, 2.2))[0] == []
 
 
-def test_a_short_tall_line_in_town_needs_a_house_beside_it():
-    short = board_points(0, 12, 7.0)
-    house = shapely.box(0.0, 12.0, 10.0, 22.0)
-    assert {f.kind for f in plan_fences(site(solid=house), short)[0]} == {"wood"}
-    assert plan_fences(site(), short)[0] == []
-    near = shapely.box(0.0, 12.0, 10.0, 22.0)
-    stub = board_points(1, 8, 7.0)  # alone, 5 m from the house: a sign, a machine
-    assert plan_fences(site(solid=near), stub)[0] == []
-    assert plan_fences(site(solid=shapely.box(0.0, 9.0, 10.0, 22.0)), stub)[0]
+def test_a_row_of_cars_on_the_driveways_is_no_fence():
+    row = board_points(0, 14, 9.0, top=1.6)
+    paved = lambda p: np.tile([100.0, 100.0, 100.0, 101.0], (len(p), 1))  # noqa: E731
+    lawn = lambda p: np.tile([80.0, 90.0, 60.0, 130.0], (len(p), 1))  # noqa: E731
+    house = shapely.box(-5.0, 12.0, 20.0, 22.0)
+    assert plan_fences(site(solid=house, photo=paved), row)[0] == []
+    assert plan_fences(site(solid=house, photo=lawn), row)[0]
+
+
+def test_a_short_tall_line_alone_must_run_from_a_house():
+    beside = shapely.box(-14.0, 5.0, -1.0, 22.0)  # the line starts at its side wall
+    assert {f.kind for f in plan_fences(site(solid=beside), board_points(0, 8, 7.0))[0]} == {"wood"}
+    assert plan_fences(site(), board_points(0, 12, 7.0))[0] == []  # brush, a sign
+    garage = shapely.box(-2.0, 9.0, 10.0, 22.0)  # two cars side by side before it
+    assert plan_fences(site(solid=garage), board_points(1, 8, 7.0))[0] == []
 
 
 def test_whiteness_needs_a_line_brighter_than_both_sides():
