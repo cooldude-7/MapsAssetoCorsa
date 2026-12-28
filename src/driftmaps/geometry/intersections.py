@@ -608,7 +608,8 @@ def lay_out(
     gap = 6.0 if len(x.nodes) == 1 else 35.0
     for k, arm in enumerate(x.arms):
         ds = [_clear(lg, obstacles[k], gap) for lg in arm.legs]
-        tang = [lg.at(d + 2.0)[1] for lg, d in zip(arm.legs, ds, strict=True)]
+        # (as the road runs where the paint goes: a route that turns here still bends before)
+        tang = [lg.at(min(d + 4.0, lg.length))[1] for lg, d in zip(arm.legs, ds, strict=True)]
         axis = np.sum(tang, axis=0)
         axis /= max(float(np.linalg.norm(axis)), 1e-9)
         side = np.array([-axis[1], axis[0]])  # right of the axis (X east, Z south)
@@ -666,7 +667,11 @@ def lay_out(
             if not lg.approach or arm.ctrl is None:
                 continue
             d = _station_at(lg, o, axis, t_stop)
-            if d is None or d + STOP_BAR_WIDTH_M > lg.length:
+            over = 0.0 if d is None else d + STOP_BAR_WIDTH_M - lg.length
+            if arm.crosswalk is None and 0.0 < over < 1.0 and len(arm.legs) == 1:
+                d, t_stop = d - over, t_stop - over  # a short street: a little nearer
+                over = 0.0
+            if d is None or over > 0.0:
                 continue
             arm.stop_t = t_stop
             lg.stop_s = lg.s0 + lg.sgn * d

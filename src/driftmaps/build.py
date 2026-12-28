@@ -335,7 +335,12 @@ from driftmaps.geometry.streetscape import (
     sidewalk_width,
     walk_sides,
 )
-from driftmaps.geometry.surface_look import LawnDrape, Street, SurfaceLook
+from driftmaps.geometry.surface_look import (
+    LawnDrape,
+    Street,
+    SurfaceLook,
+    intersection_middles,
+)
 from driftmaps.geometry.terrain import (
     Terrain,
     TerrainExtra,
@@ -2327,6 +2332,7 @@ def _surface_look(
         curb_base=net.urban_base if net is not None else None,
         driveways=[(f"{d.mouth[0]:.0f} {d.mouth[1]:.0f}", d.polygon) for d in net.driveways]
         if net is not None else (),
+        middles=intersection_middles(net.intersections) if net is not None else (),
         near=shapely.LineString(m.centre[:, [0, 2]]).buffer(WEAR_NEAR_M, quad_segs=3)
         if geo.area is None else None,  # free roam: every street is driven
     )  # fmt: skip

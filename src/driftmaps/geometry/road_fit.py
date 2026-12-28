@@ -71,6 +71,7 @@ EDGE_WIDTH_M = 0.12
 MOUTH_M = 34.0
 GREEN_MIN_M = 6.0
 EDGE_MIN_M = 40.0  # an edge line shorter than this is a patch of gravel
+SPLIT_M = 60.0  # this far from a split its halves may still share the street's width
 PALE_EDGE_M = 0.42  # a real edge line has more ground beside it
 YELLOW_FULL = 0.069  # just not a double line
 LINE_SMOOTH = 37  # rows of 0.5 m
@@ -456,7 +457,10 @@ def fit_road(
         far = _mean((seen & free).astype(float), r, window)
         far = far / np.maximum(_mean(free.astype(float), r, window), 1e-6)
         site = one & ((far < TRUST_SHARE) | _cluttered(tracks, r))
-        known &= ~site
+        if (known & site).any():  # nor for its width: the rule's
+            known &= ~site
+            f_l, f_r = (_mean(_mean(np.where(known, m, h0), r, FADE_M), r, 12.0)
+                        for m in (m_l, m_r))  # fmt: skip
         old |= site
     pick = lambda v: np.interp(s, r, v)  # noqa: E731
     new_half, shift = pick((f_l + f_r) / 2), pick((f_l - f_r) / 2)
@@ -488,7 +492,7 @@ def fit_road(
     use |= clearly & (wide > 0.6) & (v2 < NONE_SHARE) & ~one & ~curb
     fit.use = pick(use.astype(float)) > 0.5
     fit.lines = [p for t in tracks for p in _paint(t, r, s, fit, one, mostly_curbed)]
-    fit.lines += _green(read, s, fit)
+    fit.lines = _beside_green(fit.lines, _green(read, s, fit))
     _travelled(fit, tracks, r, s, oneway)
     return fit
 
@@ -730,7 +734,42 @@ def merge_lines(rule: Sequence[PaintLine], fit: RoadFit | None) -> list[PaintLin
     seg = fit.use[:-1] & fit.use[1:]
     out = [PaintLine(p.colour, p.offset, p.width, p.keep & ~seg, p.role) for p in rule]
     out += [PaintLine(p.colour, p.offset, p.width, p.keep & seg, p.role) for p in fit.lines]
-    return [p for p in out if p.keep.any()]
+    return [p for p in (_on_road(p, fit) for p in out) if p.keep.any()]
+
+
+def _on_road(p: PaintLine, fit: RoadFit) -> PaintLine:
+    """Nothing is painted past the pavement's edge; a yellow line along the edge (beside a
+    median) keeps clear of its curb."""
+    off, most = np.asarray(p.offset, float), fit.half - 0.5 * p.width - 0.04
+    if p.colour in ("yellow", "green"):
+        in_ = 0.1 if p.colour == "yellow" else 0.0
+        near = np.abs(off) < fit.half + 0.4
+        off = np.where(near, np.clip(off, in_ - most, most - in_), off)
+    ok = np.abs(off) <= most + 1e-6
+    return PaintLine(p.colour, off, p.width, p.keep & ok[:-1] & ok[1:], p.role)
+
+
+def _beside_green(lines: list[PaintLine], green: list[PaintLine]) -> list[PaintLine]:
+    """The green bike lane starts at its white line, never over or under it."""
+    out = list(lines)
+    for g in green:
+        c, w = np.array(g.offset, float), g.width
+        side = float(np.sign(np.median(c)))
+        outer = side * c + 0.5 * w  # (its edge at the curb)
+        for k, p in enumerate(out):
+            both = p.keep & g.keep
+            o = side * np.asarray(p.offset, float)
+            over = both & (np.abs(o - side * c)[:-1] < 0.5 * (w + p.width) + 0.05)
+            if p.colour != "white" or not over.any():
+                continue
+            room = float(np.min((outer - o)[:-1][over])) - 0.5 * p.width - 0.02
+            if room >= 0.9:
+                w = min(w, room)
+                c = side * (outer - 0.5 * w)
+            else:
+                out[k] = PaintLine(p.colour, p.offset, p.width, p.keep & ~over, p.role)
+        out.append(PaintLine(g.colour, c, w, g.keep, g.role))
+    return out
 
 
 # --------------------------------------------------------------------------------------------
@@ -999,7 +1038,9 @@ class PhotoRoads:
                 m *= min(1.0, 4.0 / max(size, 1e-9))
             move[node] = m
             graph.coords[node] = p + m
-        # The two pieces of one street meet with one width.
+        # The two pieces of one street meet with one width (not a street and its two halves).
+        split = [any(lanes_mod.is_oneway(graph.ways[w].tags) for w in r["ways"].tolist())
+                 for r in raw]  # fmt: skip
         for legs in ends.values():
             for a in range(len(legs)):
                 for b in range(a + 1, len(legs)):
@@ -1008,6 +1049,10 @@ class PhotoRoads:
                     if fa is None or fb is None or ka == kb:
                         continue
                     if abs(float(geo[ka][2][ea] @ geo[kb][2][eb])) < 0.93:
+                        continue
+                    if split[ka] != split[kb]:
+                        two, half = ((kb, eb), (ka, ea)) if split[ka] else ((ka, ea), (kb, eb))
+                        _open_out(fits, geo, two, half)
                         continue
                     if abs(fa.half[ea] - fb.half[eb]) > 3.0:
                         continue
@@ -1041,6 +1086,20 @@ class PhotoRoads:
                     if v is not None:
                         v += extra
                 f.shift = f.shift - extra
+
+
+def _open_out(fits, geo, two: tuple[int, int], half: tuple[int, int]) -> None:
+    """A street (`two`: piece, end) that splits around an island: its outer curbs run straight
+    on, so each half starts as wide as reaches them, until its own width does."""
+    (k, e), (q, eq) = two, half
+    f, axis = fits[q], geo[k][2][e]
+    s, xz, _, left = geo[q]
+    v = xz + left * f.shift[:, None] - (xz[eq] + left[eq] * f.shift[eq])
+    reach = fits[k].half[e] - np.abs(v[:, 0] * axis[1] - v[:, 1] * axis[0])
+    wider = (reach > f.half) & (np.abs(s - s[eq]) < SPLIT_M)
+    order = np.arange(len(s)) if eq == 0 else np.arange(len(s))[::-1]
+    on = order[np.cumprod(wider[order]).astype(bool)]  # from the split, without a gap
+    f.half[on] = reach[on]
 
 
 def _inherit(fits, geo, ends) -> None:
