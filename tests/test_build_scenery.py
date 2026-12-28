@@ -594,3 +594,17 @@ def test_no_tree_in_front_of_a_sign():
     area = _tree_exclusion(None, sc)
     assert area.contains(shapely.Point(0.0, 5.0))  # its drivers come from the west
     assert not area.contains(shapely.Point(20.0, 5.0))
+
+
+def test_a_sign_on_a_driveway_moves_beside_it():
+    from types import SimpleNamespace
+
+    from driftmaps.build import _off_driveways
+    from driftmaps.geometry.network import PlannedItem
+
+    net = SimpleNamespace(driveways=[SimpleNamespace(polygon=shapely.box(0, 4, 3, 15))],
+                          urban_base=shapely.box(-50, -4, 50, 4), polygons={})  # fmt: skip
+    signs = [PlannedItem("sign:stop", (2.5, 5.5), (1.0, 0.0)),
+             PlannedItem("sign:stop", (9.0, 5.5), (1.0, 0.0))]  # fmt: skip
+    a, b = _off_driveways(signs, net)
+    assert a.xz == (3.5, 5.5) and b is signs[1]

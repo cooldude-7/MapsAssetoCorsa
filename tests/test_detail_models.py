@@ -196,6 +196,17 @@ def test_flat_roofs_get_a_parapet_and_units_inside_the_outline():
     assert b.polygon.contains(shapely.multipoints(high.reshape(-1, 3)[:, [0, 2]]))
 
 
+def test_loading_docks_only_where_goods_come_in():
+    tops = {}
+    for use in ("industrial", "office", "parking"):
+        b = building([(0, 0), (60, 0), (60, 30), (0, 30)], roof="flat", category="commercial",
+                     eave=6.0)  # fmt: skip
+        b.use, b.ground_style, b.front_edge = use, None, 0
+        p, _, _ = K.triangles(O.flat_roof_kit(b, "s"))
+        tops[use] = ((p[:, :, 1].min(axis=1) < 1.3).any(), p[:, :, 1].max() > 6.6)
+    assert tops == {"industrial": (True, True), "office": (False, True), "parking": (False, False)}
+
+
 def test_street_objects_stand_on_the_ground_and_face_outwards():
     base, to = (3.0, 50.0, -4.0), np.array([0.6, 0.8])
     makers = {

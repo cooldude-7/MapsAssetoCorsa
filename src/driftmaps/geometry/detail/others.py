@@ -117,6 +117,9 @@ def build_outbuilding(b: Building, seed: object) -> tuple[Kit, np.ndarray, np.nd
     return kit, origin, ax
 
 
+DOCK_USES = ("", "retail", "industrial")
+
+
 def flat_roof_kit(b: Building, seed: object) -> Kit | None:
     """Additions to a plain flat-roofed building, in world XZ with y above its ground."""
     if b.roof.shape != ROOF_FLAT or b.area_m2 < 120.0:
@@ -152,7 +155,7 @@ def flat_roof_kit(b: Building, seed: object) -> Kit | None:
                  "membrane")  # fmt: skip
     # Rooftop units in rows along the building.
     room = poly.buffer(-3.2)
-    units = min(8, int(b.area_m2 / 260.0) + 1)
+    units = 0 if b.use == "parking" else min(8, int(b.area_m2 / 260.0) + 1)
     ax = main_axis(b.ring, b.roof.long_axis)
     sx = np.array([-ax[1], ax[0]])
     c0 = np.array(poly.centroid.coords[0])
@@ -183,6 +186,7 @@ def flat_roof_kit(b: Building, seed: object) -> Kit | None:
         if y + 0.3 < b.eave_h:
             kit.box(f, -0.6, w + 0.6, y, y + 0.28, 0.0, 1.5, coping, "tfrlb")
     big = b.category == "commercial" and b.area_m2 > 600.0 and not b.ground_style
+    big &= b.use in DOCK_USES  # an office, a clinic or an apartment block has none
     if big and b.front_normal is not None:
         _dock(kit, b, ring)
     return kit
