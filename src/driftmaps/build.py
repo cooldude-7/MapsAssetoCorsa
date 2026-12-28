@@ -266,6 +266,13 @@ from driftmaps.geometry.clearance import DrivableSurface
 from driftmaps.geometry.detail.palettes import palette_fn
 from driftmaps.geometry.detail.scene import DetailScene, models_summary  # detailed models
 from driftmaps.geometry.divided import MedianRoom
+from driftmaps.geometry.driveway_clearance import (
+    ALONG_M,
+    STOP_ALONG_M,
+    driveway_area,
+    free_spot,
+    on_driveway,
+)
 from driftmaps.geometry.furniture import (
     FurnitureMesh,
     FurnitureOptions,
@@ -289,9 +296,7 @@ from driftmaps.geometry.lanes import (
 from driftmaps.geometry.lidar_detail import LidarDetail, LidarOptions, open_lidar
 from driftmaps.geometry.lidar_objects import StreetObjects
 from driftmaps.geometry.network import (
-    MATERIALS as NETWORK_MATERIALS,
-)
-from driftmaps.geometry.network import (
+    CURB_CUT_TRANSITION_M,
     Batcher,
     NetNode,
     NetWay,
@@ -300,6 +305,9 @@ from driftmaps.geometry.network import (
     RoadNetwork,
     build_driveways,
     build_network,
+)
+from driftmaps.geometry.network import (
+    MATERIALS as NETWORK_MATERIALS,
 )
 from driftmaps.geometry.places import (  # recognized places
     PlaceContext,
@@ -2167,36 +2175,25 @@ def _network(
 def _off_driveways(
     items: Sequence[PlannedItem], net: RoadNetwork, mouths: Sequence[shapely.Geometry]
 ) -> list[PlannedItem]:
-    """The planned signs, those a driveway or its apron (`mouths`) was laid under moved along
-    their road beside it, or a little away from it where driveways lie side by side. Signs on
-    one post stay together."""
-    lanes = shapely.union_all([*(d.polygon for d in net.driveways), *mouths])
+    """The planned signs, those a driveway or its apron (`mouths`) was laid under moved beside
+    it (`geometry.driveway_clearance`). Signs on one post stay together."""
+    lanes = driveway_area([d.polygon for d in net.driveways], mouths, CURB_CUT_TRANSITION_M)
+    net.driveway_area = lanes
     if lanes.is_empty:
         return list(items)
     road = shapely.union_all([net.urban_base, net.polygons.get("asphalt")])
     shapely.prepare(lanes)
     shapely.prepare(road)
-    steps = [(t, u) for t in np.arange(-6.0, 6.1, 0.5) for u in np.arange(-3.0, 3.1, 0.5)]
-    steps.sort(key=lambda s: (s[1] != 0.0, abs(s[0]) + 2.0 * abs(s[1])))
     moved: dict[tuple[float, float], tuple[float, float]] = {}
-
-    def free(it: PlannedItem) -> tuple[float, float]:
-        f = np.asarray(it.facing, np.float64)
-        for t, u in steps:
-            xz = np.asarray(it.xz) + t * f + u * np.array([-f[1], f[0]])
-            p = shapely.Point(xz)
-            if lanes.distance(p) >= 0.6 and road.distance(p) >= 0.7:
-                return float(xz[0]), float(xz[1])
-        return it.xz
-
     out: list[PlannedItem] = list(items)
     # A stop sign chooses first: the street names hang on its post.
     for i in sorted(range(len(out)), key=lambda i: out[i].kind != "sign:stop"):
         it = out[i]
-        if it.kind.startswith("sign:") and lanes.dwithin(shapely.Point(it.xz), 0.55):
+        if it.kind.startswith("sign:") and on_driveway(it.xz, lanes):
             key = (round(float(it.xz[0]), 2), round(float(it.xz[1]), 2))
             if key not in moved:
-                moved[key] = free(it)
+                reach = STOP_ALONG_M if it.kind == "sign:stop" else (ALONG_M, ALONG_M)
+                moved[key] = free_spot(it.xz, it.facing, lanes, road, reach)
             out[i] = dataclasses.replace(it, xz=moved[key])
     return out
 

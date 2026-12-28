@@ -216,3 +216,18 @@ def test_window_band():
         u, v = house_trim_uv(name)
         got = im[int(v * im.shape[0]), int(u * im.shape[1])]
         assert np.abs(got.astype(int) - rgb).max() < 6
+
+
+def test_a_sign_with_no_free_place_takes_the_best_there_is():
+    import shapely
+
+    from driftmaps.geometry.driveway_clearance import free_spot, on_driveway
+
+    road = shapely.box(-50, -4, 50, 0)
+    lanes = shapely.box(-20, 0, 20, 20).difference(shapely.box(2.0, 0, 3.0, 20))
+    assert on_driveway((0.0, 2.0), lanes) and not on_driveway((25.0, 2.0), lanes)
+    x, _ = free_spot((0.0, 2.0), (1.0, 0.0), lanes, road)
+    assert x == 2.5  # the middle of the strip between two driveways
+    # A stop sign may move up its road, never past its line.
+    _, z = free_spot((0.0, 1.0), (0.0, 1.0), shapely.box(-20, 0.9, 20, 1.2), road, (0.5, 3.0))
+    assert z >= 1.0

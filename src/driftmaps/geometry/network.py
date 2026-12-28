@@ -834,6 +834,7 @@ class RoadNetwork:
     junction_xz: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)), repr=False)
     driveway_ways: list[NetWay] = field(default_factory=list, repr=False)
     driveways: list = field(default_factory=list)
+    driveway_area: shapely.Geometry | None = None  # with their curb cuts (`build._off_driveways`)
     # The urban section around curbed side roads: its band polygons, the curbed asphalt they
     # are measured from, the route's urban segments, and its meshes (re-made with the curb
     # cuts once the driveways are known; the build adds them to the KN5 last).
@@ -3188,6 +3189,7 @@ def build_driveways(
     cls = {sr.index: sr.highway for sr in net.side_roads}
     cls[-1] = "secondary"
     drives: list[Driveway] = []
+    stops = [shapely.Point(it.xz) for it in net.planned_items if it.kind == "sign:stop"]
 
     def rural_at(p: np.ndarray, road: int) -> bool:
         if cls.get(road, "") in ("residential", "living_street"):
@@ -3279,6 +3281,9 @@ def build_driveways(
             if any(all_fp[i] is not poly for i in hits):
                 skip["building"] = skip.get("building", 0) + 1
                 return None  # never through another building
+        if any(dw.distance(s) < 0.3 for s in stops):
+            skip["stop_sign"] = skip.get("stop_sign", 0) + 1
+            return None  # never through a stop sign
         if overlaps_taken(dw):
             skip["driveway"] = skip.get("driveway", 0) + 1
             return None
