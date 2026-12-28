@@ -215,6 +215,14 @@ def test_a_clear_edge_line_vouches_for_the_other():
     assert near(fit, "white") == pytest.approx([-3.0, 3.0], abs=0.3)
 
 
+def test_wear_between_wheel_tracks_is_no_line():
+    wear = tuple(a + (w - a) * 0.17 for a, w in zip(ASPHALT, WHITE, strict=True))
+    lines = ((YELLOW, 4.6, 0.15, 0), (WHITE, 1.6, 0.15, 0), (wear, 0.0, 0.2, 0),
+             (WHITE, -1.6, 0.15, 0), (wear, -3.6, 0.2, 0))  # fmt: skip
+    _, fit = fitted(lines, left=5.6, right=5.6)
+    assert near(fit, "white") == pytest.approx([-1.6, 1.6], abs=0.25)
+
+
 def test_unpainted_country_road_gets_no_edge_lines():
     _, fit = fitted((), left=3.6, right=3.6, curb=0.0, half=3.4, curbed=False)
     assert fit.lines == []

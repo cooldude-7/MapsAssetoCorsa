@@ -85,6 +85,9 @@ SITE_NEAR_M = 16.0
 SPLIT_M = 60.0  # this far from a split its halves may still share the street's width
 CLEAR_EDGE = 0.07  # least height of an edge line that vouches for the one across the road
 LANE_MOST_M = 4.4  # an edge line is seldom further from the middle of a two-lane road
+WEAR_SHARE, WEAR_LANE_M = 0.45, 2.3  # a stripe of wear: height against its neighbours
+WEAR_HEIGHT = 0.06
+GAP_ROWS = 40
 LINE_HOLD_M = 120.0
 MID_ROWS = 241  # (120 m)
 PALE_EDGE_M = 0.42  # a real edge line has more ground beside it
@@ -246,14 +249,38 @@ def _good_tracks(
         if not len(painted):
             continue
         # Behind a car the line goes on; across a junction it stops where the photo says so.
-        hole = np.flatnonzero((st == 0) & np.isfinite(o) & free)
+        hole = np.flatnonzero((st == 0) & np.isfinite(o) & free & ~_long_gaps(st, free))
         st[hole] = st[painted[np.clip(np.searchsorted(painted, hole), 0, len(painted) - 1)]]
         out.append(Track(t.colour, o, t.paint & np.isfinite(o), st, t.height, t.width_m, t.dash))
     if two_way and not curbed:
         out = _open_road(out, left, right)
-    out = _apart(_joined(out, read.s, free))
+    out = [t for t in _joined(out, read.s, free) if not _askew(t)]
+    out = _no_wear(_apart(out), left, right)
     for t in out:
         t.offset[t.rows] = _straight(t.offset[t.rows])
+    return out
+
+
+def _askew(t: Track) -> bool:
+    """A short piece at an angle to the road: a stroke of a painted island's hatching."""
+    i = t.rows
+    long = len(i) * 0.5
+    return long < 25.0 and abs(np.polyfit(i * 0.5, t.offset[i], 1)[0]) > 0.06
+
+
+def _long_gaps(style: np.ndarray, free: np.ndarray) -> np.ndarray:
+    """(N,) where a line's paint is missing for longer than the cars of a queue hide it and
+    than the shorter piece beside it: two lines that happen to lie in one row, or a stray."""
+    out = np.zeros(len(style), bool)
+    runs, n = label((style == 0) & free)
+    paint, _ = label(style > 0)
+    for j in range(1, n + 1):
+        i = np.flatnonzero(runs == j)
+        a, b = i[0] - 1, i[-1] + 1
+        if a < 0 or b >= len(style) or not paint[a] or not paint[b]:
+            continue
+        beside = min((paint == paint[a]).sum(), (paint == paint[b]).sum())
+        out[i] = len(i) > max(GAP_ROWS, beside)
     return out
 
 
@@ -394,6 +421,26 @@ def _apart(tracks: list[Track]) -> list[Track]:
             if drop:
                 continue
         out.append(t)
+    return out
+
+
+def _no_wear(tracks: list[Track], left: np.ndarray, right: np.ndarray) -> list[Track]:
+    """Without the pale stripe between the wheel tracks of a lane: a solid line much fainter
+    than the lines on both its sides (or one and the road's edge), with no room for a lane to
+    either."""
+    out = []
+    for t in tracks:
+        i, near = t.rows, {1: np.zeros(len(t.rows), bool), -1: np.zeros(len(t.rows), bool)}
+        for o in tracks:
+            if t.colour == "white" and o is not t and t.height < WEAR_SHARE * o.height:
+                d = o.offset[i] - t.offset[i]
+                for side, at in near.items():
+                    at |= np.isfinite(d) & (side * d > 0.9) & (side * d < WEAR_LANE_M)
+        if t.height < WEAR_HEIGHT and (near[1] | near[-1]).any():
+            near[1] |= left[i] - t.offset[i] < WEAR_LANE_M
+            near[-1] |= t.offset[i] + right[i] < WEAR_LANE_M
+        if (near[1] & near[-1]).mean() < 0.5:
+            out.append(t)
     return out
 
 
