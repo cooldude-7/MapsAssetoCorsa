@@ -50,11 +50,28 @@ terrain carries on beyond them.
 
 | file | job |
 |------|-----|
-| `geo/area.py` | the square, its limits, fetching lines, strokes, the spine, what is reachable |
-| `geometry/area.py` | hooks for `build_network` (heights, lines, tiles), terrain, photo tiles |
+| `geo/area.py` | the square and its limits, the streets in it, strokes, the spine, what is reachable |
+| `geo/named_places.py` | schools, parks, shops and other named places for the GPS |
+| `area.py` | the build: options for an area, `build_track`, the surface check on the result |
+| `geometry/area.py` | hooks for terrain, photo tiles, barriers, the closed AI line, map.png, nav file |
+| `geometry/area_network.py` | hooks for `build_network`: heights, lines, who stops at a junction |
 | `geometry/area_furniture.py` | the furniture planner once per stroke, merged |
-| `geometry/area_loop.py` | the closed AI line through real streets |
-| `geometry/surface_check.py` | drives every lane and reports gaps, steps and terrain on the road |
-| `nav.py` | `data/acmg_nav.json` for the in-game GPS |
+| `geometry/surface_check.py` | drives every lane and reports gaps, steps, holes and terrain on the road |
+| `app/static/area.js` | the box tool in the app |
 
-Hooks in shared files are marked `# free roam`.
+`data/acmg_nav.json` comes from `nav_export.py`, the same writer as for A to B maps. Hooks in
+shared files are marked `# free roam`.
+
+## Limits and budgets
+
+- Square side 0.4 km to 2.5 km; the app warns above 4.2 km2. Everything is loaded at once.
+- Meshes, markings and photo tiles are cut on a 250 m grid, so tile loading can be added.
+- Budgets for 2 x 2 km: 24,000 trees, 7,000 buildings (48 MB), scaled down with the area.
+- Only ground inside the hidden walls is physical; the ground beyond is drawn only.
+- Not built: parking aisles, private service roads, pockets that can only be reached from
+  outside the square, and bridges on side streets.
+
+## Checking a map
+
+`python -m driftmaps.geometry.surface_check TRACK.kn5 data/acmg_nav.json` repeats the check
+that every area build runs.
