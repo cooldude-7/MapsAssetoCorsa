@@ -1,5 +1,5 @@
 <!-- Release notes for each vX.Y.Z release: .github/workflows/windows-app.yml fills in
-{{VERSION}}, {{SETUP}} and {{ZIP}}. Keep the guide part the same as docs/FOR_FRIENDS.md. -->
+{{VERSION}}, {{SETUP}} and {{ZIP}}. Rewrite "What's new" for every version. Keep the guide part the same as docs/FOR_FRIENDS.md. -->
 # Assetto Corsa Map Generator {{VERSION}}
 
 **New here?** Download **{{SETUP}}** below and run it. Already have the app? Click
@@ -7,6 +7,15 @@
 
 Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) and
 **SHA256SUMS.txt** (their fingerprints).
+
+## What's new in this version
+
+- **Maps build faster.** The finished map is the same; the app no longer repeats work and
+  uses more of your processor. A 7 km town route went from about 11 minutes to about 7 on our test computer.
+- **Every map checks itself.** When a build is done, the app says "Map check: ... things to look at".
+  Click **Show** for the list and where each one is: gaps in the road, steps in painted lines, street
+  lights in driveways, fences that cross. It only reports them for now; fixing them comes next.
+- **Fixed:** some areas with a cul-de-sac stopped the build with an error.
 
 ---
 
