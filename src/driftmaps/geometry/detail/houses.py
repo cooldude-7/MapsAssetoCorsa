@@ -56,6 +56,7 @@ from driftmaps.geometry.detail.footprint import (
 )
 from driftmaps.geometry.detail.kit import P2, Frame, Kit, clip_y
 from driftmaps.geometry.detail.roofs import Part, RoofShape, rect_part
+from driftmaps.geometry.house_shapes import house_heights, house_storeys
 
 __all__ = [
     "HouseKits",
@@ -70,7 +71,6 @@ __all__ = [
 GroundFn = Callable[[np.ndarray], np.ndarray]
 
 FLOOR_M = 0.45  # ground floor above the ground around the house
-STOREY_M = 2.85
 DEEP_FRONT_M = 9.0  # front-facing walls farther back than this behind the front are not "front"
 ROW_FRONT_M = 13.0  # a "townhouse" narrower than this towards the street is one house
 UNIT_M = 6.5
@@ -334,19 +334,6 @@ def street_styles(buildings: Sequence[Building], seed: object,
 # --------------------------------------------------------------------------------------------
 
 
-def _heights(b: Building) -> tuple[float, float]:
-    """(eave, rise). A town house whose ridge is that of a two-storey house but whose fitted
-    eave is not (one gable or hip fitted through several roofs comes out too steep and too
-    low) gets a two-storey eave under the same ridge."""
-    eave, rise = b.eave_h, b.roof.rise
-    peak = eave + rise
-    if b.town and b.category in ("house", "townhouse") and 3.6 < eave < 5.3 and peak >= 7.2:
-        new = min(5.5, peak - 1.6)
-        if new > eave:
-            return new, peak - new
-    return eave, rise
-
-
 def _local_front(b: Building, ax: np.ndarray, ring: list[P2]) -> P2:
     n = b.front_normal
     if n is None:
@@ -607,7 +594,7 @@ def plan_house(b: Building, style: HouseStyle, sur: Surroundings, seed: object =
         return None
     front = _local_front(b, ax, ring)
     front = _row_front(b, o, front, lambda p: origin + p[0] * ax + p[1] * sx, sur)
-    eave, rise = _heights(b)
+    eave, rise = house_heights(b)
     right = (front[1], -front[0])
     lats = [p[0] * right[0] + p[1] * right[1] for p in o.ring]
     width = max(lats) - min(lats)
@@ -637,9 +624,7 @@ def plan_house(b: Building, style: HouseStyle, sur: Surroundings, seed: object =
     floor = FLOOR_M if b.town else 0.55
     if g.size:
         floor = float(np.clip(max(floor, np.median(g) + 0.3, g.max() + 0.12), 0.2, eave - 2.35))
-    storeys = max(1, round((eave - floor) / STOREY_M))
-    if (eave - floor) / storeys < 2.3:
-        storeys = max(1, storeys - 1)
+    storeys = house_storeys(eave, floor)
     plan = HousePlan(b, style, ax, origin, o, rects, eave, rise, floor, storeys, front, edges,
                      RoofShape(parts), b.base_y - b.ground_y, units=units, towers=towers)
     u0 = min(lats)

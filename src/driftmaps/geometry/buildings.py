@@ -94,6 +94,7 @@ get hidden, double-sided collision walls `1WALL_bld_<nnn>` (ac_format.md §3.2),
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import logging
 import math
@@ -126,6 +127,7 @@ from driftmaps.geometry.building_colours import (
     large_use,
     large_wall,
 )
+from driftmaps.geometry.house_shapes import plan_shape, row_front, shape_doors, shape_mesh
 from driftmaps.geometry.primitives import (
     MeshData,
     MeshFlags,
@@ -134,6 +136,7 @@ from driftmaps.geometry.primitives import (
     split,
     wall,
 )
+from driftmaps.geometry.roof_levels import split_levels
 
 if TYPE_CHECKING:
     from driftmaps.ac.scene import Scene
@@ -551,6 +554,7 @@ class BuildingOptions:
     # Mesh.
     sink_m: float = 0.5
     collide_within_m: float = 15.0  # from the drivable edge; None-like: < 0 disables
+    house_shapes: bool = True  # `geometry.house_shapes`, `geometry.roof_levels`
     collide_extra_m: float = 0.5  # collision walls this much taller than the eave
     cell_m: float = 250.0
     lod_out_m: float = 1200.0
@@ -747,6 +751,8 @@ class Building:
     parapet_m: float = 0.0
     landmark: bool = False  # placed whatever the budget (`_landmark`)
     palette: object | None = None  # a house's `building_colours.HousePalette`, by its street
+    shape: object | None = None  # a house with its garage, gables and units (`house_shapes`)
+    levels: tuple[Building, ...] = ()  # higher parts on a large flat roof (`roof_levels`)
     mesh: MeshData | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -1593,6 +1599,8 @@ def place_buildings(
     road_tree = shapely.STRtree(road_lines)
     local_lines = [shapely.LineString(r) for r in (local_roads or []) if len(r) >= 2]
     local_tree = shapely.STRtree(local_lines) if local_lines else None
+    any_lines = road_lines + local_lines
+    any_tree = shapely.STRtree(any_lines)
 
     around = _area_tags([c[2] for c in cand], areas or ())
     farm_share = _farm_share([c[2] for c in cand], landcover)
@@ -1624,6 +1632,9 @@ def place_buildings(
                 L, S, hl, hw = S, -L, hw, hl
         if cat == "barn" and fp.kind not in _BARN_KINDS | _GARAGE_KINDS and eave > _BARN_EAVE_M:
             cat = "commercial"  # three storeys of wall are no barn
+        if not town and cat == "house" and fp.kind == "yes" and poly.area >= 450.0:
+            if eave > _BARN_EAVE_M and rise > 1.0:
+                cat = "barn"  # and no country house is that big and that tall: a farm building
         if town and cat == "house" and shape == ROOF_FLAT and poly.area >= 400.0:
             cat = "commercial"  # a big flat-roofed building in town: shops, offices, a school
         use = _use(fp, cat, poly.area, 2.0 * hl, 2.0 * hw, eave, around[k])
@@ -1654,6 +1665,10 @@ def place_buildings(
                 nearest = loc
         q = np.asarray(shapely.shortest_line(cpt, nearest).coords)
         towards = q[1] - q[0]
+        if cat == "townhouse" or (town and cat == "house"):  # Hook: rows face a street lengthwise
+            towards = row_front(poly, (centre, L, S, hl, hw) if hl >= hw else
+                                (centre, S, -L, hw, hl), any_lines, any_tree,
+                                towards / max(1e-9, float(np.linalg.norm(towards))))  # fmt: skip
         nt = float(np.linalg.norm(towards))
         front = _front_edge(ring, towards / nt) if nt > 1e-6 else None
         flat_use = use if shape == ROOF_FLAT else ""
@@ -1699,6 +1714,18 @@ def place_buildings(
         b.wall_u0 = _wall_starts(b, seed)
     if o.doors:
         _place_doors(out, ground, o, seed)
+    if o.house_shapes:  # Hook: garages, gables and rows of units; levels of large buildings
+        over = getattr(roof_fit, "heights", None)
+        for b in out:
+            b.shape = plan_shape(b, ground, over, seed)
+            if b.shape is not None and o.doors:
+                b.doors = shape_doors(b, b.shape)
+            if b.shape is not None and all(b.shape.hips) and b.roof.shape == ROOF_GABLED:
+                if b.roof.half_length >= b.roof.half_width:  # as measured at its ends
+                    b.roof = dataclasses.replace(b.roof, shape=ROOF_HIPPED)
+            if b.use and canopy is not None:
+                split_levels(b, canopy)
+        rep["shaped"] = sum(b.shape is not None for b in out)
 
     # Byte budget: the street front always (within `frontage_m` of the drivable edge), then
     # the rest nearest the road relative to size first, within the town or country budget.
@@ -2148,6 +2175,12 @@ def extrude_building(
     """The building's visual mesh: walls (cut at storey lines) + roof + door quads (+ a floor
     at `base_y` with `floor=True`, which makes the solid closed). Flat outward normals,
     tangents along u."""
+    if b.shape is not None and not floor:  # Hook: geometry.house_shapes
+        return shape_mesh(b, b.shape, atlas_size)
+    if b.levels:  # Hook: geometry.roof_levels
+        kw = {"storey_m": storey_m, "sink_m": sink_m, "floor": floor, "atlas_size": atlas_size}
+        return merge([extrude_building(p, **kw, doors=doors)
+                      for p in (dataclasses.replace(b, levels=()), *b.levels)])  # fmt: skip
     margin = 1.0
     rows = _wall_rows(b, storey_m, sink_m)
     ring = _noded_ring(b, np.unique(rows[:, :2]), margin)

@@ -517,6 +517,15 @@ def roof_fit_fn(scene: LidarScene, o: LidarOptions | None = None, stats: dict | 
                 st.get(got.shape + ("_across" if got.across else ""), 0) + 1)  # fmt: skip
         return got
 
+    def heights(area: shapely.Geometry) -> np.ndarray:  # Hook: geometry.house_shapes
+        """The roof points' heights above the lidar ground around `area`."""
+        xz, y = scene.roof_points(area)
+        c = shapely.get_coordinates(area.buffer(4.0).simplify(1.0))
+        g = scene.ground_at(c, radius=4.0)
+        g = g[np.isfinite(g)]
+        return y - float(np.median(g)) if len(g) and len(y) else np.zeros(0)
+
+    fit.heights = heights
     return fit
 
 

@@ -260,10 +260,11 @@ class DetailScene:
             self._other_y[b.id] = b.ground_y
             self.counts["outbuildings"] += 1
             return
-        kit = O.flat_roof_kit(b, self.seed)
-        if kit is not None:
-            self.additions.append((b, kit))
-            self.counts["flat roofs"] += 1
+        for part in (b, *b.levels):  # Hook: geometry.roof_levels
+            kit = O.flat_roof_kit(part, self.seed)
+            if kit is not None:
+                self.additions.append((part, kit))
+                self.counts["flat roofs"] += 1
 
     def _porch_boxes(self, drivable: shapely.Geometry) -> None:
         shapely.prepare(drivable)
