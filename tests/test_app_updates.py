@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -64,12 +65,12 @@ class FakeGitHub:
 def make_updater(tmp_path: Path, gh: FakeGitHub, *, current="v0.4.0", installed=True, **kw):
     launched: list[list[str]] = []
     kw.setdefault("open_url", gh)
+    kw.setdefault("sleep", lambda s: None)
     u = up.Updater(
         tmp_path,
         current,
         launch=launched.append,
         installed=lambda: tmp_path if installed else None,
-        sleep=lambda s: None,
         **kw,
     )
     return u, launched
@@ -138,24 +139,42 @@ def test_parse_sums():
 # -- the check ----------------------------------------------------------------------------------
 
 
-def test_check_finds_a_newer_version_and_remembers_it_for_minutes(tmp_path):
+def test_every_check_asks_github_and_its_last_answer_only_stands_in(tmp_path):
     gh = FakeGitHub()
-    clock = [1_000_000.0]
-    u, _ = make_updater(tmp_path, gh, now=lambda: clock[0])
-    st = u.check()
+    st = make_updater(tmp_path, gh)[0].check()
     assert st["available"] and st["latest"] == "v0.5.0" and st["can_install"]
     assert st["page"].endswith("/releases/tag/v0.5.0") and gh.urls == [up.LATEST_API]
-    # A new run within 10 minutes answers from the cache; after that it asks again.
-    clock[0] += 9 * 60
-    u2, _ = make_updater(tmp_path, gh, now=lambda: clock[0])
-    assert u2.check()["available"] and gh.urls == [up.LATEST_API]
-    clock[0] += 2 * 60
-    u2.check()
-    assert gh.urls == [up.LATEST_API] * 2
+    # Started again a moment later: asked again, or a version published since would stay hidden.
+    assert make_updater(tmp_path, gh)[0].check()["available"] and len(gh.urls) == 2
+
+    def offline(url, timeout, kind):
+        raise OSError("no network")
+
+    st = make_updater(tmp_path, offline)[0].check()
+    assert st["available"] and "Couldn't reach GitHub" in st["check_error"]
     # The same version, or a development build: nothing to offer.
     assert not make_updater(tmp_path, gh, current="v0.5.0")[0].check()["available"]
     dev = make_updater(tmp_path, gh, current="dev")[0].check()
     assert dev["dev"] and not dev["available"]
+
+
+def test_the_start_up_check_tries_again_after_a_failure(tmp_path):
+    gh, waits, fails = FakeGitHub(), [], [1, 1]
+
+    def flaky(url, timeout, kind):
+        if fails:
+            fails.pop()
+            raise OSError("not yet")
+        return gh(url, timeout, kind)
+
+    u, _ = make_updater(tmp_path, flaky, sleep=waits.append)
+    u.start_background_check()
+    u.wait_for_check(5)
+    for _ in range(100):
+        if u.state()["available"]:
+            break
+        time.sleep(0.02)
+    assert u.state()["available"] and waits == list(up.RETRY_S[:2])
 
 
 def test_check_fails_silently_and_respects_the_setting(tmp_path):

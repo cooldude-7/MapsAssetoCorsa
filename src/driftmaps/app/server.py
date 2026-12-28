@@ -757,7 +757,7 @@ class App:
         return self.updater.state()
 
     def update_check(self) -> dict:
-        return self.updater.check(force=True)
+        return self.updater.check()
 
     def _update_blocker(self) -> str | None:
         if self.jobs.active():

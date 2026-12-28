@@ -524,7 +524,8 @@ def test_turn_by_turn_helpers_under_node(tmp_path: Path):
     assert install == {"text": "Update available: v0.5.0 — Install", "action": "install"}
     assert download["action"] == "download" and "Download the new version" in download["text"]
     assert downloading == {"text": "Downloading v0.5.0… 43%", "busy": True}
-    assert installing["busy"] and none is None and nothing is None
+    assert installing["busy"]
+    assert none == nothing == {"text": "Check for updates", "action": "check"}  # never hidden
     off, own, builtin, missing = out["mly"]
     assert "off" in off and "MLY|…1308" in own and "built-in shared access" in builtin
     assert "paste your own" in missing

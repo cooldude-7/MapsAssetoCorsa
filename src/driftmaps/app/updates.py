@@ -1,10 +1,11 @@
 """New-version check and one-click update of the installed app.
 
 - **Check** (`Updater.check`): one HTTPS GET of GitHub's public "latest release" of
-  `REPO` (no account, no cookies, nothing about this PC beyond the request itself), 3 s
-  timeout, remembered for 10 minutes in `<app data>/update-check.json`; any failure is silent.
-  The app starts one in the background unless the `check_updates` setting is off (released versions
-  only); "Check for updates" in the settings panel asks again.
+  `REPO` (no account, no cookies, nothing about this PC beyond the request itself). The app
+  starts one in the background unless the `check_updates` setting is off (released versions only),
+  and tries again when it fails. The last answer (`<app data>/update-check.json`) only stands in
+  for GitHub when that can't be reached: a new version must never hide behind it. The page asks
+  again now and then, and when the user clicks "Check for updates".
 - **Install** (`Updater.install`, only when the user clicks Install, only for the installed
   app): downloads the release's Setup .exe and SHA256SUMS.txt (HTTPS, that repository's
   release assets only, redirects only to GitHub's asset hosts) into `<app data>/temp/updates`,
@@ -51,9 +52,10 @@ REPO = "cooldude-7/MapsAssetoCorsa"
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
 USER_AGENT = "AssettoCorsaMapGenerator-update-check"
-CHECK_TIMEOUT_S = 3.0
+CHECK_TIMEOUT_S = 10.0
+RETRY_S = (5.0, 30.0, 120.0)  # waits before the start-up check asks again after a failure
 DOWNLOAD_TIMEOUT_S = 30.0
-CACHE_TTL_S = 10 * 60.0  # a day of it hid a new version from anyone who had just checked
+CACHE_TTL_S = 7 * 24 * 3600.0  # only used while GitHub can't be reached
 CACHE_FILE = "update-check.json"
 LOG_FILE = "updates.log"
 SUMS_NAME = "SHA256SUMS.txt"
@@ -281,7 +283,8 @@ class Updater:
         self._phase = "idle"
         self._progress: float | None = None
         self._error: str | None = None
-        self._check_thread: threading.Thread | None = None
+        self._first_check = threading.Event()  # clear while the start-up check runs
+        self._first_check.set()
         self._install_thread: threading.Thread | None = None
 
     @property
@@ -357,12 +360,8 @@ class Updater:
         except OSError:
             pass
 
-    def check(self, *, force: bool = False) -> dict:
-        """Ask GitHub for the latest release (unless the cache still answers); never raises."""
-        cached = None if force else self._read_cache()
-        if cached is not None:
-            self._set(latest=cached["release"], checked_at=cached["checked_at"], check_error=None)
-            return self.state()
+    def check(self) -> dict:
+        """Ask GitHub for the latest release, or fall back on its last answer; never raises."""
         try:
             with self._open(LATEST_API, CHECK_TIMEOUT_S, "api") as resp:
                 data = json.loads(resp.read(MAX_API_BYTES).decode("utf-8"))
@@ -375,6 +374,9 @@ class Updater:
             else:
                 message = "Couldn't reach GitHub to check for a new version."
             log.info("update check failed: %s", exc)
+            cached = self._read_cache() if self._latest is None else None
+            if cached is not None:
+                self._set(latest=cached["release"], checked_at=cached["checked_at"])
             self._set(check_error=message)
             return self.state()
         now = self._now()
@@ -387,14 +389,20 @@ class Updater:
         """The start-up check (off when the setting is off, or in a development build)."""
         if not self._enabled() or parse_version(self.current) is None:
             return
-        t = threading.Thread(target=self.check, name="acmg-update-check", daemon=True)
-        self._check_thread = t
-        t.start()
+        self._first_check.clear()
+        threading.Thread(target=self._start_check, name="acmg-update-check", daemon=True).start()
+
+    def _start_check(self) -> None:
+        self.check()
+        self._first_check.set()
+        for wait in RETRY_S:
+            if not self._check_error:
+                return
+            self._sleep(wait)
+            self.check()
 
     def wait_for_check(self, timeout: float) -> None:
-        t = self._check_thread
-        if t is not None:
-            t.join(timeout)
+        self._first_check.wait(timeout)
 
     # -- install --------------------------------------------------------------------------------
 

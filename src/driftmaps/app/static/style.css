@@ -126,6 +126,7 @@ code { font-family: var(--mono); font-size: 12px; word-break: break-all; }
   text-overflow: ellipsis;
 }
 .update-btn:disabled { opacity: 0.8; cursor: progress; }
+.update-btn[data-action="check"] { background: transparent; border-color: var(--border); color: var(--muted); font-weight: 500; }
 .update-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 #update-box .row { justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 #mly-form .switch { margin: 0 0 8px; }

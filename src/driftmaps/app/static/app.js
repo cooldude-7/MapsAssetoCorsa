@@ -780,10 +780,10 @@ function buildLabel(build) {
   return parts.join(" · ");
 }
 
-/** The header button for a newer version (`GET /api/update`), or null when there's none:
- * `action` "install" (the installed app updates itself) or "download" (a portable copy). */
+/** The header button (`GET /api/update`), always there: `action` "install" (the installed app
+ * updates itself), "download" (a portable copy) or "check" (no newer version is known). */
 function updateButton(u) {
-  if (!u || typeof u !== "object" || !u.available || !u.latest) return null;
+  if (!u || typeof u !== "object" || !u.available || !u.latest) return { text: "Check for updates", action: "check" };
   const v = String(u.latest);
   if (u.phase === "downloading") {
     const pct = Number.isFinite(u.progress) ? ` ${Math.round(u.progress * 100)}%` : "";
@@ -3669,19 +3669,20 @@ async function saveSwitch(key, value) {
  * Updates: the header button, "Check for updates", and reloading after the app restarts
  * ---------------------------------------------------------------------------------------- */
 
+const UPDATE_TITLES = {
+  download: "This copy wasn't installed with the Setup program: download the new version from GitHub.",
+  install: "Download, check and install the new version; the app restarts by itself.",
+  check: "Ask GitHub now if there's a newer version.",
+};
+
 function applyUpdate(u) {
   state.update = u || null;
   const btn = $("update-btn");
   const b = updateButton(u);
-  btn.hidden = !b;
-  if (b) {
-    btn.textContent = b.text;
-    btn.disabled = !!b.busy;
-    btn.dataset.action = b.action || "";
-    btn.title = b.action === "download"
-      ? "This copy wasn't installed with the Setup program: download the new version from GitHub."
-      : b.action === "install" ? "Download, check and install the new version; the app restarts by itself." : "";
-  }
+  btn.textContent = b.text;
+  btn.disabled = !!b.busy;
+  btn.dataset.action = b.action || "";
+  btn.title = UPDATE_TITLES[b.action] || "";
   renderUpdateMsg(u);
 }
 
@@ -3696,7 +3697,9 @@ function renderUpdateMsg(u, checkedNow) {
   el.textContent = text;
 }
 
-const UPDATE_CHECK_MS = 30 * 60 * 1000;
+const UPDATE_CHECK_MS = 10 * 60 * 1000;
+const UPDATE_LOOK_MS = 3 * 60 * 1000; // coming back to the page looks again, at most this often
+let updateLooked = Date.now();
 
 async function loadUpdate() {
   try {
@@ -3724,7 +3727,9 @@ async function checkForUpdates() {
  * then (unless the check is switched off, or a newer version is known already). */
 async function checkQuietly() {
   const u = state.update;
-  if (u && (!u.enabled || u.dev || u.available)) return;
+  if (u && (!u.enabled || u.dev || $("update-btn").disabled)) return;
+  if (Date.now() - updateLooked < UPDATE_LOOK_MS) return;
+  updateLooked = Date.now();
   try {
     applyUpdate(await api(API.updateCheck, { method: "POST", body: {} }));
   } catch {
@@ -3734,8 +3739,16 @@ async function checkQuietly() {
 
 async function onUpdateClick() {
   const u = state.update;
-  if (!u) return;
-  if ($("update-btn").dataset.action === "download") {
+  const action = $("update-btn").dataset.action;
+  if (!u || !u.available || action === "check") {
+    $("update-btn").disabled = true;
+    await checkForUpdates();
+    $("update-btn").disabled = false;
+    const now = state.update;
+    if (now && !now.available) toast(now.check_error || `You have the newest version (${now.current}).`, now.check_error ? "error" : "ok");
+    return;
+  }
+  if (action === "download") {
     window.open(u.page, "_blank", "noopener");
     return;
   }
@@ -4611,6 +4624,7 @@ function bindUi() {
   $("update-btn").addEventListener("click", onUpdateClick);
   setTimeout(() => !(state.update && state.update.checked) && checkQuietly(), 15 * 1000);
   setInterval(checkQuietly, UPDATE_CHECK_MS);
+  window.addEventListener("focus", checkQuietly);
   $("track-name").addEventListener("input", (e) => {
     state.nameTouched = e.target.value.trim() !== "";
   });
