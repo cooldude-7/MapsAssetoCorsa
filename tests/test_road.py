@@ -186,3 +186,18 @@ def test_simplify_merges_collinear_junction_pieces():
     # The fillet now gets the full 12 m radius instead of 45% of a 3 m piece.
     f, _ = fillet_corners(out, param, radius_m=12.0)
     assert f[1][0] == pytest.approx(68.0)
+
+
+def test_a_bridge_deck_is_paved_up_to_its_parapets():
+    model = make_model(np.stack([np.arange(0.0, 101.0), np.zeros(101)], 1), grade=0.0)
+    model.bridge = (model.s >= 40.0) & (model.s <= 60.0)
+
+    def span(meshes):
+        """The stations with ground of that kind beside the asphalt (3.5 to 4.5 m out)."""
+        c = np.concatenate([m.positions[m.triangles].mean(1) for m in meshes if m is not None])
+        return c[np.abs(c[:, 2]) > 3.6, 0]
+
+    built = build_road_meshes(model)
+    gravel, paved = span(built.gravel), span(built.road)
+    assert not ((gravel > 40.0) & (gravel < 60.0)).any() and (gravel < 40.0).any()
+    assert len(paved) and paved.min() > 39.9 and paved.max() < 60.1

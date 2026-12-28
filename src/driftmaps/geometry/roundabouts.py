@@ -681,7 +681,9 @@ def build_roundabout(
     closed = base.buffer(ENTRY_RADIUS_M, quad_segs=16).buffer(-ENTRY_RADIUS_M, quad_segs=16)
     pavement = _union([closed.intersection(zone), route_hidden, *flares, *fillers])
     centre_disc = shapely.Point(c).buffer(rb.inner_r, quad_segs=48)
-    parts.pavement = pavement.difference(centre_disc)
+    # ... which goes on a little under the central curb: its ring is a polygon with fewer
+    # corners, and the sliver between the two would show the sky.
+    parts.pavement = pavement.difference(centre_disc.buffer(-0.05, quad_segs=48))
     isl_r = rb.island_r
     parts.islands = [(centre_disc, "central")] + [(i, "splitter") for i in islands]
 

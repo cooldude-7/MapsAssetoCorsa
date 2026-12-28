@@ -6,6 +6,7 @@ import dataclasses
 
 import numpy as np
 import pytest
+import shapely
 from scipy.spatial import cKDTree
 
 from driftmaps.ac.model import MAX_MESH_VERTICES
@@ -259,7 +260,10 @@ def test_no_terrain_triangle_pokes_through_a_deck_end():
     n_before = len(terrain.triangles)
     out, dropped = drop_above(terrain, deck, tolerance_m=0.0)
     assert dropped == int(over.any(axis=1).sum()) and len(out.triangles) == n_before - dropped
-    assert int(out.kept.sum()) == len(out.triangles)
+    # (After the kept simplices come the pieces cut along the road's edge.)
+    whole = int(terrain.kept.sum())
+    gone = int(over.any(axis=1)[:whole].sum())
+    assert int(out.kept.sum()) == whole - gone
     xz, y = _samples(out)
     assert not np.any(y > deck(xz.reshape(-1, 2)).reshape(y.shape) + 1e-9)
     # Off the deck nothing changed: the ground beside the approaches is all still there.
@@ -277,3 +281,16 @@ def test_deck_ceiling_beside_the_deck_rises_with_the_side_slope():
     lim = deck_ceiling(m, [plan], pts, margin_m=0.0)
     assert np.isfinite(lim[:2]).all() and np.isinf(lim[2])  # beyond side_reach_m: no limit
     assert lim[1] - lim[0] == pytest.approx(0.5 * 4.0, abs=0.05)  # a 1:2 slope off the edge
+
+
+def test_no_strip_of_ground_across_the_road_in_the_metre_before_a_bridge():
+    m = valley_model()
+    roads = build_road_meshes(m)
+    terrain = build_terrain(
+        m, roads.left_outer, roads.right_outer, lambda xz, f: valley_ground()(xz)
+    )
+    tris = shapely.polygons(terrain.points[terrain.triangles])
+    for k in np.flatnonzero(m.bridge[:-1] != m.bridge[1:]):
+        quad = np.stack([roads.left_outer[k], roads.right_outer[k],
+                         roads.right_outer[k + 1], roads.left_outer[k + 1]])[:, [0, 2]]  # fmt: skip
+        assert shapely.area(shapely.intersection(tris, shapely.Polygon(quad))).sum() < 0.05

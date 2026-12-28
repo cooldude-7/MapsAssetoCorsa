@@ -3,8 +3,8 @@
 What a real Ontario street and intersection measures, and the value the generator builds with.
 Values marked **ASSUMED** were not confirmed in a primary source. Each row cites one; the
 sources list is at the end. Code: `geometry/lanes.py`, `geometry/streetscape.py`,
-`geometry/divided.py`, `geometry/network.py`, `geometry/furniture.py`,
-`geometry/street_items.py`.
+`geometry/intersections.py`, `geometry/divided.py`, `geometry/network.py`,
+`geometry/furniture.py`, `geometry/street_items.py`.
 
 ## 1. Lanes
 
@@ -24,9 +24,10 @@ sources list is at the end. Code: `geometry/lanes.py`, `geometry/streetscape.py`
 | Lane line, urban | broken white, ~10 cm, 3 m line / 6 m gap | yes | [OTM11] §3.5 |
 | Lane line, rural | broken white, ~10 cm, 3 m line / 9 m gap | yes | [OTM11] §3.5 |
 | Lane line where lane changes are discouraged (beside a turn lane) | solid white ~10 cm | solid where one lane is turn-only (`turn:lanes`) | [OTM11] §3.5 |
-| Directional dividing (centre) line | yellow: single solid, single broken (3 m / 6 m), double solid, or solid + broken | – | [OTM11] §3.4 |
+| Directional dividing (centre) line | yellow: single solid, single broken (3 m / 6 m), double solid, or solid + broken | double solid on arterials, rural secondary roads and roads of 3+ lanes; single solid on urban collectors (`lanes.centre_styles`) | [OTM11] §3.4 |
 | Double line | where passing must be shown, at 70 km/h or more, or for emphasis; lines one line-width apart | double solid on multi-lane roads and town arterials, and on rural roads (unchanged from before) | [OTM11] §3.4 |
 | Centre line on urban local streets | not necessary on low-volume local roads | none on town residential streets | [OTM11] §3.4 |
+| Centre and edge lines on small rural roads | by traffic volume | none on tertiary and smaller, unless `lane_markings=yes` or posted 80 km/h or more; `lane_markings=no` removes them anywhere | [OTM11] §3.4; street photos |
 | Centre line through a major intersection | discontinued | stops at the stop lines | [OTM11] §3.4 |
 | Lane lines and centre line at urban intersections | end at the stop line | yes | [OTM11] §3.8 |
 | Edge line | solid ~10 cm; white on the drivers' right, yellow on their left | white / yellow (a one-way carriageway's median side); none where a curb is the edge | [OTM11] §3.5; curbed omission **ASSUMED** |
@@ -37,15 +38,29 @@ sources list is at the end. Code: `geometry/lanes.py`, `geometry/streetscape.py`
 | Item | Ontario value | Built | Source |
 |---|---|---|---|
 | Stop line | solid white, 30-60 cm wide, from the right pavement edge to the centre line or median (one-way: to the left edge) | 45 cm, across the approach lanes | [OTM11] §3.8 |
-| Stop line, no crosswalk | 1.25-3 m before the projected near edge of the crossing road | 1.5 m (route), 2.0 m (side roads) | [OTM11] §3.8 |
+| Stop line, no crosswalk | 1.25-3 m before the projected near edge of the crossing road | 2.0 m, on every leg | [OTM11] §3.8 |
 | Stop line behind a crosswalk | 1 m from the crosswalk line | 1.0 m | [OTM11] §3.8 |
 | Crosswalk lines | two solid white parallel lines 10-20 cm (60 cm above 60 km/h) | 20 cm lines | [OTM11] §3.8 |
 | Crosswalk width | at least 2.5 m; 3-4 m typical urban | 3.0 m | [OTM11] §3.8 |
-| Crosswalk position | its downstream edge at least 60 cm in from the projected curb line of the cross street | 1.0 m beyond the crossing road's edge | [OTM11] §3.8 |
+| Crosswalk position | its downstream edge at least 60 cm in from the projected curb line of the cross street | 1.0 m beyond the crossing road's edge, or where OSM maps it when that is farther out (big corners); one straight walk per leg, square to it, across both carriageways of a divided road | [OTM11] §3.8 |
 | Crosswalk at signals (rule-made) | marked where pedestrians use the signal | ladder: zebra bars 0.5 m / 0.6 m gaps between the two lines | bars **ASSUMED** (municipal practice) |
 | Mapped crossings | OSM `crossing=*`, `crossing:markings=*` | zebra or two lines per the tags | furniture.py |
 | Turn arrows | lane-use arrows (Fig. 53), in turn bays and where a lane becomes turn-only; Fig. 29 shows 3 m arrows | per lane from `turn:lanes`, tip 6 m behind the stop line, 4.2 m long | [OTM11] §3.12, Fig. 29; setback **ASSUMED** |
 | Arrow spacing when repeated | at least 3 x the symbol height on low-speed roads | one arrow per lane | [OTM11] §3.12 |
+
+### Who stops
+
+One decision per intersection (all the nodes of a divided road's crossing together), then the
+same signs and lines on every leg (`intersections.decide_control`):
+
+| Case | Built | Source |
+|---|---|---|
+| Signals mapped or photographed anywhere on it | every leg has signals, a stop line and a crosswalk | HTA; [OTM11] §3.8 |
+| Stops on two different roads, on the through road, or tagged `stop=all` | all-way stop: a stop sign with an all-way tab and a stop line on every leg | OTM Book 5 (all-way tab); reading one mapped stop on the through road as all-way: **ASSUMED** |
+| Any other public intersection | the minor road stops, on both sides; the stem of a T always | **ASSUMED** (town practice) |
+| Private or commercial entrance, a road that only divides, a window street (a loop of up to 160 m off a road and back onto it under the same name) | nothing, unless a sign is mapped | **ASSUMED** (aerial photos show no line on them) |
+| Turn lane mapped as its own way beside its road | part of that road's leg | – |
+| ONE WAY and DO NOT ENTER at a divided road | only where the carriageways are 9 m (30 ft) apart or more; KEEP RIGHT on every median nose | MUTCD 2009 §2B.40; **ASSUMED** for Ontario |
 
 ## 4. Signals (for the signal builder)
 
@@ -61,7 +76,7 @@ sources list is at the end. Code: `geometry/lanes.py`, `geometry/streetscape.py`
 | Arrow lens | 300 mm | [TOR-SIG] §3.4 |
 | Pole set-back from the curb | at least 1.0 m where possible | [TOR-SIG] §3.9 |
 | Mast arm length | 1.2-7.6 m (standard lengths); 7.6 m single arm on a 9.1 m pole | [TOR-SIG] Tables 1-2 |
-| Arm drawn by the generator | 4.5-12 m; lanes beyond 12 m of the far-right pole get a far-side median pole (divided roads), never a longer arm | 4.5-7.6 m [TOR-SIG]; up to 12 m on wide suburban arterials **ASSUMED** (no Ontario standard found, 2026-10-16) |
+| Arm drawn by the generator | 4.5-12 m; lanes beyond 12 m of the far-right pole get a far-side median pole (divided roads); an arm up to 16 m only where the median has no room and the approach would have no head over its lanes | 4.5-7.6 m [TOR-SIG]; up to 12 m on wide suburban arterials **ASSUMED** (no Ontario standard found, 2026-10-16) |
 | Push buttons | within 3.0 m of the crosswalk | [TOR-SIG] §3.9 |
 | When the generator signalizes | OSM `highway=traffic_signals`; else a town junction where the approach and the road it crosses are both at least collectors and one is an arterial | **ASSUMED** rule (`street_items.signalized`) |
 
@@ -77,6 +92,7 @@ right corner, 1 m beyond the road edge; the network adds one per signalized side
 | Corner radius, arterials and truck routes | 12-15 m | 13-15 m | **ASSUMED** (TAC ch. 9 range [TAC]) |
 | Barrier curb | 150 mm reveal, 150 mm top, 450 mm deep | 150 mm reveal, 150 mm top | [HAM-RD] RD-103 |
 | Curb and gutter, per side | 0.5 m allowed | 0.30 m gutter + curb | [HAM-RD] RD-113.01 |
+| Corner between a road and one running beside it | – | the radius shrinks (to 3 m at least) until the ground between them stays | **ASSUMED** |
 | Curb face in the game | vertical (40 mm batter) | rises over 180 mm: AC tests tyre contact at one point per wheel | [OVERTAKE] |
 | Boulevard (grass) | 1.75 m, 2 % up to the property line | 1.75 m, 2 % | [HAM-RD] RD-113.01 |
 | Sidewalk | 1.5 m typical; 1.8 m against the curb; 2.0 m (Mississauga) | 1.5 m local, 1.8 m collectors and arterials | [STREET] §4; [MISS] |
@@ -91,6 +107,8 @@ right corner, 1 m beyond the road edge; the network adds one per signalized side
 | Item | Ontario value | Built | Source |
 |---|---|---|---|
 | Raised median, urban | 1.2-6 m, curbed; 4.8 m+ where a left-turn lane is cut in | raised curbed island up to 8 m wide: concrete top up to 2 m, grass above | **ASSUMED** (TAC ch. 8 range [TAC]) |
+| Carriageways mapped so close that no median fits | 3.0 m lanes at least | the lanes shrink to 3.0 m to leave a 1.0 m median (0.6 m at least); closer than that: no median | **ASSUMED** |
+| Divided road on a bridge | both carriageways carried | the opposite carriageway gets its own deck and barriers | – |
 | Wide median | grass, depressed on rural divided highways | grass at grade (the terrain) | **ASSUMED** |
 | Left-turn lane | 3.0-3.3 m | from OSM lanes / `turn:lanes` | [TOR-LW] §3.2 |
 | Cul-de-sac bulb, curb radius | 13.0 m (Hamilton RD-116.01), 15.0 m (Richmond Hill C-15); measured 9-14 m | 12 m (9-15 m from OSM `diameter`) | [HAM-RD]; [RH-C]; [STREET] §4 |

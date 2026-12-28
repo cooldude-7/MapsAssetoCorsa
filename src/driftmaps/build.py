@@ -162,7 +162,13 @@ from driftmaps.elevation.sources import (
     region_of,
 )
 from driftmaps.geo.aerial import AERIAL_ATTRIBUTION, AerialSource, covers
-from driftmaps.geo.attributes import MAX_WIDTH_M, MIN_DRIVE_WIDTH_M, region_for
+from driftmaps.geo.attributes import (
+    MAX_WIDTH_M,
+    MIN_DRIVE_WIDTH_M,
+    is_oneway,
+    region_for,
+    road_width,
+)
 from driftmaps.geo.barriers import (
     BarrierSpan,
     OsmBarrier,
@@ -209,10 +215,11 @@ from driftmaps.geo.overpass import (
     default_cache_dir,
     fetch_network,
     load_cached,
+    paved_streets,
 )
 from driftmaps.geo.places import Places, PlacesUnavailable, fetch_places  # recognized places
 from driftmaps.geo.project import LocalProjection
-from driftmaps.geo.router import Continuation, Route, route_continuations
+from driftmaps.geo.router import Continuation, Route, route_continuations, route_text
 from driftmaps.geo.sidewalks import SIDEWALK_SOURCES, fetch_sidewalks
 from driftmaps.geo.street_features import StreetFeatures, fetch_street_features
 from driftmaps.geometry.aerial_ground import (
@@ -254,6 +261,7 @@ from driftmaps.geometry.buildings import (
     place_buildings,
 )
 from driftmaps.geometry.clearance import DrivableSurface
+from driftmaps.geometry.divided import MedianRoom
 from driftmaps.geometry.furniture import (
     FurnitureMesh,
     FurnitureOptions,
@@ -262,14 +270,24 @@ from driftmaps.geometry.furniture import (
     marking_meshes,
     parse_speed,
     plan_furniture,
+    signs_seen,
     street_names,
 )
-from driftmaps.geometry.lanes import PaintLine, RoadLanes, paint_lines, road_lanes, way_lanes
+from driftmaps.geometry.intersections import SignSeen
+from driftmaps.geometry.lanes import (
+    PaintLine,
+    RoadLanes,
+    line_tag,
+    paint_lines,
+    road_lanes,
+    way_lanes,
+)
 from driftmaps.geometry.lidar_detail import LidarDetail, LidarOptions, open_lidar
 from driftmaps.geometry.network import (
     MATERIALS as NETWORK_MATERIALS,
 )
 from driftmaps.geometry.network import (
+    Batcher,
     NetNode,
     NetWay,
     NetworkOptions,
@@ -298,6 +316,7 @@ from driftmaps.geometry.road import (
     smooth_centreline,
 )
 from driftmaps.geometry.roundabouts import pavers_texture
+from driftmaps.geometry.seams import step_faces
 from driftmaps.geometry.street_items import POLE_UTILITY, StreetItem
 from driftmaps.geometry.streetscape import (
     RouteSection,
@@ -1468,6 +1487,34 @@ def _drape_meshes(scene: Scene, terrain: Terrain, drape: DrapePlan, mats: dict, 
             _add_split(scene, data, f"{base}{tile.band}{n:03d}", m_id, counts, key, **flags)
 
 
+def _step_faces(roads: RoadMeshes, terrain: Terrain, sc: _Scenery) -> list[ScenePiece]:
+    """Vertical faces where the ground's surfaces meet at different heights
+    (`geometry.seams`), batched like the road network's meshes."""
+    groups: dict[str, list[MeshData]] = {"step_concrete": [], "step_grass": []}
+    groups["step_concrete"] += [m for m in roads.road if m is not None]
+    groups["step_grass"] += [m for m in roads.gravel if m is not None]
+    for key, prefix, _ in _URBAN_MESHES:
+        group = "step_grass" if prefix.startswith("1GRASS") else "step_concrete"
+        groups[group] += [m for m in roads.urban.get(key, ()) if m is not None]
+    for p in sc.pieces:
+        if p.name.startswith(("1ROAD_", "1KERB_")):
+            groups["step_concrete"].append(p.mesh)
+        elif p.name.startswith(("1GRASS_", "1GRAVEL_")):
+            groups["step_grass"].append(p.mesh)
+    passive = [terrain.positions[terrain.triangles[terrain.near]]]
+    batch = Batcher()
+    for key, mesh in step_faces(groups, passive).items():
+        cell = np.floor(mesh.positions[mesh.indices[::6]][:, [0, 2]] / batch.cell_m)
+        quads = mesh.positions.reshape(-1, 4, 3)
+        for c in np.unique(cell, axis=0):
+            k = np.flatnonzero((cell == c).all(axis=1))
+            v = (4 * k[:, None] + np.arange(4)).reshape(-1)
+            idx = (4 * np.arange(len(k))[:, None] + [0, 1, 2, 0, 2, 3]).reshape(-1)
+            batch.add(key, MeshData(quads[k].reshape(-1, 3), mesh.normals[v], mesh.uvs[v],
+                                    mesh.tangents[v], idx))  # fmt: skip
+    return batch.pieces()
+
+
 def _assemble_kn5(
     track_id: str,
     roads: RoadMeshes,
@@ -1776,6 +1823,7 @@ def _route_lanes(geo: TrackGeometry, ctx: UrbanContext) -> None:
     geo.paint = paint_lines(
         m.s, geo.lane_layout, urban=geo.urban, highway=[t.get("highway", "") for t in tags],
         centre_ok=m.centre_line, edge_ok=np.ones(n, bool), oneway=np.asarray(geo.oneway),
+        lined=np.array([line_tag(t) for t in tags]),
     )  # fmt: skip
 
 
@@ -1867,6 +1915,24 @@ def _aerial(geo: TrackGeometry, options: BuildOptions) -> AerialGround | None:
     return ground
 
 
+def _median_room(geo: TrackGeometry, osm: NetworkData) -> MedianRoom:
+    """The divided roads near the route, for `MedianRoom.fit`; the route's own width fitted."""
+    region = geo.elevation.region
+    ways = [
+        (w.tags, _xz(geo.projection, w.lonlat), is_oneway(w.tags),
+         road_width(w.tags, region) / 2)
+        for w in osm.ways if is_oneway(w.tags)
+    ]  # fmt: skip
+    room = MedianRoom(ways)
+    m = geo.model
+    ow = np.asarray(geo.oneway) if geo.oneway is not None else np.zeros(len(m))
+    half = np.where((ow != 0) & ~m.bridge, room.fit(m.centre[:, [0, 2]], m.half_width),
+                    m.half_width)  # fmt: skip
+    if np.any(half < m.half_width):
+        geo.model = dataclasses.replace(m, half_width=half)
+    return room
+
+
 def _route_edges(geo: TrackGeometry, aerial: AerialGround, fix: EdgeFix) -> None:
     """The route's width and centre from the photo where it shows the asphalt's edges
     clearly (`aerial_ground.fix_route`)."""
@@ -1913,11 +1979,19 @@ def _network(
     urban: UrbanContext | None = None,
     walks: SidewalkIndex | None = None,
     width_fix: Callable | None = None,
+    crossings: Sequence[OsmNode] = (),
+    seen: Sequence[SignSeen] = (),
 ) -> RoadNetwork:
     """Side roads, junctions and roundabouts around the route (`geometry.network`)."""
     proj = geo.projection
     ways = [NetWay(w.id, w.nodes, _xz(proj, w.lonlat), w.tags) for w in osm.ways]
     nodes = [NetNode(n.id, _xz(proj, np.array([n.lonlat]))[0], n.tags) for n in osm.nodes]
+    have = {n.id for n in nodes}
+    nodes += [
+        NetNode(n.id, _xz(proj, np.array([n.lonlat]))[0], n.tags)
+        for n in crossings
+        if n.id not in have
+    ]
     route = geo.route
     route_nodes = set(route.node_path())
     route_segments = {(min(e.u, e.v), max(e.u, e.v)) for e in route.edges}
@@ -1952,7 +2026,6 @@ def _network(
         max_vertical_curvature=options.max_vertical_curvature,
         shoulder_m=options.shoulder_m,
         verge_m=options.verge_m,
-        route_stop_bars=not options.furniture,  # else furniture paints the route's markings
     )
     return build_network(
         geo.model,
@@ -1972,6 +2045,8 @@ def _network(
         route_urban=geo.section.urban if geo.section is not None else None,
         walks=walks,
         width_fix=width_fix,
+        signs_seen=seen,
+        route_lanes=geo.lane_layout,
     )
 
 
@@ -2043,31 +2118,46 @@ def _bridges(
     options: BuildOptions,
     road_height: Callable[[np.ndarray], np.ndarray],
     sc: _Scenery,
+    decks: Sequence = (),
 ) -> Terrain:
-    """Plan every OSM bridge, keep the terrain out of the decks (clamping it under
-    `deck_ceiling` if it still pokes in) and add the bridge pieces. Returns the terrain."""
-    m, bopt = geo.model, options.bridge
-    spans = bridge_spans(m)
-    if not spans:
+    """Plan every OSM bridge of the route and those beside them (`decks`:
+    `RoadNetwork.decks`, the opposite carriageway's), keep the terrain out of the decks
+    (clamping it under `deck_ceiling` if it still pokes in) and add the bridge pieces.
+    Returns the terrain."""
+    bopt = options.bridge
+    roads = [(m, sp) for m in (geo.model, *(d.model for d in decks)) if (sp := bridge_spans(m))]
+    if not roads:
         return terrain
     ground = _ground_fn(terrain, road_height)
-    plans = [plan_bridge(m, s0, s1, ground, bopt, k) for k, (s0, s1) in enumerate(spans)]
-    ceiling = deck_ceiling(m, plans, terrain.points, bopt)
-    terrain, sc.terrain_clamped = clamp_heights(terrain, ceiling, options.terrain)
+    plans = [
+        [plan_bridge(m, s0, s1, ground, bopt, k) for k, (s0, s1) in enumerate(spans)]
+        for m, spans in roads
+    ]
+
+    def ceiling(xz: np.ndarray, **kw) -> np.ndarray:
+        each = [deck_ceiling(m, p, xz, bopt, **kw) for (m, _), p in zip(roads, plans, strict=True)]
+        return np.min(each, axis=0)
+
+    terrain, sc.terrain_clamped = clamp_heights(terrain, ceiling(terrain.points), options.terrain)
     # The shoulder-edge points stay put: triangles from them across a deck end go (tested
     # against the deck itself: under the deck width, the underside or the road surface).
     terrain, sc.terrain_dropped = drop_above(
         terrain,
-        lambda xz: deck_ceiling(m, plans, xz, bopt, clearance_m=0.0, margin_m=0.0,
-                                side_reach_m=0.0),
+        lambda xz: ceiling(xz, clearance_m=0.0, margin_m=0.0, side_reach_m=0.0),
         options.terrain,
         tolerance_m=0.0,
-    )  # fmt: skip
+    )
     ground = _ground_fn(terrain, road_height)
-    pieces, sc.plans = bridge_pieces(m, spans, ground, bopt)
-    sc.pieces += pieces
-    checks = [terrain_through_deck(m, p, ground, bopt) for p in sc.plans]
-    sc.deck_intrusion_m = max((c.max_intrusion for c in checks), default=0.0)
+    for k, (m, spans) in enumerate(roads):
+        first = m is geo.model
+        pieces, made = bridge_pieces(m, spans, ground, bopt, tag="" if first else f"X{k}")
+        sc.pieces += pieces
+        if first:
+            sc.plans = made
+        for p in made:
+            # The terrain alone: where it has a hole, `ground` is the road's own surface.
+            check = terrain_through_deck(m, p, terrain.height_at, bopt)
+            sc.deck_intrusion_m = max(sc.deck_intrusion_m, check.max_intrusion)
     if sc.deck_intrusion_m > DECK_TOLERANCE_M:
         warnings.warn(f"terrain rises {sc.deck_intrusion_m:.2f} m into a bridge deck", stacklevel=2)
     return terrain
@@ -2451,7 +2541,7 @@ def _places(geo, terrain, ground, osm: Places, aerial, walks, lot_ids, options, 
     if sc.network is not None and not sc.network.paved.is_empty:
         paved = shapely.union(paved, sc.network.paved)
     surface = DrivableSurface.build(
-        m, oneway=geo.oneway, net=sc.network, driving_side=geo.driving_side
+        m, oneway=geo.oneway, net=sc.network, driving_side=geo.driving_side, section=geo.section
     )
     ctx = PlaceContext(
         projection=geo.projection, terrain=terrain, ground=ground, route_xz=m.centre[:, [0, 2]],
@@ -2483,6 +2573,17 @@ def _control_nodes(feats: StreetFeatures) -> tuple[OsmNode, ...]:
         OsmNode(n.id, (n.lon, n.lat), dict(n.tags))
         for n in feats.nodes
         if n.tags.get("highway") in keep
+    )
+
+
+def _crossing_nodes(feats: object) -> tuple[OsmNode, ...]:
+    """The mapped pedestrian crossings among the street features."""
+    if not isinstance(feats, StreetFeatures):
+        return ()
+    return tuple(
+        OsmNode(n.id, (n.lon, n.lat), dict(n.tags))
+        for n in feats.nodes
+        if n.tags.get("highway") == "crossing"
     )
 
 
@@ -2555,6 +2656,7 @@ def _furniture(
     sc: _Scenery,
     street_items: Sequence[StreetItem],
     feats: object = _NOT_FETCHED,
+    mapillary: tuple[list[MapFeature], np.ndarray | None] | None = None,
 ) -> None:
     """Street furniture (`geometry.furniture`): fetch OSM nodes and Mapillary detections
     (each failing soft), plan every item with the other stages' `street_items`, and build the
@@ -2562,10 +2664,10 @@ def _furniture(
     ll = _route_lonlat(geo)
     osm = _street_features(geo, options) if feats is _NOT_FETCHED else feats
     sc.street_features = osm
-    mly, coverage = _mapillary_layer(ll, options)
+    mly, coverage = mapillary if mapillary is not None else _mapillary_layer(ll, options)
     m = geo.model
     surface = DrivableSurface.build(
-        m, oneway=geo.oneway, net=sc.network, driving_side=geo.driving_side
+        m, oneway=geo.oneway, net=sc.network, driving_side=geo.driving_side, section=geo.section
     )
     plan = plan_furniture(
         m, geo.projection, geo.route, ground, s_range=(geo.s_a, geo.s_b), way_id=geo.way_id,
@@ -2644,6 +2746,9 @@ def _footprint_polygon(fp: Footprint, projection: LocalProjection) -> shapely.Ge
     return shapely.make_valid(shapely.Polygon(np.stack([e, -n], axis=1)))
 
 
+SIGN_VIEW_M = 14.0  # no tree this far in front of a sign
+
+
 def _tree_exclusion(geo: TrackGeometry, sc: _Scenery) -> shapely.Geometry | None:
     """Where no tree may stand: EVERY fetched building footprint, also the ones not drawn
     (in the wall corridor, too small, ...), and the drawn buildings, buffered 2 m. The lidar
@@ -2659,11 +2764,15 @@ def _tree_exclusion(geo: TrackGeometry, sc: _Scenery) -> shapely.Geometry | None
             sc.network.paved.buffer(float(verge) + TREE_WALL_MARGIN_M - TREE_BUILDING_BUFFER_M)
         )
     if sc.network is not None:  # no tree on a driveway (2 m clear, like buildings)
-        polys += [d.polygon for d in sc.network.driveways]
+        polys += [d.polygon for d in (*sc.network.driveways, *sc.network.decks)]
     polys = [p for p in polys if p is not None and not p.is_empty]
     if sc.furniture is not None:  # no tree through a hydro pole or its wires' first metres
         polys += [shapely.Point(it.position[0], it.position[2]) for it in sc.furniture.items
                   if it.kind == POLE_UTILITY]  # fmt: skip
+        # ... nor in front of a sign, as its drivers see it.
+        polys += [shapely.LineString([(x, z), (x + f[0] * SIGN_VIEW_M, z + f[1] * SIGN_VIEW_M)])
+                  for x, z, f in ((it.position[0], it.position[2], it.facing)
+                                  for it in sc.furniture.items if it.kind.startswith("sign:"))]
     if not polys:
         return None
     return shapely.union_all(shapely.buffer(np.array(polys), TREE_BUILDING_BUFFER_M))
@@ -2982,6 +3091,10 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         osm_net = None
         if options.network or (options.real_run_ends and not route.closed):
             osm_net = _fetch_network(route, options)
+        if osm_net is not None:
+            osm_net = dataclasses.replace(osm_net, ways=paved_streets(
+                osm_net.ways, route.polyline(step_m=5.0).lonlat,
+                options.network_options.radius_m))  # fmt: skip
         ends: tuple[Continuation | None, Continuation | None] = (None, None)
         if osm_net is not None and options.real_run_ends and not route.closed:
             ends = route_continuations(
@@ -3002,6 +3115,13 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             _route_lanes(geo, urban_ctx)
             _route_section(geo, walk_index)
         t_aerial = time.perf_counter() - t_aerial
+        room: MedianRoom | None = None
+        if osm_net is not None and options.network:
+            before = geo.model
+            room = _median_room(geo, osm_net)
+            if geo.model is not before:
+                _route_lanes(geo, urban_ctx)
+                _route_section(geo, walk_index)
         feats: StreetFeatures | None | object = _NOT_FETCHED
         if osm_net is not None and options.network and not osm_net.nodes:
             # The tile fallback knows no tagged nodes: take the junction controls from the
@@ -3009,12 +3129,28 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             feats = _street_features(geo, options)
             if feats is not None:
                 osm_net = dataclasses.replace(osm_net, nodes=_control_nodes(feats))
+        mly: tuple[list[MapFeature], np.ndarray | None] | None = None
+        if osm_net is not None and options.network and options.furniture:
+            # The junctions' control also goes by the photographed signs and the crossings.
+            if feats is _NOT_FETCHED:
+                feats = _street_features(geo, options)
+            mly = _mapillary_layer(_route_lonlat(geo), options)
         street_items: list[StreetItem] = []
         net: RoadNetwork | None = None
         if osm_net is not None and options.network:
             progress("Building side roads, junctions and roundabouts", 0.3)
-            width_fix = side_width_fn(aerial, edge_fix) if edge_fix is not None else None
-            net = _network(geo, osm_net, ends, options, urban_ctx, walk_index, width_fix)
+            photo_fix = side_width_fn(aerial, edge_fix) if edge_fix is not None else None
+
+            def width_fix(xz, half, shoulder, curbed):
+                if photo_fix is not None:
+                    half = photo_fix(xz, half, shoulder, curbed)
+                return room.fit(xz, half)
+
+            net = _network(
+                geo, osm_net, ends, options, urban_ctx, walk_index, width_fix,
+                crossings=_crossing_nodes(feats) if options.furniture else (),
+                seen=signs_seen(mly[0], geo.projection) if mly is not None else (),
+            )  # fmt: skip
             geo.model = net.model  # heights moved onto roundabout planes
         m = geo.model
         # Hook: lidar point clouds (geometry.lidar_detail); None = off, no coverage or failed.
@@ -3074,12 +3210,13 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         progress("Adding bridges, walls and guardrails", 0.45)
         sc = _Scenery()
         sc.attributions += walk_credits
-        terrain = _bridges(geo, terrain, options, road_height, sc)
+        terrain = _bridges(geo, terrain, options, road_height, sc,
+                           net.decks if net is not None else ())  # fmt: skip
         ground = _ground_fn(terrain, road_height)
         sc.ground = ground
         if aerial is not None:
             progress("Draping the aerial photo", 0.5)
-            t0 = time.perf_counter()
+            t_part = time.perf_counter()
             paved = corridor_polygon(m, m.outer)
             if net is not None and not net.paved.is_empty:
                 paved = shapely.union(paved, net.paved)
@@ -3089,7 +3226,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 warnings.warn("aerial photo unavailable for the terrain; the ground keeps its "
                               "painted look", stacklevel=1)  # fmt: skip
                 sc.drape = None
-            t_aerial += time.perf_counter() - t0
+            t_aerial += time.perf_counter() - t_part
         walls = wall_meshes(lines, ground, road_fn=road_height)
         if net is not None:
             sc.network = net
@@ -3107,9 +3244,9 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             _buildings(geo, ground, corridor, canopy, options, track_id, sc,
                        roof_fit=lidar.roof_fit() if lidar is not None else None)
             if aerial is not None and options.aerial.roofs and sc.buildings:
-                t0 = time.perf_counter()
+                t_part = time.perf_counter()
                 sc.aerial["roofs"] = roof_styles(sc.buildings, aerial, _roof_palette())
-                t_aerial += time.perf_counter() - t0
+                t_aerial += time.perf_counter() - t_part
         if aerial is not None:
             sc.aerial |= {
                 "quality": options.aerial.quality,
@@ -3134,7 +3271,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             sc.pieces += net.urban_pieces  # sidewalks and curbs, with the driveways' curb cuts
         if options.furniture:
             progress("Adding signs, poles and lights", 0.62)
-            _furniture(geo, item_ground, options, sc, street_items, feats)
+            _furniture(geo, item_ground, options, sc, street_items, feats, mly)
         if places_osm is not None:  # recognized places (geometry.places)
             progress("Adding fields, tracks, parking lots, bus stops and ponds", 0.66)
             sc.places = _places(
@@ -3159,6 +3296,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     for w in caught:
         notes.append(str(w.message))
 
+    sc.pieces += _step_faces(roads, terrain, sc)
     progress("Writing the track files", 0.87)
     ext = ".dds" if options.texture_format == "dds" else ".png"
     kn5, counts, kn5_extra = _assemble_kn5(
@@ -3233,7 +3371,11 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     write_outline_png(ui_dir / "outline.png", [line])
     write_data_license(track_dir, keys, track_name=options.name, extra_notices=extra)
     (track_dir / "route_osm.geojson").write_text(_geojson(geo, sc), encoding="utf-8", newline="\n")
-    route.save(track_dir / "route.json")
+    # Where the track's (0, 0) is: the route's own first point, metres from the pin's.
+    saved = {**json.loads(route.to_json()), "track_origin": {
+        "lat": geo.projection.lat0, "lon": geo.projection.lon0}}  # fmt: skip
+    text = route_text(saved) + "\n"
+    (track_dir / "route.json").write_text(text, encoding="utf-8", newline="\n")
     if sc.user_file is not None:  # bytes read before the old folder was cleared
         (track_dir / sc.user_file.name).write_bytes(sc.user_bytes)
     if sc.warrant_report or sc.warrant_hazards:  # why each automatic guardrail is there
@@ -3376,7 +3518,8 @@ def render_debug_png(
     sc = scenery or _Scenery()
     if sc.buildings or (sc.trees is not None and len(sc.trees)):
         rgb = 0.55 * rgb + 0.45 * 235.0  # paler ground so trees and buildings stand out
-    simplex_rgb[np.flatnonzero(terrain.kept)] = rgb
+    whole = np.flatnonzero(terrain.kept)  # (the patches after them are not simplices)
+    simplex_rgb[whole] = rgb[: len(whole)]
     out = []
     views = [
         (path, (lo, hi)),

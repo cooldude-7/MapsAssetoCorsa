@@ -440,7 +440,9 @@ def urban_bands(
     # difference: "side location conflict", Oakville 2026-12-15): repaired with buffer(0).
     rings = [r if r.is_valid else r.buffer(0) for r in rings]
     out: dict[str, shapely.Geometry] = {}
-    taken = exclude.buffer(0.01) if exclude is not None and not exclude.is_empty else None
+    # Cut by the very outlines of the other surfaces: a margin (1 cm until 2026-12) is a slit
+    # between the asphalt and the gutter that the sky shows through.
+    taken = exclude if exclude is not None and not exclude.is_empty else None
     for k, (name, _, _) in enumerate(BANDS):
         band = rings[k + 1].difference(rings[k])
         if taken is not None:
@@ -458,9 +460,11 @@ def band_heights(
     height,
     sidewalk_m: float = SIDEWALK_LOCAL_M,
     mouths: shapely.Geometry | None = None,
+    transition_m: float = 0.0,
 ):
     """height(xz) + the section's lift at the distance from `base`; inside `mouths` (driveway
-    curb cuts) the curb drops to `DEPRESSED_CURB_M` and the boulevard ramps up from it."""
+    curb cuts) the curb drops to `DEPRESSED_CURB_M` and the boulevard ramps up from it, over
+    `transition_m` beside them."""
     offs, lifts = section_offsets(sidewalk_m)
     o3, o4 = float(offs[3]), float(offs[4])
     l4 = float(lifts[4])
@@ -475,10 +479,11 @@ def band_heights(
         d = shapely.distance(edge, pts)
         lift = section_lift(d, sidewalk_m)
         if mouths is not None and not mouths.is_empty:
-            cut = shapely.contains_xy(mouths, xz[:, 0], xz[:, 1])
+            away = shapely.distance(mouths, pts)
+            cut = 1.0 - np.clip(away / max(transition_m, 1e-3), 0.0, 1.0)
             ramp = DEPRESSED_CURB_M + (l4 - DEPRESSED_CURB_M) * np.clip((d - o3) / (o4 - o3), 0, 1)
             low = np.where(d <= o3, np.minimum(lift, DEPRESSED_CURB_M), ramp)
-            lift = np.where(cut & (d <= o4 + 1e-6), low, lift)
+            lift = np.where(d <= o4 + 1e-6, lift + cut * (low - lift), lift)
         return np.asarray(height(xz), np.float64) + lift
 
     return fn

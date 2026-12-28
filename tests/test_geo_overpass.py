@@ -14,15 +14,18 @@ import time
 import urllib.error
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from driftmaps.geo.overpass import (
     OverpassError,
+    Way,
     build_bbox_query,
     build_query,
     fetch_corridor,
     load_cached,
     parse_overpass,
+    paved_streets,
     post_query,
     query_cache_key,
 )
@@ -278,3 +281,20 @@ def test_live_fetch(request, tmp_path):
     osm = fetch_corridor(pins, tmp_path, buffer_m=150, rounds=4, backoff_s=10.0, timeout_s=120)
     assert osm.osm_base
     assert any(w.tags.get("name") == "Forks of the Credit Road" for w in osm.ways)
+
+
+def test_a_town_street_still_tagged_unpaved_is_asphalt():
+    """Mapped while the subdivision was built. Not on farmland, nor when the tag says gravel."""
+
+    def surface(tag, streets):
+        def way(k, name):
+            east = -79.0 + 0.0008 * k  # 65 m apart
+            tags = {"highway": "residential", "name": name, "surface": tag if k == 0 else "asphalt"}
+            return Way(k, (2 * k, 2 * k + 1), np.array([[east, 44.0], [east, 44.002]]), tags)
+
+        ways = [way(k, f"Street {k}") for k in range(streets)]
+        return paved_streets(ways, [[-79.001, 44.001], [-78.99, 44.001]], 150.0)[0].tags["surface"]
+
+    assert surface("unpaved", 8) == "asphalt"
+    assert surface("gravel", 8) == "gravel"
+    assert surface("unpaved", 1) == "unpaved"

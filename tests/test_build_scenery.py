@@ -39,7 +39,6 @@ from driftmaps.geo.overpass import parse_overpass
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.router import Route, route_from_pins
 from driftmaps.geo.street_features import OsmLine, OsmNode, StreetFeatures
-from driftmaps.geometry.bridges import terrain_through_deck
 from driftmaps.geometry.terrain import TerrainOptions, build_terrain, clamp_heights
 from driftmaps.geometry.walls import corridor_polygon
 
@@ -328,11 +327,8 @@ def test_bridge_has_structure_and_no_terrain_in_the_deck(built, kn5):
     plans = built.scenery.plans
     assert plans, "the fixture route crosses the Credit River on a bridge"
     sc = built.stats["scenery"]
-    assert sc["deck_intrusion_m"] == 0.0
+    assert sc["deck_intrusion_m"] == 0.0  # `terrain_through_deck` on the terrain, every deck
     m = built.geometry.model
-    for p in plans:
-        check = terrain_through_deck(m, p, built.scenery.ground)
-        assert check.ok, check.max_intrusion
     concrete = meshes(kn5, r"bridge00_concrete$")[0]
     pos = concrete.positions.astype(np.float64)
     deck_y = np.interp(0.5 * (plans[0].s0 + plans[0].s1), m.s, m.centre[:, 1])
@@ -548,3 +544,16 @@ def test_cli_prints_the_zip_size_and_stops_big_zips(tmp_path, capsys):
     with pytest.raises(typer.Exit):
         check_zip_size(zip_of(ZIP_ERROR_MB))
     assert "error" in capsys.readouterr().err
+
+
+def test_no_tree_in_front_of_a_sign():
+    from types import SimpleNamespace
+
+    from driftmaps.build import _Scenery, _tree_exclusion
+    from driftmaps.geometry.street_items import SIGN_STOP, StreetItem
+
+    sign = StreetItem(SIGN_STOP, (10.0, 0.0, 5.0), (-1.0, 0.0), "rule")
+    sc = _Scenery(furniture=SimpleNamespace(items=[sign]))
+    area = _tree_exclusion(None, sc)
+    assert area.contains(shapely.Point(0.0, 5.0))  # its drivers come from the west
+    assert not area.contains(shapely.Point(20.0, 5.0))

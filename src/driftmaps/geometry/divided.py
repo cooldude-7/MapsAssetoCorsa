@@ -16,7 +16,10 @@ route against a side road, or two side roads) and the strip between them:
   where a left-turn lane is cut into them), with a concrete top up to `CONCRETE_MEDIAN_MAX_M`
   (splash strips) and grass above; wider medians stay grass at grade (the terrain), as on rural
   divided highways (depressed medians 10 m and more).
-"""
+
+OSM draws the two carriageways of a street with a narrow median closer together than their
+lanes are wide at the standard 3.5-3.6 m, and the asphalt of one then runs into the other's.
+`MedianRoom` narrows both there (lanes no narrower than `LANE_MIN_M`), so the median fits."""
 
 from __future__ import annotations
 
@@ -32,6 +35,7 @@ __all__ = [
     "MEDIAN_MAX_M",
     "RAISED_MEDIAN_MAX_M",
     "Carriageway",
+    "MedianRoom",
     "carriageway_key",
     "median_kind",
     "median_length",
@@ -122,6 +126,82 @@ def _foot(xz: np.ndarray, hw: np.ndarray, p: np.ndarray):
         foot = np.where(better[:, None], f, foot)
         width = np.where(better, hw[i] + t * (hw[i + 1] - hw[i]), width)
     return foot, width, best
+
+
+ROOM_M = 1.0  # the median a pair of carriageways makes room for (TAC: 0.6 m is the least)
+ROOM_MIN_M = 0.6  # ... or at least this much, or it stays as mapped
+LANE_MIN_M = 3.0  # the narrowest through lane on an urban arterial (TAC GDG table 4.2.2)
+ROOM_TAPER_M = 20.0  # widths change over this length
+
+
+class MedianRoom:
+    """The one-way ways near the route, as (tags, XZ (K, 2), +1/-1 as drawn, half width m)."""
+
+    def __init__(self, ways: Sequence[tuple[Mapping[str, str], np.ndarray, int, float]]):
+        xz, travel, half, floor, key = [], [], [], [], []
+        self.keys: list[frozenset[str]] = []
+        for tags, line, sign, hw in ways:
+            k = carriageway_key(tags)
+            line = np.asarray(line, np.float64)
+            if not k or sign == 0 or len(line) < 2:
+                continue
+            dense = shapely.get_coordinates(shapely.segmentize(shapely.LineString(line), 2.0))
+            raw = tags.get("lanes", "").split(";")[0].strip()
+            lanes = int(raw) if raw.isdigit() and int(raw) > 0 else max(1, round(2 * hw / 3.6))
+            xz.append(dense)
+            travel.append(_travel(dense, float(np.sign(sign))))
+            half.append(np.full(len(dense), hw))
+            floor.append(np.full(len(dense), min(hw, lanes * LANE_MIN_M / 2)))
+            key.append(np.full(len(dense), len(self.keys)))
+            self.keys.append(k)
+        self.tree = None
+        if xz:
+            self.xz, self.travel = np.concatenate(xz), np.concatenate(travel)
+            self.half, self.floor = np.concatenate(half), np.concatenate(floor)
+            self.key = np.concatenate(key)
+            self.tree = cKDTree(self.xz)
+
+    def fit(self, xz: np.ndarray, half: np.ndarray) -> np.ndarray:
+        """The half widths of a road along `xz` (N, 2), narrowed where it is one carriageway
+        of a divided road and overlaps the other one."""
+        xz = np.asarray(xz, np.float64)
+        half = np.asarray(half, np.float64)
+        if self.tree is None or len(xz) < 2:
+            return half
+        along = _travel(xz, 1.0)
+        d, own = self.tree.query(xz)
+        cap = np.full(len(xz), np.inf)
+        near = self.tree.query_ball_point(xz, 25.0)
+        for i in np.flatnonzero(d < 3.0):
+            o = own[i]
+            if abs(float(along[i] @ self.travel[o])) < 0.9:
+                continue
+            j = np.asarray(near[i])
+            v = self.xz[j] - xz[i]
+            dist = np.linalg.norm(v, axis=1)
+            ok = (self.travel[j] @ self.travel[o] < PAIR_COS) & (dist > 3.0)
+            ok &= np.abs(v @ along[i]) < 0.2 * dist + 1.0
+            ok &= np.array([bool(self.keys[k] & self.keys[self.key[o]]) for k in self.key[j]])
+            if not ok.any():
+                continue
+            b = j[ok][np.argmin(dist[ok])]
+            across = float(dist[ok].min())
+            if self.floor[o] + self.floor[b] + ROOM_MIN_M > across:
+                continue  # no room even with narrow lanes: the map is off, not the lanes
+            share = half[i] / (half[i] + self.half[b])
+            cap[i] = max(self.floor[o], (across - ROOM_M) * share)
+        if not np.any(half > cap):
+            return half
+        # Eased in and out: the narrowest nearby, then averaged.
+        step = float(np.median(np.linalg.norm(np.diff(xz, axis=0), axis=1)))
+        k = max(1, int(round(ROOM_TAPER_M / 2 / max(step, 0.1))))
+        cut = np.minimum(half, cap)
+        ratio = cut / np.maximum(half, 1e-6)
+        pad = np.pad(ratio, k, mode="edge")
+        low = np.lib.stride_tricks.sliding_window_view(pad, 2 * k + 1).min(axis=1)
+        pad = np.pad(low, k, mode="edge")
+        ratio = np.lib.stride_tricks.sliding_window_view(pad, 2 * k + 1).mean(axis=1)
+        return half * np.minimum(ratio, 1.0)
 
 
 def median_polygons(ways: Sequence[Carriageway], step_m: float = 2.0) -> list[shapely.Polygon]:

@@ -541,23 +541,6 @@ def _side_road(index, xz, tags, oneway=0, start=("cut", 0), end=("cut", 0), hw=3
                     start[1], end[1])  # fmt: skip
 
 
-def test_the_way_out_of_a_junction_box_is_past_its_last_carriageway():
-    """`_clear_distance` stops at the first gap; a leg leaving a divided road's junction has
-    to be past all of it (the second carriageway too)."""
-    from driftmaps.geometry.network import _clear_distance, _past_box
-
-    m = _model(np.array([[0.0, 0.0], [60.0, 0.0]]))
-    near, far = shapely.box(-5.0, -10.0, 5.2, 10.0), shapely.box(12.0, -10.0, 20.2, 10.0)
-    assert _clear_distance(m, 0.0, 1.0, (-3.5, 3.5), _union_of(near, far), 40.0) == 5.5
-    assert _past_box(m, 0.0, 1.0, (-3.5, 3.5), [near, far], 40.0) == 20.5
-    assert _past_box(m, 0.0, 1.0, (-3.5, 3.5), [], 40.0) == 0.0
-    assert _past_box(m, 60.0, -1.0, (-3.5, 3.5), [near], 40.0) == 0.0  # out of reach
-
-
-def _union_of(*g):
-    return shapely.union_all(list(g))
-
-
 def test_junction_clusters_follow_the_connectors():
     from types import SimpleNamespace
 
@@ -572,20 +555,6 @@ def test_junction_clusters_follow_the_connectors():
     cl = _junction_clusters(sides, frozenset({0, 1, 2}))
     assert cl[1] == cl[2] == cl[3] == frozenset({1, 2, 3})
     assert cl[7] == frozenset({7, 8}) and 0 not in cl
-
-
-def test_box_carriageways_leave_out_the_legs_alongside():
-    from driftmaps.geometry.network import _box_polys, _Leg
-
-    poly = shapely.box(0.0, 0.0, 1.0, 1.0)
-    leg = _Leg(np.array([0.0, -1.0]), "primary", "side", 5, "start", True, poly)
-    box = [
-        _Leg(np.array([0.0, -1.0]), "primary", "side", 6, "end", True, poly),  # its twin
-        _Leg(np.array([1.0, 0.0]), "primary", "side", 7, "start", True, poly),  # crossing
-        _Leg(np.array([0.0, -1.0]), "primary", "side", 8, "start", True, poly),  # connector
-        _Leg(np.array([1.0, 0.0]), "primary", "side", 5, "end", True, poly),  # its own road
-    ]
-    assert len(_box_polys(leg, box, frozenset({8}))) == 2
 
 
 def test_medians_skip_islands_connectors_and_scraps():

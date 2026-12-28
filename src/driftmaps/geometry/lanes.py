@@ -12,11 +12,13 @@ Markings (OTM Book 11, docs/research/intersections.md):
 - white broken lane lines (3 m line, 6 m gap; 9 m on rural roads) between lanes of the
   same direction; a solid
   white line where a turn-only lane runs beside a through lane (its storage length);
-- yellow centre line between the two directions: double solid on multi-lane roads and urban
-  arterials, single broken on urban two-lane collectors, none on urban local streets; rural
-  two-lane roads keep the double solid line they had (`centre_ok` from the caller);
+- yellow centre line between the two directions (`centre_styles`): double solid on multi-lane
+  roads, urban arterials and rural main roads, single solid on urban two-lane collectors, none
+  on urban local streets and on small rural roads (street photos of Oakville and Burlington);
+  OSM's `lane_markings` overrides the class;
 - edge lines on uncurbed roads: white on the right, yellow on the left of a one-way
-  carriageway (a divided road's median side); none where a curb is the edge (urban).
+  carriageway (a divided road's median side); none where a curb is the edge (urban) and on
+  small rural roads without a centre line.
 """
 
 from __future__ import annotations
@@ -28,14 +30,20 @@ import numpy as np
 
 from driftmaps.geo.attributes import is_oneway
 from driftmaps.geometry.street_items import highway_rank
+from driftmaps.geometry.streetscape import _speed
 
 __all__ = [
     "BROKEN_GAP_M",
     "BROKEN_LINE_M",
     "LANE_LINE_WIDTH_M",
+    "CENTRE_DOUBLE",
+    "CENTRE_NONE",
+    "CENTRE_SINGLE",
     "PaintLine",
     "RoadLanes",
     "WayLanes",
+    "centre_styles",
+    "line_tag",
     "paint_lines",
     "road_lanes",
     "way_lanes",
@@ -190,6 +198,9 @@ class PaintLine:
     role: str
 
 
+MAX_LINE_SLOPE = 0.3  # a line never moves sideways faster than this (m per m along the road)
+
+
 def _broken(s: np.ndarray, gap: float = BROKEN_GAP_M) -> np.ndarray:
     mid = 0.5 * (s[:-1] + s[1:])
     return (mid % (BROKEN_LINE_M + gap)) < BROKEN_LINE_M
@@ -197,6 +208,46 @@ def _broken(s: np.ndarray, gap: float = BROKEN_GAP_M) -> np.ndarray:
 
 def _seg(mask: np.ndarray) -> np.ndarray:
     return mask[:-1] & mask[1:]
+
+
+CENTRE_NONE, CENTRE_DOUBLE, CENTRE_SINGLE = 0, 1, 2
+LINED_KMH = 80.0  # a small rural road posted this fast has its lines (ASSUMED)
+
+
+def line_tag(tags: Mapping[str, str]) -> int:
+    """What a road's tags say about its painted lines: +1 it has them (`lane_markings=yes`, or
+    posted at `LINED_KMH` or more), -1 it has none (`lane_markings=no`), 0 nothing."""
+    v = tags.get("lane_markings", "")
+    if v in ("yes", "no"):
+        return 1 if v == "yes" else -1
+    kmh = _speed(tags)
+    return 1 if kmh is not None and kmh >= LINED_KMH else 0
+
+
+def centre_styles(
+    lanes: RoadLanes,
+    *,
+    urban: np.ndarray,
+    highway: Sequence[str],
+    centre_ok: np.ndarray,
+    oneway: np.ndarray,
+    lined: np.ndarray | None = None,
+) -> np.ndarray:
+    """(N,) the yellow centre line of a road: `CENTRE_NONE`, `CENTRE_DOUBLE` (solid) or
+    `CENTRE_SINGLE` (solid). `lined` (N,): `line_tag` of its way."""
+    n = len(lanes.centre)
+    rank = np.array([highway_rank(h) for h in highway])
+    lined = np.zeros(n, np.int64) if lined is None else np.asarray(lined)
+    urban = np.asarray(urban, bool)
+    two_way = (lanes.n_fwd > 0) & (lanes.n_bwd > 0) & (np.asarray(oneway) == 0) & (lined >= 0)
+    main = (lanes.n_fwd + lanes.n_bwd >= 3) | (rank >= highway_rank("secondary"))
+    out = np.zeros(n, np.int64)
+    out[two_way & ~urban & centre_ok & (main | (lined > 0))] = CENTRE_DOUBLE
+    collector = (rank >= highway_rank("tertiary")) | lanes.tagged & centre_ok
+    collector &= rank > highway_rank("residential")
+    out[two_way & urban & (collector | (lined > 0))] = CENTRE_SINGLE
+    out[two_way & urban & main] = CENTRE_DOUBLE
+    return out
 
 
 def paint_lines(
@@ -212,11 +263,12 @@ def paint_lines(
     centre_gap: float = 0.12,
     edge_width: float = 0.15,
     edge_inset: float = 0.20,
+    lined: np.ndarray | None = None,
 ) -> list[PaintLine]:
     """The lines on one road (see the module docstring). `urban` (N,): curbed urban section
     (no edge lines, the urban centre-line rules); `highway` (N,) the OSM class; `centre_ok`
     (N,): where the caller paints a centre line on rural roads; `edge_ok` (N,): where edge
-    lines may be painted; `oneway` (N,) +1 / -1 / 0 as driven."""
+    lines may be painted; `oneway` (N,) +1 / -1 / 0 as driven; `lined` (N,): `line_tag`."""
     n = len(s)
     s = np.asarray(s, np.float64)
     urban = np.asarray(urban, bool)
@@ -227,24 +279,15 @@ def paint_lines(
     out: list[PaintLine] = []
     rank = np.array([highway_rank(h) for h in highway])
     two_way = (lanes.n_fwd > 0) & (lanes.n_bwd > 0) & (oneway == 0)
-    total = lanes.n_fwd + lanes.n_bwd
-    # Centre line style per station: 0 none, 1 double solid, 2 single broken.
-    style = np.zeros(n, np.int64)
-    rural_c = two_way & ~urban & centre_ok
-    style[rural_c] = 1
-    urban_c = two_way & urban
-    multi = urban_c & ((total >= 3) | (rank >= highway_rank("secondary")))
-    collector = urban_c & ~multi & ((rank >= highway_rank("tertiary")) | lanes.tagged & centre_ok)
-    collector &= rank > highway_rank("residential")
-    style[multi] = 1
-    style[collector] = 2
+    style = centre_styles(
+        lanes, urban=urban, highway=highway, centre_ok=centre_ok, oneway=oneway, lined=lined
+    )
     c = lanes.centre
     g = centre_gap / 2 + centre_width / 2
-    double = _seg(style == 1)
+    double, single = _seg(style == CENTRE_DOUBLE), _seg(style == CENTRE_SINGLE)
     if double.any():
         out.append(PaintLine("yellow", c + g, centre_width, double, "centre"))
         out.append(PaintLine("yellow", c - g, centre_width, double, "centre"))
-    single = _seg(style == 2) & broken
     if single.any():
         out.append(PaintLine("yellow", c.copy(), centre_width, single, "centre"))
 
@@ -283,7 +326,9 @@ def paint_lines(
                 out.append(PaintLine("white", off, LANE_LINE_WIDTH_M, keep, "lane"))
 
     # Edge lines on uncurbed roads.
-    edge = _seg(edge_ok & ~urban)
+    main = (rank >= highway_rank("secondary")) | (lanes.n_fwd + lanes.n_bwd >= 3)
+    main |= (oneway != 0) | ((np.zeros(n) if lined is None else np.asarray(lined)) > 0)
+    edge = _seg(edge_ok & ~urban & main)
     if edge.any():
         inset = hw - edge_inset
         one = _seg(oneway != 0)
@@ -293,4 +338,8 @@ def paint_lines(
         out.append(PaintLine("yellow", inset.copy(), edge_width, edge & left_yellow, "edge"))
         out.append(PaintLine("white", -inset, edge_width, edge & ~right_yellow, "edge"))
         out.append(PaintLine("yellow", -inset, edge_width, edge & right_yellow, "edge"))
+    # Where a lane begins or ends, boundary k is another line from one station to the next: the
+    # line stops and starts again, no slash across the lane joins the two.
+    for p in out:
+        p.keep &= np.abs(np.diff(p.offset)) <= MAX_LINE_SLOPE * np.maximum(np.diff(s), 1e-6)
     return [p for p in out if p.keep.any()]

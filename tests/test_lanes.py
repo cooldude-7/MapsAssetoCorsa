@@ -11,6 +11,7 @@ from driftmaps.geometry.lanes import (
     BROKEN_GAP_M,
     BROKEN_LINE_M,
     WayLanes,
+    line_tag,
     paint_lines,
     road_lanes,
     way_lanes,
@@ -57,18 +58,24 @@ def test_lane_layout_spans_and_centres():
     assert lh.centre[0] == pytest.approx(-2.4) and lh.span(0, True) == pytest.approx((-2.4, 7.2))
 
 
-def _lines(lanes, n, *, urban, highway, oneway=0, centre_ok=True):
+def _lines(lanes, n, *, urban, highway, oneway=0, centre_ok=True, tags=()):
     s = np.arange(n, dtype=float)
     return paint_lines(
         s, lanes, urban=np.full(n, urban), highway=[highway] * n, centre_ok=np.full(n, centre_ok),
         edge_ok=np.ones(n, bool), oneway=np.full(n, oneway),
+        lined=np.full(n, line_tag(dict(tags))),
     )  # fmt: skip
 
 
-def test_rural_two_lane_road_keeps_its_lines():
+def test_rural_main_road_has_its_lines_and_a_small_one_none():
     n = 40
     lanes = road_lanes(np.full(n, 3.4), [WayLanes(1, 1)] * n)
-    lines = _lines(lanes, n, urban=False, highway="tertiary")
+    assert not _lines(lanes, n, urban=False, highway="tertiary")
+    assert _lines(lanes, n, urban=False, highway="tertiary", tags={"lane_markings": "yes"})
+    assert _lines(lanes, n, urban=False, highway="tertiary", tags={"maxspeed": "80"})
+    unmarked = _lines(lanes, n, urban=False, highway="secondary", tags={"lane_markings": "no"})
+    assert not [ln for ln in unmarked if ln.role == "centre"]
+    lines = _lines(lanes, n, urban=False, highway="secondary")
     centre = [ln for ln in lines if ln.role == "centre"]
     edges = [ln for ln in lines if ln.role == "edge"]
     assert len(centre) == 2 and all(ln.colour == "yellow" and ln.keep.all() for ln in centre)
@@ -97,7 +104,8 @@ def test_urban_centre_lines_by_class():
     two = road_lanes(np.full(n, 3.3), [WayLanes(1, 1)] * n)
     assert not _lines(two, n, urban=True, highway="residential")  # local street: no lines
     collector = [ln for ln in _lines(two, n, urban=True, highway="tertiary") if ln.role == "centre"]
-    assert len(collector) == 1 and not collector[0].keep.all()  # single broken yellow
+    assert len(collector) == 1 and collector[0].keep.all()  # a single solid yellow
+    assert not _lines(two, n, urban=True, highway="tertiary", tags={"lane_markings": "no"})
     four = road_lanes(np.full(n, 7.0), [WayLanes(2, 2)] * n)
     arterial = [ln for ln in _lines(four, n, urban=True, highway="secondary")]
     assert len([ln for ln in arterial if ln.role == "centre"]) == 2  # double solid

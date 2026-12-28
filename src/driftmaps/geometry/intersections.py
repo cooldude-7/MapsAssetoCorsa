@@ -1,0 +1,798 @@
+"""Intersections: one decision per intersection, then the same signs and paint on every leg.
+
+An intersection is not one OSM node: a divided road is drawn as two one-way ways, so where it
+meets a cross street there are two nodes (four when both roads are divided). This module works
+on the whole intersection (`group_nodes`):
+
+- **Arms** (`make_arms`): the roads that leave it. The two carriageways of a divided road that
+  leave side by side are one arm; the pieces between the nodes are inside the intersection.
+- **Evidence** (`osm_evidence`, `sign_evidence`): OSM stop / give-way / signal nodes are walked
+  along their way (their `direction`) to the junction they belong to; photographed stop and
+  yield signs (Mapillary) go to the approach whose drivers they face.
+- **Control** (`decide_control`): signals, all-way stop, stop or yield on the minor road, or
+  nothing, for the intersection as a whole: a stop sign seen on the through road makes it an
+  all-way stop, the stem of a T always stops, both sides of a crossing minor road stop.
+- **Layout** (`lay_out`): one straight line per arm for the crosswalk and one for the stop line,
+  both square to the road and beyond every road the arm crosses, so the two halves of a divided
+  road's crosswalk line up. Signs, turn arrows and the ends of the lane lines use them too.
+
+Values: docs/research/intersections.md (OTM Books 5, 11 and 12).
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+import shapely
+
+from driftmaps.geometry.street_items import HIGHWAY_RANK, highway_rank, signalized
+
+__all__ = [
+    "Arm",
+    "Intersection",
+    "Leg",
+    "SignSeen",
+    "crosswalk_polygons",
+    "decide_control",
+    "group_nodes",
+    "make_arms",
+    "osm_evidence",
+    "road_divides",
+    "sign_evidence",
+]
+
+# Crosswalks and stop lines (OTM Book 11 §3.8; docs/research/intersections.md §3).
+CROSSWALK_EDGE_M = 1.0  # the crosswalk starts this far beyond the crossing road's edge
+CROSSWALK_LEN_M = 3.0
+STOP_LINE_SETBACK_M = 1.0  # stop line behind the crosswalk
+STOP_BAR_SETBACK_M = 2.0  # stop line beyond the crossing road where there is no crosswalk
+STOP_BAR_WIDTH_M = 0.45
+STOP_SIGN_BEHIND_M = 1.0
+ZEBRA_BAR_M, ZEBRA_GAP_M = 0.5, 0.6
+CROSSWALK_LINE_M = 0.20
+NOSE_GAP_M = 0.5  # a median's nose ends this far behind the crosswalk (or the crossing road)
+
+CONTROL_REACH_M = 60.0  # a mapped stop or signal belongs to a junction at most this far on
+SIGNAL_NEAR_M = 30.0  # ... without a direction tag, a signal this close
+SIGN_REACH_M = 32.0  # a photographed stop sign stands at most this far from its junction
+PAIR_COS = 0.7  # the two carriageways of one arm leave within 45 degrees of each other
+OPPOSITE_COS = -0.5  # two arms this opposed can be one road through the intersection
+CROSSING_NEAR_M = 14.0  # a mapped crosswalk this far past the crossed road is the arm's own
+SIGNAL_CROSSING_NEAR_M = 22.0  # ... at signals (big corners; no second crosswalk that near)
+CORNER_WIDENS_M = 5.0  # ... and is painted this much wider where the curbs curve away
+CROSS_SCAN_M = 45.0
+CROSS_STEP_M = 0.25
+
+
+# --------------------------------------------------------------------------------------------
+# Evidence
+# --------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SignSeen:
+    """A photographed sign or light: `kind` "stop", "all_way", "yield" or "signal", its place
+    and the direction its face points to (unit XZ; None: unknown)."""
+
+    kind: str
+    xz: tuple[float, float]
+    facing: tuple[float, float] | None = None
+
+
+_KIND = {"stop": "stop", "give_way": "yield", "traffic_signals": "signal"}
+_ONEWAY = {"yes": 1, "1": 1, "true": 1, "-1": -1, "reverse": -1}
+
+
+def osm_evidence(
+    ways: Mapping[int, object],
+    nbrs: Mapping[int, set[int]],
+    coords: Mapping[int, np.ndarray],
+    nodes: Iterable,
+) -> tuple[dict[tuple[int, int], set[str]], list]:
+    """({(junction node, neighbour node): kinds}, the control nodes that lie on no way).
+
+    `ways` (id -> `.nodes`, `.tags`), `nbrs` every node's neighbours, `nodes` the tagged OSM
+    nodes. The neighbour says which leg of the junction the control stands on; -1 is the whole
+    junction (a signal or `stop=all` mapped on the junction node itself). A control on a way
+    belongs to the first junction its traffic reaches: along the way for `direction=forward`,
+    against it for `backward`, to the nearer end without a direction."""
+    on: dict[int, list[tuple[object, int]]] = defaultdict(list)
+    wanted = {int(nd.id) for nd in nodes if nd.tags.get("highway") in _KIND}
+    for way in ways.values():
+        for k, n in enumerate(way.nodes):
+            if int(n) in wanted:
+                on[int(n)].append((way, k))
+    out: dict[tuple[int, int], set[str]] = defaultdict(set)
+    loose = []
+
+    def walk(prev: int, cur: int) -> tuple[float, int, int] | None:
+        """(distance, junction, the node before it) from `prev` on through `cur`."""
+        d = 0.0
+        for _ in range(60):
+            d += float(np.linalg.norm(np.asarray(coords[cur]) - np.asarray(coords[prev])))
+            if d > CONTROL_REACH_M:
+                return None
+            nb = nbrs.get(cur, set())
+            if len(nb) >= 3:
+                return d, cur, prev
+            on_ = [n for n in nb if n != prev]
+            if len(on_) != 1:
+                return None
+            prev, cur = cur, on_[0]
+        return None
+
+    for nd in nodes:
+        hw = nd.tags.get("highway")
+        if hw not in _KIND:
+            continue
+        nid = int(nd.id)
+        kind = _KIND[hw]
+        if hw == "stop" and nd.tags.get("stop") in ("all", "4way", "all_way"):
+            kind = "all_way"
+        elif hw == "stop" and nd.tags.get("stop") == "minor":
+            kind = "minor"
+        if nid not in on or nid not in coords:
+            loose.append(nd)
+            continue
+        if len(nbrs.get(nid, ())) >= 3:
+            out[(nid, -1)].add(kind)
+            continue
+        want = str(nd.tags.get("direction") or nd.tags.get("traffic_signals:direction") or "")
+        found: list[tuple[float, int, int]] = []
+        for way, k in on[nid]:
+            ow = _ONEWAY.get(str(way.tags.get("oneway", "")), 0)
+            for sgn in (1, -1):
+                if ow and sgn != ow:
+                    continue
+                if want in ("forward", "backward") and (want == "forward") != (sgn > 0):
+                    continue
+                i = k + sgn
+                if 0 <= i < len(way.nodes):
+                    nxt = int(way.nodes[i])
+                elif 0 <= k - sgn < len(way.nodes) and len(nbrs.get(nid, ())) == 2:
+                    # The way ends here: on along the next one.
+                    nxt = next((n for n in nbrs[nid] if n != int(way.nodes[k - sgn])), None)
+                else:
+                    nxt = None
+                hit = walk(nid, nxt) if nxt is not None and nxt in coords else None
+                if hit is not None and hit not in found:
+                    found.append(hit)
+        if not found:
+            continue
+        found.sort()
+        if want == "both":
+            for _, j, b in found:
+                out[(j, b)].add(kind)
+            continue
+        d, j, b = found[0]
+        if kind == "signal" and not want and d > SIGNAL_NEAR_M:
+            continue  # a pedestrian signal between junctions
+        out[(j, b)].add(kind)
+    return dict(out), loose
+
+
+def sign_evidence(
+    seen: Iterable[SignSeen],
+    junctions: Mapping[int, np.ndarray],
+    legs: Mapping[int, Sequence[Leg]],
+    reach_m: float = SIGN_REACH_M,
+) -> dict[int, dict[int, set[str]]]:
+    """{junction node: {leg index: kinds}} from photographed signs: a sign belongs to the
+    nearest junction with a leg it stands beside whose arriving drivers it faces."""
+    out: dict[int, dict[int, set[str]]] = defaultdict(lambda: defaultdict(set))
+    ids = list(junctions)
+    if not ids:
+        return {}
+    xz = np.array([junctions[n] for n in ids], float).reshape(-1, 2)
+    for s in seen:
+        if s.facing is None or s.kind not in ("stop", "all_way", "yield"):
+            continue
+        p = np.asarray(s.xz, float)
+        f = np.asarray(s.facing, float)
+        dist = np.linalg.norm(xz - p, axis=1)
+        best = None
+        for i in np.flatnonzero(dist < reach_m).tolist():
+            v = p - xz[i]
+            for k, leg in enumerate(legs.get(ids[i], ())):
+                if not leg.approach or float(f @ leg.direction) < 0.7:
+                    continue
+                along = float(v @ leg.direction)
+                off = abs(float(v[0] * leg.direction[1] - v[1] * leg.direction[0]))
+                if along < 1.0 or off > 14.0:
+                    continue
+                key = (float(dist[i]) + off, ids[i], k)
+                if best is None or key < best:
+                    best = key
+        if best is not None:
+            out[best[1]][best[2]].add(s.kind)
+    return {j: dict(v) for j, v in out.items()}
+
+
+# --------------------------------------------------------------------------------------------
+# Legs, groups, arms
+# --------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Leg:
+    """One road leaving a junction node."""
+
+    direction: np.ndarray  # unit XZ vector away from the junction
+    highway: str
+    kind: str  # "route_in", "route_out", "side"
+    road: int = -1  # side road index
+    end: str = ""  # "start" / "end" of that side road
+    approach: bool = True  # traffic arrives at the junction on it
+    poly: shapely.Geometry | None = None  # its carriageway near the junction
+    oneway: bool = False
+    node: int = -1
+    nb: int = -1  # the next OSM node along it
+    key: frozenset[str] = frozenset()  # its name and refs (`divided.carriageway_key`)
+    window: bool = False  # a window street: a short loop off a road and back onto it
+    # Its line: stations s0 + sgn * d of `model`, d metres from the junction node.
+    model: object = None
+    s0: float = 0.0
+    sgn: float = 1.0
+    length: float = 0.0
+    lanes: object = None  # geometry.lanes.RoadLanes of the whole road (None: halves)
+    # Filled by `lay_out` (stations of `model`; None: not there).
+    clear_s: float | None = None  # past every road it crosses
+    crosswalk_s: float | None = None
+    stop_s: float | None = None
+    ctrl: str | None = None
+    all_way: bool = False
+    source: str = "rule"
+
+    def at(self, d: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(XZ point, unit XZ away from the junction, unit XZ to the left of the *model*)."""
+        p, f, left = self.model.at(self.s0 + self.sgn * d)
+        t = np.array([f[0], f[2]]) * self.sgn
+        n = np.array([left[0], left[2]])
+        return np.array([p[0], p[2]]), t / max(np.linalg.norm(t), 1e-9), n
+
+    def half(self, d: float) -> float:
+        m = self.model
+        return float(np.interp(self.s0 + self.sgn * d, m.s, m.half_width))
+
+    def approach_span(self, d: float, right_hand: bool = True) -> tuple[float, float] | None:
+        """Lateral span (+ left of the model) of the lanes that arrive at the junction."""
+        hw = self.half(d)
+        if not self.approach:
+            return None
+        if self.oneway:
+            return (-hw, hw)
+        forward = self.sgn < 0  # arriving traffic runs along +s
+        if self.lanes is not None:
+            sp = self.lanes.span(self.model.index_at(self.s0 + self.sgn * d), forward)
+            if sp is not None and sp[1] - sp[0] > 1.5:
+                return (float(sp[0]), float(sp[1]))
+        return (-hw, 0.0) if forward == right_hand else (0.0, hw)
+
+
+@dataclass
+class Arm:
+    """One road leaving an intersection: a leg, or the two carriageways of a divided road, with
+    the turn lanes mapped beside them."""
+
+    legs: list[Leg]
+    evidence: set[str] = field(default_factory=set)
+    ctrl: str | None = None
+    all_way: bool = False
+    source: str = "rule"
+    crosswalk: str | None = None  # what `lay_out` painted: "ladder", "zebra" or "lines"
+    axis: np.ndarray | None = None  # unit XZ away from the intersection, square to the paint
+    origin: np.ndarray | None = None
+    clear_t: float = 0.0  # along `axis` from `origin`: past every crossed road ...
+    crosswalk_t: float | None = None  # ... the crosswalk's middle, the stop line's middle
+    stop_t: float | None = None
+    span: tuple[float, float] = (0.0, 0.0)  # across, + to the right of `axis`
+
+    @property
+    def direction(self) -> np.ndarray:
+        d = np.sum([lg.direction for lg in self.legs], axis=0)
+        return d / max(float(np.linalg.norm(d)), 1e-9)
+
+    @property
+    def highway(self) -> str:
+        return max((lg.highway for lg in self.legs), key=highway_rank)
+
+    @property
+    def key(self) -> frozenset[str]:
+        return frozenset().union(*(lg.key for lg in self.legs))
+
+    @property
+    def approach(self) -> bool:
+        return any(lg.approach for lg in self.legs)
+
+    @property
+    def link(self) -> bool:
+        return all(lg.highway.endswith("_link") for lg in self.legs)
+
+    @property
+    def public(self) -> bool:
+        return highway_rank(self.highway) > HIGHWAY_RANK["service"]
+
+    @property
+    def divided(self) -> bool:
+        return len(self.legs) > 1
+
+    @property
+    def window(self) -> bool:
+        return all(lg.window for lg in self.legs)
+
+
+@dataclass
+class Intersection:
+    nodes: tuple[int, ...]
+    arms: list[Arm]
+    kind: str = "none"  # "signal", "all_way", "stop", "yield" or "none"
+    centre: np.ndarray = field(default_factory=lambda: np.zeros(2))
+    crossings: set[int] = field(default_factory=set)  # OSM crossing nodes its paint stands for
+
+
+def group_nodes(links: Iterable[tuple[int, int]], nodes: Iterable[int]) -> list[tuple[int, ...]]:
+    """The nodes of each intersection: connected by `links` (node pairs inside one)."""
+    parent = {int(n): int(n) for n in nodes}
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for a, b in links:
+        if a in parent and b in parent:
+            parent[find(a)] = find(b)
+    groups: dict[int, list[int]] = defaultdict(list)
+    for n in sorted(parent):
+        groups[find(n)].append(n)
+    return [tuple(g) for g in groups.values()]
+
+
+BESIDE_COS = 0.94  # a turn lane mapped as its own way runs within 20 degrees of its road ...
+BESIDE_GAP_M = 6.0  # ... and this close to it, ...
+BESIDE_LOOK_M = (20.0, 35.0)  # ... this far from the junction
+
+
+def _beside(link: Leg, arm: Arm) -> bool:
+    """Whether a turning lane's way runs alongside the arm's carriageways (a turn bay with
+    its own line on the map, not a roadway round an island)."""
+    top = min(0.8 * link.length, *(0.8 * lg.length for lg in arm.legs))
+    for d in {min(BESIDE_LOOK_M[0], top), min(BESIDE_LOOK_M[1], top)}:
+        p, t, n = link.at(d)
+        for lg in arm.legs:
+            q = lg.at(d)
+            gap = abs(float((p - q[0]) @ n)) - link.half(d) - lg.half(d)
+            if float(t @ q[1]) > BESIDE_COS and gap < BESIDE_GAP_M:
+                return True
+    return False
+
+
+def make_arms(legs: Sequence[Leg]) -> list[Arm]:
+    """The legs grouped into arms: an arriving and a leaving one-way carriageway of the same
+    road that run alongside each other are one arm, and so are the turn lanes mapped as ways
+    of their own beside them."""
+    left = list(range(len(legs)))
+    arms = []
+    while left:
+        i = left.pop(0)
+        a = legs[i]
+        mate, best = None, PAIR_COS
+        if a.oneway:
+            for k in left:
+                b = legs[k]
+                if not b.oneway or b.approach == a.approach:
+                    continue
+                # The same road; or both without a name: a plaza's divided entrance.
+                if not (a.key & b.key or (not a.key and not b.key and a.highway == b.highway)):
+                    continue
+                if a.highway.endswith("_link") != b.highway.endswith("_link"):
+                    continue
+                cos = float(a.direction @ b.direction)
+                if cos > best:
+                    mate, best = k, cos
+        if mate is None:
+            arms.append(Arm([a]))
+        else:
+            left.remove(mate)
+            arms.append(Arm([a, legs[mate]]))
+    roads = [a for a in arms if not a.link]
+    out = list(roads)
+    for a in arms:
+        if a.link:
+            host = next((r for r in roads if a.legs[0].model is not None
+                         and _beside(a.legs[0], r)), None)  # fmt: skip
+            if host is None:
+                out.append(a)
+            else:
+                host.legs += a.legs
+    return out
+
+
+# --------------------------------------------------------------------------------------------
+# Control
+# --------------------------------------------------------------------------------------------
+
+
+def through_pair(arms: Sequence[Arm]) -> tuple[int, int] | None:
+    """The two arms that are the through road: the highest class, then the same street name,
+    then the straightest. Without an opposed pair (a Y), the most opposed one."""
+    best = None
+    for a in range(len(arms)):
+        for b in range(a + 1, len(arms)):
+            cos = float(arms[a].direction @ arms[b].direction)
+            rank = min(highway_rank(arms[a].highway), highway_rank(arms[b].highway))
+            key = (
+                cos <= OPPOSITE_COS,
+                rank if cos <= OPPOSITE_COS else 0,
+                bool(arms[a].key & arms[b].key),
+                -cos,
+            )
+            if best is None or key > best[0]:
+                best = (key, (a, b))
+    return None if best is None else best[1]
+
+
+def road_divides(arms: Sequence[Arm]) -> bool:
+    """Whether a two-way road just splits here into its two one-way carriageways (or round an
+    island): one arriving and one leaving one-way leg on the same side. Not an intersection."""
+    ones = [a for a in arms if len(a.legs) == 1 and a.legs[0].oneway]
+    if len(arms) != 3 or len(ones) != 2 or ones[0].approach == ones[1].approach:
+        return False
+    return float(ones[0].direction @ ones[1].direction) > 0.0
+
+
+def decide_control(
+    arms: Sequence[Arm],
+    node_evidence: Collection[str] = (),
+    *,
+    urban: bool = False,
+    infer_signals: bool = True,
+) -> str:
+    """Set every arm's `ctrl` ("signal", "stop", "yield", None), `all_way` and `source`, and
+    return the intersection's kind. `node_evidence`: what is mapped on its nodes themselves;
+    `infer_signals`: a town junction of arterials without data gets signals (`signalized`).
+
+    The rules, for the whole intersection:
+
+    1. Signals mapped or photographed on any part: every arm is signalized (a channelized
+       turn lane or ramp without its own signal yields).
+    2. A stop on two different roads, on the through road, or `stop=all`: an all-way stop.
+    3. A stop (or nothing) on the minor road only: the minor road stops, on both sides.
+    4. Fewer than three public roads (a private or commercial entrance, a window street), or a
+       road that only divides (`road_divides`). Nothing, except what is mapped on an arm."""
+    for a in arms:
+        a.ctrl, a.all_way, a.source = None, False, "rule"
+    ev = set(node_evidence).union(*(a.evidence for a in arms)) if arms else set()
+    main = [a for a in arms if a.public and not a.link and (a.evidence or not a.window)]
+
+    def put(arm: Arm, ctrl: str, all_way: bool = False) -> None:
+        arm.ctrl, arm.all_way = ctrl, all_way
+        arm.source = "osm" if arm.evidence or node_evidence else "rule"
+
+    for a in arms:  # turning roadways yield unless something else is mapped on them
+        if a.link and a.public and len(arms) >= 3:
+            put(a, "stop" if a.evidence & {"stop", "minor", "all_way"} else "yield")
+
+    def signals() -> str:
+        for a in arms:
+            if not a.link or "signal" in a.evidence or len(main) < 3:
+                put(a, "signal")
+        return "signal"
+
+    if "signal" in ev and len(arms) >= 3:
+        return signals()
+    stops = {"stop", "all_way", "minor"}
+    if len(main) < 3:
+        for a in arms:
+            if a.link:
+                continue
+            if a.evidence & stops:
+                put(a, "stop")
+            elif "yield" in a.evidence:
+                put(a, "yield")
+        kinds = {a.ctrl for a in arms if not a.link}
+        return "stop" if "stop" in kinds else "yield" if "yield" in kinds else "none"
+
+    if road_divides(main) and not any(a.evidence & (stops | {"yield"}) for a in main):
+        return "none"
+    pair = through_pair(main)
+    through = [main[k] for k in pair]
+    minor = [a for a in main if not any(a is t for t in through)]
+    seen = [a for a in main if a.evidence & stops]
+    service = [a for a in arms if not a.public]
+    all_way = bool(ev & {"all_way"})
+    if not all_way and any(any(a is t for t in through) for a in seen):
+        if len(seen) == 1 and len(main) == 3:
+            # One stop, on what looks like the through road: where the other two arms are one
+            # street that bends here, the stop is the third road's.
+            other = [a for a in main if a is not seen[0]]
+            all_way = not (other[0].key & other[1].key)
+            through, minor = (other, seen) if not all_way else (through, minor)
+        elif len(main) == 4 and not any(any(a is m for m in minor) for a in seen):
+            r_through = min(highway_rank(a.highway) for a in through)
+            r_minor = min(highway_rank(a.highway) for a in minor)
+            if r_minor >= r_through:  # equal roads: the one with the stops is the minor one
+                through, minor = minor, through
+            else:
+                all_way = True
+        else:
+            all_way = True
+    if all_way:
+        for a in main:
+            put(a, "stop", True)
+        for a in service:
+            if a.evidence & stops:
+                put(a, "stop", True)
+        return "all_way"
+    yields = [a for a in main if "yield" in a.evidence]
+    if not seen and not yields and "stop" not in ev and "minor" not in ev and infer_signals:
+        if urban and any(
+            signalized(a.highway, [b.highway for b in main if b is not a and not (
+                any(a is t for t in through) and any(b is t for t in through))])
+            for a in main
+        ):  # fmt: skip
+            return signals()
+    for a in minor:
+        put(a, "yield" if "yield" in a.evidence and not a.evidence & stops else "stop")
+    for a in through:
+        if "yield" in a.evidence:
+            put(a, "yield")
+    for a in service:
+        if a.evidence & stops:
+            put(a, "stop")
+    return "stop"
+
+
+# --------------------------------------------------------------------------------------------
+# Layout
+# --------------------------------------------------------------------------------------------
+
+
+def _clear(leg: Leg, obstacle: shapely.Geometry, gap_m: float) -> float:
+    """How far along the leg both edges of its carriageway are clear of `obstacle`: past the
+    last touch that is not followed by `gap_m` of free road."""
+    reach = min(CROSS_SCAN_M, leg.length)
+    if obstacle.is_empty or reach <= 0:
+        return 0.0
+    ds = np.arange(0.0, reach + 1e-9, CROSS_STEP_M)
+    pts = []
+    for d in ds:
+        p, _, n = leg.at(float(d))
+        h = leg.half(float(d)) - 0.05
+        pts.append((p + n * h, p, p - n * h))
+    q = np.array(pts).reshape(-1, 2)
+    hit = shapely.contains_xy(obstacle, q[:, 0], q[:, 1]).reshape(-1, 3).any(1)
+    last = -1
+    for i in np.flatnonzero(hit).tolist():
+        if last >= 0 and ds[i] - ds[last] > gap_m:
+            break
+        if last < 0 and ds[i] > gap_m:
+            break
+        last = i
+    return 0.0 if last < 0 else float(min(ds[last] + CROSS_STEP_M, reach))
+
+
+def _station_at(leg: Leg, origin: np.ndarray, axis: np.ndarray, t: float) -> float | None:
+    """The distance d along the leg where its centre line is `t` along `axis`; None beyond
+    its end."""
+    lo, hi = 0.0, min(leg.length, CROSS_SCAN_M + 30.0)
+    ds = np.arange(lo, hi + 1e-9, 0.5)
+    if len(ds) < 2:
+        return None
+    v = np.array([(leg.at(float(d))[0] - origin) @ axis for d in ds])
+    up = np.flatnonzero((v[:-1] <= t) & (v[1:] > t))
+    if not len(up):
+        return None
+    i = int(up[0])
+    return float(ds[i] + (t - v[i]) / max(v[i + 1] - v[i], 1e-9) * 0.5)
+
+
+def lay_out(
+    x: Intersection,
+    obstacles: Mapping[int, shapely.Geometry],
+    crossings: Sequence[tuple[int, np.ndarray, str]] = (),
+) -> None:
+    """Place every arm's crosswalk and stop line. `obstacles[k]`: the roads arm k crosses;
+    `crossings`: mapped crosswalks (node id, XZ, "zebra" / "lines"): one on an arm near the
+    intersection is painted at the arm's standard place, or where it is mapped when that is
+    farther out (a big corner radius). At signals every arm has one.
+
+    The paint is square to the arm's axis, at one distance for both carriageways of a divided
+    road: the farther of their two clear points."""
+    gap = 6.0 if len(x.nodes) == 1 else 35.0
+    for k, arm in enumerate(x.arms):
+        ds = [_clear(lg, obstacles[k], gap) for lg in arm.legs]
+        tang = [lg.at(d + 2.0)[1] for lg, d in zip(arm.legs, ds, strict=True)]
+        axis = np.sum(tang, axis=0)
+        axis /= max(float(np.linalg.norm(axis)), 1e-9)
+        side = np.array([-axis[1], axis[0]])  # right of the axis (X east, Z south)
+        o = np.asarray(x.centre, float)
+        arm.axis, arm.origin = axis, o
+        ts = []
+        for lg, d in zip(arm.legs, ds, strict=True):
+            p, _, n = lg.at(d)
+            ts += [float((p + n * h - o) @ axis) for h in (lg.half(d), -lg.half(d))]
+            lg.clear_s = lg.s0 + lg.sgn * d
+        arm.clear_t = max(ts)
+        mapped, at = None, []
+        near = SIGNAL_CROSSING_NEAR_M if x.kind == "signal" else CROSSING_NEAR_M
+        for nid, p, how in crossings:
+            for lg, d in zip(arm.legs, ds, strict=True):
+                v = p - lg.at(d)[0]
+                along = float(v @ axis)
+                if -2.0 <= along <= near and abs(float(v @ side)) < lg.half(d) + 1.0:
+                    mapped = how
+                    at.append(float((p - o) @ axis))
+                    x.crossings.add(nid)
+        kind = "ladder" if x.kind == "signal" and not arm.link else mapped
+        t_stop = arm.clear_t + STOP_BAR_SETBACK_M
+        if kind is not None:
+            t_std = arm.clear_t + CROSSWALK_EDGE_M + CROSSWALK_LEN_M / 2
+            t_far = max(t_std, float(np.median(at))) if at else t_std
+            # Where it is mapped, unless the arm is too short for that (it splits just there).
+            for t_cw in (t_far, t_std):
+                d_cw = [_station_at(lg, o, axis, t_cw) for lg in arm.legs]
+                fits = all(
+                    d is not None and d + CROSSWALK_LEN_M / 2 <= lg.length
+                    for lg, d in zip(arm.legs, d_cw, strict=True)
+                )
+                if fits:
+                    break
+            if fits:
+                arm.crosswalk, arm.crosswalk_t = kind, t_cw
+                lat = []
+                for lg, d in zip(arm.legs, d_cw, strict=True):
+                    lg.crosswalk_s = lg.s0 + lg.sgn * d
+                    p, _, n = lg.at(d)
+                    lat += [float((p + n * h - o) @ side) for h in (lg.half(d), -lg.half(d))]
+                arm.span = (min(lat), max(lat))
+                t_stop = t_cw + CROSSWALK_LEN_M / 2 + STOP_LINE_SETBACK_M + STOP_BAR_WIDTH_M / 2
+        for lg in arm.legs:
+            lg.ctrl = arm.ctrl if lg.approach else None
+            lg.all_way, lg.source = arm.all_way, arm.source
+            if not lg.approach or arm.ctrl is None:
+                continue
+            d = _station_at(lg, o, axis, t_stop)
+            if d is None or d + STOP_BAR_WIDTH_M > lg.length:
+                continue
+            arm.stop_t = t_stop
+            lg.stop_s = lg.s0 + lg.sgn * d
+
+
+def _rect(o, axis, t0: float, t1: float, a0: float, a1: float) -> shapely.Polygon:
+    side = np.array([-axis[1], axis[0]])
+    return shapely.Polygon([o + axis * t + side * a
+                            for t, a in ((t0, a0), (t1, a0), (t1, a1), (t0, a1))])  # fmt: skip
+
+
+def crosswalk_polygons(arm: Arm, pavement: shapely.Geometry) -> list[shapely.Geometry]:
+    """The arm's crosswalk on `pavement`, in one straight line over all its carriageways and on
+    to the curbs, where the corners' curves have already widened the road: two lines ("lines"),
+    bars ("zebra") or both ("ladder")."""
+    if arm.crosswalk_t is None:
+        return []
+    o, axis, t = arm.origin, arm.axis, arm.crosswalk_t
+    a0, a1 = arm.span
+    h = CROSSWALK_LEN_M / 2
+    own = _rect(o, axis, t - h, t + h, a0, a1)
+    wide = _rect(o, axis, t - h, t + h, a0 - CORNER_WIDENS_M, a1 + CORNER_WIDENS_M)
+    parts = shapely.get_parts(wide.intersection(pavement))
+    pavement = shapely.union_all([p for p in parts if p.intersection(own).area > 0.01])
+    if not pavement.is_empty:
+        lat = (shapely.get_coordinates(pavement) - o) @ np.array([-axis[1], axis[0]])
+        a0, a1 = min(a0, float(lat.min())), max(a1, float(lat.max()))
+    out = []
+    if arm.crosswalk in ("ladder", "lines"):
+        for t0 in (t - h, t + h - CROSSWALK_LINE_M):
+            out.append(_rect(o, axis, t0, t0 + CROSSWALK_LINE_M, a0, a1).intersection(pavement))
+    if arm.crosswalk in ("ladder", "zebra"):
+        n = max(1, int((a1 - a0 + ZEBRA_GAP_M) // (ZEBRA_BAR_M + ZEBRA_GAP_M)))
+        used = n * ZEBRA_BAR_M + (n - 1) * ZEBRA_GAP_M
+        for b in range(n):
+            lo = a0 + (a1 - a0 - used) / 2 + b * (ZEBRA_BAR_M + ZEBRA_GAP_M)
+            bar = _rect(o, axis, t - h, t + h, lo, lo + ZEBRA_BAR_M)
+            cut = bar.intersection(pavement)
+            if cut.area > 0.5 * bar.area:  # no slivers at a curb or a median
+                out.append(cut)
+    return [g for g in out if not g.is_empty]
+
+
+def _room_beside(arm: Arm, edge: float, inner: float, w: float, pavement) -> float:
+    """How far (0 to CORNER_WIDENS_M) the stop line can grow from its end `edge` away from
+    `inner` with both its long edges still on the pavement: a square end, not a point."""
+    side = np.array([-arm.axis[1], arm.axis[0]])
+    way = 1.0 if edge > inner else -1.0
+    room = CORNER_WIDENS_M
+    for t in (arm.stop_t - w, arm.stop_t + w):
+        p = arm.origin + arm.axis * t + side * (edge - way * 0.1)
+        ray = shapely.LineString([p, p + side * way * (CORNER_WIDENS_M + 0.1)])
+        first = [g for g in shapely.get_parts(ray.intersection(pavement))
+                 if g.distance(shapely.Point(p)) < 0.02]  # fmt: skip
+        room = min(room, max((g.length for g in first), default=0.0) - 0.1 - 0.05)
+    return max(room, 0.0)
+
+
+def stop_line_polygons(
+    arm: Arm, right_hand: bool = True, pavement: shapely.Geometry | None = None
+) -> list[shapely.Geometry]:
+    """The stop line across the arriving lanes, parallel to the crosswalk; on `pavement`, up to
+    the right curb where the corner's curve has already widened the road."""
+    if arm.stop_t is None:
+        return []
+    side = np.array([-arm.axis[1], arm.axis[0]])
+    out = []
+    for lg in arm.legs:
+        if lg.stop_s is None:
+            continue
+        d = (lg.stop_s - lg.s0) * lg.sgn
+        sp = lg.approach_span(d, right_hand)
+        if sp is None:
+            continue
+        lo, hi = sp
+        hw = lg.half(d)
+        lo += 0.2 if lo > -hw + 0.05 else 0.05  # clear of the centre line; up to the curb
+        hi -= 0.2 if hi < hw - 0.05 else 0.05
+        p, _, n = lg.at(d)
+        a = sorted(float((p + n * v - arm.origin) @ side) for v in (lo, hi))
+        w = STOP_BAR_WIDTH_M / 2
+        bar = _rect(arm.origin, arm.axis, arm.stop_t - w, arm.stop_t + w, *a)
+        if pavement is not None:  # the drivers' right is the left of the axis (they arrive)
+            more = _room_beside(arm, *(a if right_hand else a[::-1]), w, pavement)
+            a = [a[0] - more, a[1]] if right_hand else [a[0], a[1] + more]
+            bar = _rect(arm.origin, arm.axis, arm.stop_t - w, arm.stop_t + w, *a)
+        out.append(bar)
+    return out
+
+
+def nose_cut(arm: Arm) -> shapely.Geometry:
+    """The ground of a divided arm between the intersection and `NOSE_GAP_M` behind its
+    crosswalk (or the crossing road's edge), where no raised median may stand."""
+    if not arm.divided or arm.axis is None:
+        return shapely.Polygon()
+    t1 = arm.clear_t + NOSE_GAP_M
+    if arm.crosswalk_t is not None:
+        t1 = arm.crosswalk_t + CROSSWALK_LEN_M / 2 + NOSE_GAP_M
+    side = np.array([-arm.axis[1], arm.axis[0]])
+    lat = []
+    for lg in arm.legs:
+        d = _station_at(lg, arm.origin, arm.axis, t1)
+        p = lg.at(d if d is not None else min(lg.length, t1))[0]
+        lat.append(float((p - arm.origin) @ side))
+    return _rect(arm.origin, arm.axis, min(0.0, t1), t1, min(lat), max(lat))
+
+
+ARROW_SETBACK_M = 6.0
+ARROW_LEN_M = 4.2
+
+
+def arrow_polygons(turn: str, base: np.ndarray, ahead: np.ndarray) -> list[shapely.Polygon]:
+    """A lane-use arrow (`furniture.marking_meshes` draws the same on the route) from its tail
+    at `base`, pointing `ahead` (unit XZ, the direction of travel): `turn` "left",
+    "straight", "right" or several joined by "_"."""
+    left = np.array([ahead[1], -ahead[0]])
+
+    def poly(*pts) -> shapely.Polygon:
+        return shapely.Polygon([base + ahead * t + left * a for t, a in pts])
+
+    out = [poly((0, -0.08), (3, -0.08), (3, 0.08), (0, 0.08))]
+    for part in turn.split("_"):
+        if part == "straight":
+            out.append(poly((3, -0.3), (3, 0.3), (ARROW_LEN_M, 0)))
+        elif part in ("left", "right"):
+            g = 1.0 if part == "left" else -1.0
+            out.append(poly((2.4, 0), (3.0, 0), (3.0, 0.6 * g), (2.4, 0.6 * g)))
+            out.append(poly((2.7 + 0.35, 0.6 * g), (2.7 - 0.35, 0.6 * g), (2.7, 1.1 * g)))
+    return out
+
+
+def leg_direction(leg: Leg, d: float = 8.0) -> np.ndarray:
+    """Unit XZ from the junction node to the leg's point `d` metres out."""
+    p0, _, _ = leg.at(0.0)
+    p1, t, _ = leg.at(min(d, leg.length))
+    v = p1 - p0
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-6 else t

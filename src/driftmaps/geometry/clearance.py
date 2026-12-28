@@ -118,7 +118,15 @@ def _union(geoms: Sequence[shapely.Geometry]) -> shapely.Geometry:
     geoms = [g for g in geoms if g is not None and not g.is_empty]
     if not geoms:
         return shapely.Polygon()
-    return shapely.union_all(np.array(geoms, dtype=object))
+    return _areas(shapely.union_all(np.array(geoms, dtype=object)))
+
+
+def _areas(geom: shapely.Geometry) -> shapely.Geometry:
+    """Only the polygons of `geom`: an overlay can leave stray lines and points beside them,
+    and such a collection has no boundary to measure to."""
+    if geom.geom_type != "GeometryCollection":
+        return geom
+    return shapely.union_all([p for p in shapely.get_parts(geom) if p.area > 0.0])
 
 
 def _edge_tree(geom: shapely.Geometry) -> cKDTree | None:
@@ -147,9 +155,12 @@ class DrivableSurface:
         islands: Sequence[shapely.Geometry],
         roads: Sequence[_Road],
         driving_side: str = "right",
+        boulevard: shapely.Geometry | None = None,
     ) -> None:
-        self.drivable = shapely.make_valid(drivable) if not drivable.is_valid else drivable
-        self.pavement = pavement
+        # Only their polygons, whatever the overlays before left beside them: one stray line and
+        # every distance is infinite, so that every pole on the road looks clear of it.
+        self.drivable = _areas(drivable if drivable.is_valid else shapely.make_valid(drivable))
+        self.pavement = _areas(pavement)
         self.islands = [g for g in islands if not g.is_empty]
         self.island_all = _union(self.islands)
         for g in (self.drivable, self.pavement, self.island_all):
@@ -157,6 +168,14 @@ class DrivableSurface:
         self._drv_tree = _edge_tree(self.drivable)
         self._pav_tree = _edge_tree(self.pavement)
         self.right = driving_side != "left"
+        # Ontario street signs stand on the grass between the curb and the sidewalk: for them
+        # the boulevards are not part of the surface.
+        self.signs = self
+        if boulevard is not None and not boulevard.is_empty:
+            self.signs = DrivableSurface(
+                self.drivable.difference(boulevard), pavement.difference(boulevard),
+                islands, roads, driving_side,
+            )  # fmt: skip
         pts, tan, ow, rid, signed = [], [], [], [], []
         for n, r in enumerate(roads):
             xz = np.asarray(r.xz, float)
@@ -194,9 +213,12 @@ class DrivableSurface:
         oneway: np.ndarray | None = None,
         net=None,
         driving_side: str = "right",
+        section=None,
     ) -> DrivableSurface:
         """The route (`model`, its per-station `oneway`) and, with `net` (a
-        `geometry.network.RoadNetwork`), its side roads, junctions, roundabouts, driveways."""
+        `geometry.network.RoadNetwork`), its side roads, junctions, roundabouts, driveways.
+        `section` (`geometry.streetscape.RouteSection`): the route's curbs, boulevards and
+        sidewalks."""
         c = model.centre
         left = model.left
         hw = np.asarray(model.half_width, float)[:, None]
@@ -240,15 +262,33 @@ class DrivableSurface:
                 path = np.asarray(d.path, float)
                 roads.append(_Road(path, np.zeros(len(path), np.int64), signed=False))
             drivable += [net.footprint, apron_all, *dw_polys]
+            drivable += [d.polygon for d in getattr(net, "decks", ()) or ()]
             pav = net.paved.difference(island_full) if not island_full.is_empty else net.paved
             pavement.append(pav)
         drv = _union(drivable)
         core_all = _union(islands)
         if not core_all.is_empty:
             drv = drv.difference(core_all)
-        return cls(drv, _union(pavement), islands, roads, driving_side)
+        pave = _union(pavement)
+        grass = []
+        if net is not None:
+            bands = getattr(net, "urban_bands", None) or {}
+            grass += [bands.get("boulevard"), bands.get("back")]
+        if section is not None and len(section.urban) == n and section.urban.any():
+            strips = _route_boulevard(model, section)
+            hard = [route_asphalt]
+            if net is not None:
+                hard += [g for k, g in (net.polygons or {}).items() if k in ("asphalt", "gravel")]
+                hard += [d.polygon for d in getattr(net, "driveways", ()) or ()]
+                hard.append((net.urban_bands or {}).get("walk"))
+            grass.append(strips.difference(_union(hard)))
+        return cls(drv, pave, islands, roads, driving_side, _union(grass))
 
     # -- queries ----------------------------------------------------------------------------
+
+    def of(self, kind: str) -> DrivableSurface:
+        """The surface an item of `kind` keeps off (signs may stand on a boulevard)."""
+        return self.signs if _is_sign(kind) else self
 
     def inside(self, xz: np.ndarray) -> np.ndarray:
         p = np.asarray(xz, float).reshape(-1, 2)
@@ -304,6 +344,24 @@ class DrivableSurface:
             order = np.argsort(np.linalg.norm(tree.data[ball] - p, axis=1), kind="stable")
             near = ball[order].tolist()
         return near if ids is None else [int(ids[i]) for i in near]
+
+
+def _route_boulevard(model: RoadModel, section) -> shapely.Geometry:
+    """The grass beside the route's curbs: up to the sidewalk, or to the section's end."""
+    from driftmaps.geometry.streetscape import section_offsets
+
+    offs, _ = section_offsets(section.walk_w)
+    n = len(model)
+    hw = np.asarray(model.half_width, float)
+    curb, grass, end = (np.broadcast_to(np.asarray(offs[k], float), (n,)) for k in (3, 4, 6))
+    seg = section.urban[:-1] & section.urban[1:]
+    out = []
+    for sgn, walk in ((1.0, section.walk_left), (-1.0, section.walk_right)):
+        far = np.where(walk, grass, end)
+        a = model.centre + model.left * (sgn * (hw + curb))[:, None]
+        b = model.centre + model.left * (sgn * (hw + far))[:, None]
+        out.append(footprint_polygon(a, b, seg) if sgn < 0 else footprint_polygon(b, a, seg))
+    return _union(out)
 
 
 # --------------------------------------------------------------------------------------------
@@ -461,7 +519,9 @@ def clear_items(
     leave poles beside the route to the pole lines (they take the offset of their line);
     `wires` (2, 3) pairs follow their poles; a dropped pole's spans are joined when the new
     span is at most `max_span_m`."""
-    pl = _Placer(surface, plate_width, sign_gap_m, pole_edge_m)
+    placers = {
+        id(q): _Placer(q, plate_width, sign_gap_m, pole_edge_m) for q in (surface, surface.signs)
+    }
     stats: Counter = Counter()
     dropped: list[tuple[StreetItem, str]] = []
     out: list[StreetItem] = []
@@ -490,13 +550,15 @@ def clear_items(
                     moved[key] = None
                 continue
         new = it
+        srf = surface.of(it.kind)
+        pl = placers[id(srf)]
         route_pole = (
             first
             and it.kind == POLE_UTILITY
             and bool(cand := surface.roads_near(xz))
             and surface.road_id[cand[0]] == 0
         )
-        if not route_pole and surface.distance(xz)[0] < pl.clearance(it.kind):
+        if not route_pole and srf.distance(xz)[0] < pl.clearance(it.kind):
             q, why = pl.place(it, xz)
             if q is None:
                 stats[f"dropped_{why}:{g}"] += 1
