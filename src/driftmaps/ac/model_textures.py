@@ -53,16 +53,17 @@ PARTS = 2048
 # (name, height px, inset px at the top and the bottom), stacked from the top.
 _BAND_LIST: tuple[tuple[str, int, int], ...] = (
     *((n, 256, 8) for n in ("brick_red", "brick_brown", "brick_buff", "brick_tan",
-                            "brick_charcoal", "brick_grey", "brick_pale_red", "stone",
-                            "stone_light")),
-    *((n, 128, 4) for n in ("siding_white", "siding_cream", "siding_grey", "siding_blue",
-                            "siding_tan", "board_white")),
+                            "brick_grey", "brick_pale_red", "stone", "stone_light")),
+    ("brick_taupe", 224, 8),
+    *((n, 128, 4) for n in ("brick_charcoal", "siding_white", "siding_cream", "siding_grey",
+                            "siding_blue", "siding_tan")),
+    ("board_white", 64, 4),
     *((n, 128, 4) for n in ("shingle_charcoal", "shingle_grey", "shingle_brown",
                             "shingle_black", "shingle_wood")),
     ("stucco", 32, 4),
     *((n, 32, 4) for n in ("metal_grey", "metal_charcoal", "metal_green", "metal_red",
                            "metal_blue", "barn_red", "barn_grey", "shed_wood", "steel_white")),
-    ("concrete", 64, 4),
+    ("concrete", 32, 4),
 )  # fmt: skip
 BANDS: dict[str, tuple[int, int, int]] = {}  # name -> (y0, height, inset)
 _y = 0
@@ -241,6 +242,8 @@ _BRICKS = {
                    _LIGHT_JOINT),
     "brick_tan": ([(6, _c(198, 172, 136)), (3, _c(204, 180, 146)), (1, _c(184, 156, 120))],
                   _c(188, 174, 150)),
+    "brick_taupe": ([(6, _c(150, 130, 112)), (3, _c(162, 142, 122)), (1, _c(128, 108, 92))],
+                    _c(170, 162, 150)),
     "brick_charcoal": ([(5, _c(84, 80, 80)), (3, _c(100, 95, 92)), (2, _c(66, 64, 66))],
                        _c(136, 132, 128)),
     "brick_grey": ([(5, _c(176, 170, 162)), (3, _c(190, 184, 174)), (2, _c(154, 146, 140))],

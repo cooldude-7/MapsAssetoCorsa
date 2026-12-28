@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pytest
@@ -24,12 +24,14 @@ from detail_fixtures import (
     flat_ground,
 )
 
+from driftmaps.ac.model_textures import BANDS
 from driftmaps.geometry.detail import cars as C
 from driftmaps.geometry.detail import checks as K
 from driftmaps.geometry.detail import houses as H
 from driftmaps.geometry.detail import others as O
 from driftmaps.geometry.detail import street as T
 from driftmaps.geometry.detail.kit import Kit
+from driftmaps.geometry.detail.palettes import material, palette_fn, style_of
 from driftmaps.geometry.detail.roofs import RoofShape, rect_part
 from driftmaps.geometry.detail.scene import DetailScene
 from driftmaps.geometry.primitives import MeshData
@@ -373,3 +375,44 @@ def test_levels_of_detail_share_their_switching_distance(street):
     assert near and far
     outs = {round(m.flags["lod_out"], 1) for m in near}
     assert {round(m.flags["lod_in"], 1) for m in far} <= outs | {0.0}
+
+
+@dataclass(frozen=True)
+class _Palette:  # what a chooser of street colours hands over
+    wall: str = "brick_tan"
+    ground: str = "stone_tan"
+    roof: str = "shingle_brown"
+    trim: str = "cream"
+    garage: str = "almond"
+    door: str = "brown"
+    era: str = "new"
+    family: str = "tan"
+
+
+def test_a_street_palette_becomes_a_house_style():
+    s = style_of(_Palette())
+    assert (s.front, s.front_upper, s.side) == ("stone_light", "brick_tan", "brick_tan")
+    assert (s.era, s.tower, s.garage, s.door, s.trim) == (
+        "estate", "stone_light", "almond", "wood", "cream")  # fmt: skip
+    dark = style_of(_Palette(wall="brick_charcoal", ground="", trim="black", family="grey"))
+    assert dark.front == "brick_charcoal" and dark.frame == "black" and not dark.tower
+    # Names this atlas does not hold become the closest it has.
+    assert material("brick_new_one") == "brick_tan" and material("glass_wall") == "stucco"
+    odd = style_of(_Palette(wall="stone_x", trim="pink", garage="pink", door="pink", era="older"))
+    assert K.house_problems(plan(ELL, odd)) == []
+
+
+def test_every_plain_house_colour_has_a_detailed_material():
+    from driftmaps.ac.building_textures import STYLES
+
+    assert all(material(s.name) in BANDS for s in STYLES)
+    for name in ("brick_red", "brick_brown", "brick_buff", "stone", "siding_grey"):
+        assert material(name) == name
+
+
+def test_the_palette_hook_is_one_function():
+    houses = [building(ELL, ident=f"h{i}", at=(16.0 * i, 0.0)) for i in range(4)]
+    fn = palette_fn(lambda b: _Palette() if b.id != "h3" else None)
+    styles = H.street_styles(houses, "s", fn)
+    assert all(styles[f"h{i}"] == style_of(_Palette()) for i in range(3)) and styles["h3"]
+    assert palette_fn(None) is None

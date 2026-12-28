@@ -254,6 +254,7 @@ from driftmaps.geometry.buildings import (
     place_buildings,
 )
 from driftmaps.geometry.clearance import DrivableSurface
+from driftmaps.geometry.detail.palettes import palette_fn
 from driftmaps.geometry.detail.scene import DetailScene, models_summary  # detailed models
 from driftmaps.geometry.furniture import (
     FurnitureMesh,
@@ -2016,6 +2017,10 @@ def _driveways(
     return roads
 
 
+# The detailed houses' colours: a function from a building to its palette (one per street,
+# see `geometry.detail.palettes`), or None for the models' own choice. The one place to swap.
+HOUSE_PALETTE_OF: Callable[[Building], object | None] | None = None
+
 DRIVEWAY_CATEGORIES = ("house", "townhouse", "garage")
 
 
@@ -3164,7 +3169,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 if net is not None and not net.paved.is_empty:
                     clear = shapely.union(clear, net.corridor(2.8))
                 sc.details.plan_houses(sc.buildings, keep_clear=clear, aerial=aerial,
-                                       route_xz=m.centre[:, [0, 2]], drivable=corridor)
+                                       route_xz=m.centre[:, [0, 2]], drivable=corridor,
+                                       palette_of=palette_fn(HOUSE_PALETTE_OF))
         if aerial is not None:
             sc.aerial |= {
                 "quality": options.aerial.quality,
