@@ -137,3 +137,31 @@ the other three are not in OSM (the merge rule keeps those).
 Licence and attribution: Microsoft Global ML Building Footprints, licensed under the Community
 Data License Agreement - Permissive, Version 2.0 (CDLA-Permissive-2.0,
 https://cdla.dev/permissive-2-0/), which allows sharing the data with that licence notice.
+
+## A small piece of a town (`town/`, used by `tests/town_piece.py` and `tests/test_town_check.py`)
+
+Walkers Line at Constable Henshaw Boulevard, Burlington, Ontario (pins (43.38795, -79.81800) ->
+(43.38975, -79.82040)): 280 m of a divided road with a signalised junction, and the streets and
+houses round it. Recorded on 2026-12-28 from what a normal build downloads, then cut down
+(1.8 MB in all). No street-level photos and no Mapillary data.
+
+| File | What | Source |
+|---|---|---|
+| `osm.json.gz` | the build's eight Overpass answers in one file (`osm_base` 2026-12-28), without `addr:*`, contact, brand and bookkeeping tags; buildings within 230 m of the route, the rest within 260 m | OpenStreetMap |
+| `hrdem_2m.tif` | ground heights on a 2 m grid (EPSG:2958), rounded to 0.02 m | NRCan HRDEM mosaic 1 m DTM |
+| `photo_near.jpg`, `photo_near_nir.jpg` | aerial photo, 0.3 m pixels in EPSG:3857 (0.22 m on the ground), and its near-infrared band at half that | Ontario GEO Imagery Data Service 2023-2027 |
+| `photo_far.jpg`, `photo_far_nir.jpg` | the same with 1.2 m pixels over a wider window | the same |
+| `lidar.xz` | 234,703 lidar points within 42 m of the route (class, x, z, height in 4 cm steps, in the track's frame) | Ontario Classified Point Cloud (Lidar-Derived), tile named in `index.json` |
+| `index.json` | the photos' corners, the frame's origin and the lidar tile | |
+
+Licences and attribution:
+- OpenStreetMap: map data (c) OpenStreetMap contributors, available under the Open Database
+  Licence (ODbL) 1.0, https://www.openstreetmap.org/copyright. `osm.json.gz` is an extract with
+  fewer tags and stays under the ODbL.
+- Heights: Contains information licensed under the Open Government Licence - Canada
+  (https://open.canada.ca/en/open-government-licence-canada). Source: Natural Resources Canada.
+- Aerial photo and lidar: Contains information licensed under the Open Government Licence -
+  Ontario (https://www.ontario.ca/page/open-government-licence-ontario). The lidar is served by
+  Natural Resources Canada (Open Government Licence - Canada).
+
+The City of Burlington's own open data is left out: its terms can be withdrawn.
