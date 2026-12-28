@@ -250,6 +250,8 @@ class AerialSource:
             h, w = min(arr.shape[0], r1 - r0), min(arr.shape[1], c1 - c0)
             out[r0 : r0 + h, c0 : c0 + w] = arr[:h, :w]
         rgb = out[..., :3]
-        if int(rgb.max()) - int(rgb.min()) < 3:  # one flat colour: no data there
+        some = rgb[::16, ::16]  # (every pixel only when a few of them look alike)
+        flat = int(some.max()) - int(some.min()) < 3
+        if flat and int(rgb.max()) - int(rgb.min()) < 3:  # one flat colour: no data there
             raise AerialError("no imagery in this area")
         return out

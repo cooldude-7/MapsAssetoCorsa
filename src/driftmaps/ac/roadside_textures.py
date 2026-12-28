@@ -19,6 +19,7 @@ from PIL import Image, ImageDraw
 
 from driftmaps.ac import tree_painters as paint
 from driftmaps.ac.model import Texture
+from driftmaps.ac.saved import saved
 from driftmaps.ac.textures import encode_png
 from driftmaps.ac.tree_textures import _fill_transparent, _Painter, encode_alpha_tested_dds
 
@@ -460,11 +461,11 @@ def roadside_atlas() -> Image.Image:
 @functools.cache
 def roadside_texture(name: str = ATLAS_NAME) -> Texture:
     """The atlas as a KN5 texture: BC3 with mipmaps that keep every band's coverage."""
-    img = roadside_atlas()
     if name.lower().endswith(".png"):
-        return Texture(name=name, data=encode_png(img))
+        return Texture(name=name, data=encode_png(roadside_atlas()))
     rects = tuple((0.0, b.y0 / SIZE[1], 1.0, b.y1 / SIZE[1]) for b in BANDS.values())
-    return Texture(name=name, data=encode_alpha_tested_dds(img, 0.5, rects))
+    return Texture(name=name, data=saved(
+        "roadside", lambda: encode_alpha_tested_dds(roadside_atlas(), 0.5, rects)))  # fmt: skip
 
 
 @functools.cache

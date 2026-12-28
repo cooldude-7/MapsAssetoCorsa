@@ -68,6 +68,8 @@ from rasterio.transform import Affine
 from rasterio.warp import transform as warp_transform
 from rasterio.windows import Window
 
+from driftmaps.rows import unique_rows
+
 __all__ = [
     "CHAINS",
     "DSM_TO_DTM",
@@ -333,10 +335,9 @@ class _Raster:
             return out
         idx = np.flatnonzero(inside)
         bi, bj = i[idx] // b, j[idx] // b
-        pairs, inv = np.unique(np.stack([bi, bj], axis=1), axis=0, return_inverse=True)
+        pairs, inv = unique_rows(np.stack([bi, bj], axis=1), return_inverse=True)
         keys = [(int(p[0]), int(p[1])) for p in pairs]
         self._ensure_blocks(keys)
-        inv = inv.ravel()
         for n, k in enumerate(keys):
             sel = idx[inv == n]
             out[sel] = self._blocks[k][i[sel] - k[0] * b, j[sel] - k[1] * b]

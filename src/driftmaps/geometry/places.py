@@ -70,6 +70,7 @@ from driftmaps.geometry import place_photo as photo
 from driftmaps.geometry.place_props import PropSet
 from driftmaps.geometry.primitives import MeshData, merge
 from driftmaps.geometry.terrain import Terrain
+from driftmaps.rows import unique_rows
 
 __all__ = [
     "PlaceContext",
@@ -329,7 +330,7 @@ class Drape:
         nrm = nrm.reshape(-1, 3)
         nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)
         key = np.round(xz.reshape(-1, 2) / 1e-4).astype(np.int64)
-        uniq, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+        _, first, inv = unique_rows(key, return_index=True, return_inverse=True)
         tri = inv.reshape(-1, 3)
         p = pos[first]
         d1, d2 = p[tri[:, 1]] - p[tri[:, 0]], p[tri[:, 2]] - p[tri[:, 0]]
@@ -354,7 +355,7 @@ def _flat(geom: shapely.Geometry, y: float, uv) -> MeshData | None:
         return None
     c = shapely.get_coordinates(shapely.get_exterior_ring(tris)).reshape(-1, 4, 2)[:, :3]
     key = np.round(c.reshape(-1, 2) / 1e-4).astype(np.int64)
-    uniq, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+    _, first, inv = unique_rows(key, return_index=True, return_inverse=True)
     xz = c.reshape(-1, 2)[first]
     tri = inv.reshape(-1, 3)
     d1, d2 = xz[tri[:, 1]] - xz[tri[:, 0]], xz[tri[:, 2]] - xz[tri[:, 0]]

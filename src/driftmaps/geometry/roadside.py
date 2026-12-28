@@ -199,6 +199,17 @@ def greenness(rgbn: np.ndarray) -> np.ndarray:
     return (n - r) / np.maximum(n + r, 1.0)
 
 
+def _row_percentile(values: np.ndarray, q: float) -> np.ndarray:
+    """`np.nanpercentile(values, 100 q, axis=1)`, which goes row by row in Python; every row has
+    a number."""
+    s = np.sort(values, axis=1)  # NaN last
+    at = q * (np.isfinite(s).sum(axis=1) - 1)
+    lo = np.floor(at).astype(np.int64)
+    rows = np.arange(len(s))
+    a, b = s[rows, lo], s[rows, np.ceil(at).astype(np.int64)]
+    return a + (b - a) * (at - lo)
+
+
 def rough_cards(site: Rough, seed: str) -> tuple[Cards, np.ndarray, dict[str, float]]:
     """Cards of long grass on the unmown ground beside the roads (module notes), points all
     over that ground near the pavement (`grass_mats`), and counts."""
@@ -242,7 +253,7 @@ def rough_cards(site: Rough, seed: str) -> tuple[Cards, np.ndarray, dict[str, fl
         ok = np.isfinite(d)
         n_low = ok.sum(axis=1)
         h = np.where(ok, np.append(site.low[1], 0.0)[i], np.nan)
-        top[n_low > 0] = np.nanpercentile(h[n_low > 0], 85, axis=1)
+        top[n_low > 0] = _row_percentile(h[n_low > 0], 0.85)
     green, bare = np.full(len(p), np.nan), np.zeros(len(p), bool)
     reach = np.full(len(p), MAT_REACH_M)
     if site.photo is not None:

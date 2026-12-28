@@ -156,6 +156,7 @@ _OFFLINE_ACTIONS = ("download", "cancel", "delete")
 _SWITCHES = ("use_mapillary", "check_updates")
 UPDATE_WAIT_S = 4.0  # GET /api/update waits this long for the start-up check
 AFTER_UPDATE_REOPEN_S = 15.0  # after an update, open the page unless the old tab came back
+PAINT_AHEAD_S = 5.0  # after the start: the page comes first
 
 MAP_SERVERS_MESSAGE = "Couldn't reach the map servers - check your internet and try again."
 STALE_MAP_WARNING = (
@@ -1708,6 +1709,17 @@ def _setup_logging(data_dir: Path) -> None:
     root._driftmaps_app = True  # type: ignore[attr-defined]
 
 
+def _paint_ahead(app: App) -> None:
+    """Paint the textures every track has while the user looks at the map: the first build after
+    an update would spend most of a minute on them."""
+    try:
+        from driftmaps.build import paint_ahead
+
+        paint_ahead(app.settings.cache_dir, app.monitor.suggestion().level)
+    except Exception:  # noqa: BLE001 - the build paints them itself
+        log.warning("couldn't paint the textures ahead", exc_info=True)
+
+
 def run(
     port: int | None = None,
     open_browser: bool = True,
@@ -1753,6 +1765,9 @@ def run(
     elif open_browser:
         threading.Timer(0.3, webbrowser.open, args=(url,)).start()
     app.updater.start_background_check()
+    ahead = threading.Timer(PAINT_AHEAD_S, _paint_ahead, args=(app,))
+    ahead.daemon = True
+    ahead.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -85,6 +85,8 @@ from scipy.spatial import cKDTree
 
 from driftmaps.geo.aerial import AerialError, AerialSource, to_mercator
 from driftmaps.geo.project import LocalProjection
+from driftmaps.parallel import on_threads
+from driftmaps.rows import unique_rows
 
 __all__ = [
     "AerialGround",
@@ -218,6 +220,7 @@ class AerialGround:
         self.waited = 0.0  # seconds spent on downloads (`_waited`)
         self._blocks: OrderedDict[tuple[float, int, int], np.ndarray | None] = OrderedDict()
         self._lock = threading.Lock()
+        self._busy: dict[tuple[float, int, int], threading.Event] = {}  # being read right now
         self.probe_res = 0.2 if self.o.quality == "high" else 0.4
 
     # -- blocks -----------------------------------------------------------------------------
@@ -243,7 +246,7 @@ class AerialGround:
     def _keys(self, xz: np.ndarray, level: float) -> np.ndarray:
         mx, my = self._merc(np.asarray(xz, float).reshape(-1, 2))
         e = self._extent(level)
-        return np.unique(np.stack([np.floor(mx / e), np.floor(my / e)], 1).astype(np.int64), axis=0)
+        return unique_rows(np.stack([np.floor(mx / e), np.floor(my / e)], 1).astype(np.int64))
 
     def _bbox(self, level: float, bx: int, by: int) -> tuple[float, float, float, float]:
         e = self._extent(level)
@@ -251,10 +254,28 @@ class AerialGround:
 
     def _get(self, level: float, bx: int, by: int) -> np.ndarray | None:
         key = (level, bx, by)
-        with self._lock:
-            if key in self._blocks:
-                self._blocks.move_to_end(key)
-                return self._blocks[key]
+        while True:
+            with self._lock:
+                if key in self._blocks:
+                    self._blocks.move_to_end(key)
+                    return self._blocks[key]
+                other = self._busy.get(key)
+                if other is None:
+                    self._busy[key] = threading.Event()
+                    break
+            other.wait()  # another thread reads this block: take its copy
+        try:
+            img = self._read(level, bx, by)
+            with self._lock:
+                self._blocks[key] = img
+                while len(self._blocks) > MAX_BLOCKS:
+                    self._blocks.popitem(last=False)
+            return img
+        finally:
+            with self._lock:
+                self._busy.pop(key).set()
+
+    def _read(self, level: float, bx: int, by: int) -> np.ndarray | None:
         asked, t0 = self.src.requests + self.src.failures, time.monotonic()
         try:
             px = self.block_px(level)
@@ -264,10 +285,6 @@ class AerialGround:
             self.failed += 1
         if self.src.requests + self.src.failures != asked:  # not from the cache
             self._waited(time.monotonic() - t0)
-        with self._lock:
-            self._blocks[key] = img
-            while len(self._blocks) > MAX_BLOCKS:
-                self._blocks.popitem(last=False)
         return img
 
     def prefetch(self, xz: np.ndarray, res: float) -> None:
@@ -349,18 +366,27 @@ class AerialGround:
         step = e / self.block_px(level)
         mx, my = self._merc(xz)
         bx, by = np.floor(mx / e).astype(np.int64), np.floor(my / e).astype(np.int64)
-        keys, inv = np.unique(np.stack([bx, by], 1), axis=0, return_inverse=True)
-        inv = inv.reshape(-1)
-        for n, (i, j) in enumerate(keys.tolist()):
+        keys, inv = unique_rows(np.stack([bx, by], 1), return_inverse=True)
+
+        def fill(n: int) -> None:
+            i, j = keys[n].tolist()
             img = self._get(level, i, j)
             if img is None:
-                continue
+                return
             sel = np.flatnonzero(inv == n)
             col = (mx[sel] - i * e) / step - 0.5
             row = ((j + 1) * e - my[sel]) / step - 0.5
             for k in range(4):
                 out[sel, k] = map_coordinates(img[..., k], [row, col], order=1, mode="nearest",
                                               output=np.float64)  # fmt: skip
+
+        px = self.block_px(level)
+        if len(keys) > 2 and all(self.src.have(self._bbox(level, *k), px, px)
+                                 for k in keys.tolist()):  # fmt: skip
+            on_threads(fill, range(len(keys)))
+        else:  # (downloads one by one: `_waited` adds their times up)
+            for n in range(len(keys)):
+                fill(n)
         return out
 
     # -- what the build asks for --------------------------------------------------------------
@@ -394,8 +420,8 @@ class AerialGround:
         for level, idx in sorted(by_level.items()):
             self.prefetch(np.concatenate([jobs[n].corners() for n in idx]), level)
             order = sorted(idx, key=lambda n: (round(jobs[n].o[0] / 800), jobs[n].o[1]))
-            for n in order:
-                out[n] = self.rect(jobs[n])
+            for n, img in zip(order, on_threads(self.rect, [jobs[n] for n in order]), strict=True):
+                out[n] = img
         return out
 
     def squares(self, jobs: Sequence[tuple[float, float, float, int]]) -> list[np.ndarray | None]:

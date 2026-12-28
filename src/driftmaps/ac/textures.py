@@ -116,6 +116,7 @@ _ALPHA_W0 = np.array([1, 0, 6 / 7, 5 / 7, 4 / 7, 3 / 7, 2 / 7, 1 / 7], dtype=np.
 
 # Blocks per encoder batch; bounds peak memory (~16 MB of temporaries per 16k blocks).
 _BATCH_BLOCKS = 16384
+_INDEX_AT = np.array([1, 3, 2, 0])  # palette index at 0, 1/3, 2/3 and 1 of the way to colour 0
 
 
 # ---------------------------------------------------------------------------------------------
@@ -551,12 +552,18 @@ def _nearest_colour(
     px: np.ndarray, d0: np.ndarray, d1: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """Best 4-colour palette index per texel, and the summed squared error per block."""
-    w = _COLOR_W0[None, :, None]
-    palette = w * d0[:, None, :] + (1.0 - w) * d1[:, None, :]  # (n, 4, 3)
-    dist = ((px[:, :, None, :] - palette[:, None, :, :]) ** 2).sum(-1)  # (n, 16, 4)
-    idx = dist.argmin(-1)
-    err = np.take_along_axis(dist, idx[..., None], -1)[..., 0].sum(1)
-    return idx, err
+    # The four colours lie on a line, a third of the way apart: the nearest one is the texel's
+    # place along it, rounded.
+    line = d0 - d1
+    span = np.einsum("nc,nc->n", line, line)
+    at = np.einsum("nkc,nc->nk", px - d1[:, None, :], line)
+    at /= np.where(span > 0, span, 1.0)[:, None]
+    step = np.clip(np.rint(3.0 * at), 0.0, 3.0).astype(np.int64)
+    step[span <= 0] = 3
+    idx = _INDEX_AT[step]
+    w = _COLOR_W0[idx][..., None]
+    off = px - (w * d0[:, None, :] + (1.0 - w) * d1[:, None, :])
+    return idx, np.einsum("nkc,nkc->n", off, off)
 
 
 def _principal_endpoints(px: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

@@ -90,6 +90,7 @@ from driftmaps.geometry.street_items import (
     highway_rank,
 )
 from driftmaps.geometry.streetscape import SIDEWALK_LOCAL_M, section_lift, section_width
+from driftmaps.rows import unique_rows
 
 __all__ = [
     "CORNER_RADIUS_M",
@@ -444,11 +445,12 @@ class HeightField:
             near = np.flatnonzero(np.all((p.max(axis=0) >= box[:, 0] - self.REACH_M)
                                          & (p.min(axis=0) <= box[:, 1] + self.REACH_M), axis=1))
         for o in (self.owners[i] for i in near):
-            d, h = o.project(p, self.REACH_M)
+            i = np.flatnonzero(o.near(p, self.REACH_M))
+            d, h = o.project(p[i], self.REACH_M)
             ok = np.isfinite(d) & np.isfinite(h)
-            w = np.where(ok, 1.0 / (np.where(ok, d, 0.0) + 0.2) ** 3, 0.0)
-            num += w * np.where(ok, h, 0.0)
-            den += w
+            w = 1.0 / (d[ok] + 0.2) ** 3
+            num[i[ok]] += w * h[ok]
+            den[i[ok]] += w
         for z in self.planes:
             d = z.distance(p)
             ok = d < self.REACH_M
@@ -518,11 +520,14 @@ def triangulate(
         shapely.prepare(poly)
         boxes = boxes[shapely.intersects(poly, boxes)]
         inside = shapely.contains_properly(poly, boxes)
-        pieces = list(boxes[inside]) + list(shapely.intersection(boxes[~inside], poly))
-        pieces = [q for piece in pieces for q in _polygons(piece, 1e-6)]
-        if not pieces:
+        pieces = np.concatenate([boxes[inside], shapely.intersection(boxes[~inside], poly)])
+        if (shapely.get_type_id(pieces) == 3).all():
+            pieces = pieces[shapely.area(pieces) > 1e-6]
+        else:
+            pieces = np.array([q for piece in pieces for q in _polygons(piece, 1e-6)], object)
+        if not len(pieces):
             continue
-        tris = shapely.get_parts(shapely.constrained_delaunay_triangles(np.array(pieces)))
+        tris = shapely.get_parts(shapely.constrained_delaunay_triangles(pieces))
         tris = tris[shapely.get_type_id(tris) == 3]
         if not len(tris):
             continue
@@ -532,10 +537,10 @@ def triangulate(
         return np.zeros((0, 2)), np.zeros((0, 3), np.int64)
     t = np.concatenate(tri_xy)
     key = np.round(t.reshape(-1, 2) / 1e-5).astype(np.int64)
-    uniq, inv = np.unique(key, axis=0, return_inverse=True)
+    uniq, inv = unique_rows(key, return_inverse=True)
     verts = np.zeros((len(uniq), 2))
-    np.add.at(verts, inv.reshape(-1), t.reshape(-1, 2))
-    counts = np.bincount(inv.reshape(-1), minlength=len(uniq))
+    np.add.at(verts, inv, t.reshape(-1, 2))
+    counts = np.bincount(inv, minlength=len(uniq))
     verts /= counts[:, None]
     tri = inv.reshape(-1, 3)
     # The AC normal's Y is -(cross product in (x, z)): make it positive (facing up).
@@ -559,12 +564,43 @@ def mesh_polygon(
 ) -> MeshData | None:
     """The polygon(s) as an up-facing mesh on `height_fn` (+ `lift`), planar UVs; `seg_m`:
     the longest boundary edge."""
-    verts, tri = triangulate(geom, cell_m, seg_m)
+    return mesh_polygons([geom], height_fn, cell_m=cell_m, uv_tile_m=[uv_tile_m], lift=lift,
+                         seg_m=seg_m)[0]  # fmt: skip
+
+
+def mesh_polygons(
+    geoms: Sequence[shapely.Geometry],
+    height_fn: Callable[[np.ndarray], np.ndarray],
+    *,
+    cell_m: float,
+    uv_tile_m: Sequence[float],
+    lift: float = 0.0,
+    seg_m: float = 1.5,
+) -> list[MeshData | None]:
+    """`mesh_polygon` of each, with one question to `height_fn` for all of them: a town has
+    tens of thousands of small pieces of curb, and asking for each took most of the time."""
+    flat = [_used_triangles(*triangulate(g, cell_m, seg_m)) for g in geoms]
+    ends = np.cumsum([len(v) for v, _ in flat])
+    if not len(ends) or not ends[-1]:
+        return [None] * len(flat)
+    ys = np.split(np.asarray(height_fn(np.concatenate([v for v, _ in flat])), np.float64) + lift,
+                  ends[:-1])  # fmt: skip
+    return [_mesh_at(v, y, t, uv)
+            for (v, t), y, uv in zip(flat, ys, uv_tile_m, strict=True)]  # fmt: skip
+
+
+def _used_triangles(verts: np.ndarray, tri: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The triangles with only the vertices they use."""
+    used = np.unique(tri)
+    return verts[used], np.searchsorted(used, tri)
+
+
+def _mesh_at(
+    verts: np.ndarray, y: np.ndarray, tri: np.ndarray, uv_tile_m: float
+) -> MeshData | None:
+    """The flat triangles at the heights `y`; a vertex without one takes its neighbour's."""
     if not len(tri):
         return None
-    used = np.unique(tri)
-    verts, tri = verts[used], np.searchsorted(used, tri)
-    y = np.asarray(height_fn(verts), np.float64) + lift
     if not np.isfinite(y).all():
         bad = ~np.isfinite(y)
         good = np.flatnonzero(~bad)
@@ -597,11 +633,10 @@ def boundary_points(mesh: MeshData, spacing_m: float = 1.0) -> np.ndarray:
     e = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
     pos = mesh.positions
     key = np.round(pos[:, [0, 2]] / 1e-5).astype(np.int64)
-    _, vid = np.unique(key, axis=0, return_inverse=True)
-    vid = vid.reshape(-1)
+    _, vid = unique_rows(key, return_inverse=True)
     ee = np.sort(vid[e], axis=1)
-    _, inv, counts = np.unique(ee, axis=0, return_inverse=True, return_counts=True)
-    open_edges = ee[counts[inv.reshape(-1)] == 1]
+    _, inv, counts = unique_rows(ee, return_inverse=True, return_counts=True)
+    open_edges = ee[counts[inv] == 1]
     if not len(open_edges):
         return np.zeros((0, 3))
     first = np.zeros(vid.max() + 1, np.int64)
@@ -2249,6 +2284,7 @@ def urban_section_meshes(
     if mouths is not None and not mouths.is_empty:
         cut = mouths.buffer(CURB_CUT_TRANSITION_M, cap_style="flat", join_style="mitre")
         split_at = mouths
+    polys: list[tuple[str, shapely.Polygon]] = []
     for name, key, _ in sts.BANDS:
         geom = net.urban_bands.get(name)
         if geom is None or geom.is_empty:
@@ -2262,15 +2298,14 @@ def urban_section_meshes(
                 (inside, near.difference(split_at)),
                 (inside, near.intersection(split_at)),
             ]
-        for k, g in pieces:
-            for poly in _polygons(g, MIN_PIECE_M2):
-                mesh = mesh_polygon(
-                    poly, fn, cell_m=options.cell_m, uv_tile_m=1.5 if k == "sidewalk" else 2.0,
-                    seg_m=sts.BAND_SEG_M,
-                )  # fmt: skip
-                if mesh is not None:
-                    batch.add(k, mesh)
-                    meshes.append(mesh)
+        polys += [(k, poly) for k, g in pieces for poly in _polygons(g, MIN_PIECE_M2)]
+    for (k, _), mesh in zip(polys, mesh_polygons(
+        [p for _, p in polys], fn, cell_m=options.cell_m, seg_m=sts.BAND_SEG_M,
+        uv_tile_m=[1.5 if k == "sidewalk" else 2.0 for k, _ in polys],
+    ), strict=True):  # fmt: skip
+        if mesh is not None:
+            batch.add(k, mesh)
+            meshes.append(mesh)
     return batch.pieces(), meshes
 
 
@@ -3578,7 +3613,7 @@ def build_driveways(
         w = _smoothstep(d / 1.0)  # 0 over a road's shoulder: the road's own height there
         # ... but behind a curbed road's sidewalk the sidewalk's, 0.2 m above the road: the
         # driveway began in a dip that deep, with the ground standing over it.
-        w = np.where(shapely.distance(section, shapely.points(xz)) < 1.0, 1.0, w)
+        w = np.where(shapely.dwithin(section, shapely.points(xz), 1.0), 1.0, w)
         lift = DRIVEWAY_SHOULDER_LIFT_M + (DRIVEWAY_LIFT_M - DRIVEWAY_SHOULDER_LIFT_M) * w
         return g0 + (g - g0) * w + lift
 
@@ -3591,11 +3626,13 @@ def build_driveways(
     for d in drives:
         poly = d.polygon.difference(cut) if not cut.is_empty else d.polygon
         poly = _union([p for p in _polygons(poly, 0.5)])
-        if poly.is_empty:
-            continue
-        d.polygon = poly
-        res.driveways.append(d)
-        mesh = mesh_polygon(poly, height, cell_m=3.0, uv_tile_m=2.0 if d.rural else 4.0, seg_m=3.0)
+        if not poly.is_empty:
+            d.polygon = poly
+            res.driveways.append(d)
+    paved = mesh_polygons([d.polygon for d in res.driveways], height, cell_m=3.0, seg_m=3.0,
+                          uv_tile_m=[2.0 if d.rural else 4.0 for d in res.driveways])  # fmt: skip
+    for d, mesh in zip(res.driveways, paved, strict=True):
+        poly = d.polygon
         batch.add("gravel" if d.rural else "asphalt", mesh)
         if d.road == -1:
             near_seg = seg_tree.query_ball_point(d.mouth, 25.0)

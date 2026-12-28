@@ -536,7 +536,8 @@ def _lamps(
     for k in todo[np.argsort(-tops[todo], kind="stable")]:  # the lamp before a signal below it
         mem = order[start[k] : start[k + 1]]
         q = p[mem]
-        if any(math.dist(q[:, :2].mean(0), g.xz) < 3.5 for g in out):
+        middle = q[:, :2].mean(0).tolist()
+        if any(math.dist(middle, g.xz) < 3.5 for g in out):
             used[idx[mem]] = True
             continue
         got = _on_post(q, cloud, plan, road_tree, o)

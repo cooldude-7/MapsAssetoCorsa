@@ -115,7 +115,9 @@ from driftmaps.ac.model import (
     Texture,
     TextureMapping,
 )
+from driftmaps.ac.roadside_textures import roadside_texture
 from driftmaps.ac.rounding import round_vertices
+from driftmaps.ac.saved import keep_in, saved
 from driftmaps.ac.scene import (
     DECAL_FLAGS,
     HIDDEN_WALL_FLAGS,
@@ -393,6 +395,7 @@ from driftmaps.geometry.warrants import (
 )
 from driftmaps.graphics import csp
 from driftmaps.graphics.csp import summary as graphics_summary
+from driftmaps.parallel import on_threads
 
 __all__ = [
     "BuildOptions",
@@ -1465,7 +1468,7 @@ def _texture_name(stem: str, ext: str) -> str:
 @functools.cache
 def _texture_data(name: str) -> bytes:
     stem = name.rsplit(".", 1)[0]
-    return kn5_texture(name, _IMAGES[stem](), "BC1", mipmaps=True).data
+    return saved(f"ground {name}", lambda: kn5_texture(name, _IMAGES[stem](), "BC1").data)
 
 
 def _texture(name: str) -> Texture:
@@ -1481,8 +1484,19 @@ BUILDING_ATLAS = "dm_buildings.dds"
 @functools.cache
 def _atlas(name: str, wall_px: int = 1024) -> Texture:
     if name == TREE_ATLAS:
-        return tree_atlas_texture(name)
-    return building_atlas_texture(name, wall_px)
+        return Texture(name, saved(f"trees {name}", lambda: tree_atlas_texture(name).data))
+    return Texture(name, saved(f"walls {name} {wall_px}",
+                               lambda: building_atlas_texture(name, wall_px).data))  # fmt: skip
+
+
+def paint_ahead(cache_dir: Path | None, detail: str = "normal") -> None:
+    """Paint and save the textures every track has (`ac.saved`), before a build needs them."""
+    keep_in(cache_dir)
+    for stem in _IMAGES:
+        _texture(_texture_name(stem, ".png"))
+    _atlas(TREE_ATLAS)
+    _atlas(BUILDING_ATLAS, detail_levels.wall_texture_px(detail))
+    roadside_texture()
 
 
 FURNITURE_ATLAS = "dm_furniture.dds"  # signs, poles, lights (BC1; street names drawn per track)
@@ -1537,21 +1551,30 @@ _URBAN_MESHES = (
 _NETWORK_PREFIXES = tuple(sorted({prefix for prefix, *_ in NETWORK_MATERIALS.values()}))
 
 
-def _aerial_material(scene: Scene, name: str, tile, detail: bool) -> int:
-    """The material of one aerial tile: `ksMultilayer` (photo + masked detail) or plain
+def _aerial_dds(tile) -> tuple[bytes, bytes | None]:
+    """A tile's photo and its detail mask, compressed."""
+    mask = tile.mask
+    return (encode_dds(Image.fromarray(tile.rgb, "RGB"), "BC1", True),
+            None if mask is None else encode_dds(
+                Image.fromarray(mask[..., :3], "RGB"), "BC1", True, srgb=False))  # fmt: skip
+
+
+def _aerial_material(scene: Scene, name: str, tile, detail: bool, dds: tuple) -> int:
+    """The material of one aerial tile, compressed as `dds` (`_aerial_dds`): `ksMultilayer`
+    (photo + masked detail) or plain
     `ksPerPixel` (`geometry.aerial_ground` module notes)."""
     tex = f"{name}.dds"
-    scene.textures[tex] = Texture(tex, encode_dds(Image.fromarray(tile.rgb, "RGB"), "BC1", True))
+    scene.textures[tex] = Texture(tex, dds[0])
     if not (detail and tile.mask is not None):
         scene.materials.append(ks_per_pixel(name, tex))
         return len(scene.materials) - 1
     mask = f"{name}_m.dds"
-    scene.textures[mask] = Texture(
-        mask, encode_dds(Image.fromarray(tile.mask[..., :3], "RGB"), "BC1", True, srgb=False)
-    )
-    for d, img in detail_textures().items():
-        scene.textures.setdefault(f"dm_detail_{d}.dds", Texture(f"dm_detail_{d}.dds",
-                                  encode_dds(img, "BC1", True)))  # fmt: skip
+    scene.textures[mask] = Texture(mask, dds[1])
+    for d in ("grass", "dirt", "gravel"):
+        if f"dm_detail_{d}.dds" not in scene.textures:
+            scene.textures[f"dm_detail_{d}.dds"] = Texture(f"dm_detail_{d}.dds", saved(
+                f"detail {d}", lambda d=d: encode_dds(detail_textures()[d], "BC1", True)
+            ))  # fmt: skip
     mult = {k: tile.size / v for k, v in AERIAL_DETAIL_M.items()}
     scene.materials.append(
         Material(
@@ -1589,6 +1612,8 @@ def _drape_meshes(scene: Scene, terrain: Terrain, drape: DrapePlan, mats: dict, 
     imagery keeps the painted grass or dirt. Returns tile number -> material index."""
     used: dict[int, int] = {}
     shared: dict[int, int] = {}  # free roam: one photo under two tiles, one material
+    photos = {id(t.rgb): t for t in reversed(drape.tiles) if t.rgb is not None}
+    packed = dict(zip(photos, on_threads(_aerial_dds, photos.values()), strict=True))
     for n, tile in enumerate(drape.tiles):
         far = tile.band == "C"
         flags = {"cast_shadows": False, "lod_out": FAR_LOD_OUT_M} if far else {}
@@ -1598,7 +1623,8 @@ def _drape_meshes(scene: Scene, terrain: Terrain, drape: DrapePlan, mats: dict, 
             mat = shared.get(id(tile.rgb))
             if mat is None:
                 detail = not far or tile.mask is not None
-                mat = _aerial_material(scene, f"dm_aer{tile.band}{n:03d}", tile, detail)
+                mat = _aerial_material(scene, f"dm_aer{tile.band}{n:03d}", tile, detail,
+                                       packed.pop(id(tile.rgb)))  # fmt: skip
                 shared[id(tile.rgb)] = mat
             used[n] = mat
         for dirt in (False, True):
@@ -3621,6 +3647,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     if drift-maps made it (or `options.force`); otherwise `TrackFolderError` is raised before
     anything is built."""
     options = options or BuildOptions()
+    keep_in(options.cache_dir)
     t0 = time.perf_counter()
     track_id = validate_track_id(options.track_id or make_track_id(options.name))
     out_dir = Path(out_dir)

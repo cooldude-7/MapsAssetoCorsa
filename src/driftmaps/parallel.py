@@ -1,8 +1,10 @@
-"""Threads for downloads that stop when the build is cancelled."""
+"""Threads that stop when the build is cancelled: for downloads, and for the work numpy and GEOS
+do without holding Python up."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import os
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
@@ -20,3 +22,16 @@ def pool(workers: int) -> Iterator[ThreadPoolExecutor]:
         ex.shutdown(wait=isinstance(e, Exception), cancel_futures=True)
         raise
     ex.shutdown()
+
+
+WORKERS = max(1, min(8, os.cpu_count() or 1))
+
+
+def on_threads[T, R](fn: Callable[[T], R], items: Iterable[T]) -> list[R]:
+    """`[fn(x) for x in items]`, several at a time. Only for `fn`s that spend their time in numpy
+    or GEOS calls on whole arrays: Python itself runs one thread at a time."""
+    items = list(items)
+    if len(items) < 2 or WORKERS < 2:
+        return [fn(x) for x in items]
+    with pool(min(WORKERS, len(items))) as ex:
+        return list(ex.map(fn, items))

@@ -23,6 +23,7 @@ import numpy as np
 import shapely
 from scipy.spatial import cKDTree
 
+from driftmaps.geometry.clip import local_parts
 from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tangents, merge
 
 __all__ = ["drape_paint", "step_faces", "terrain_patches"]
@@ -192,7 +193,8 @@ def terrain_patches(
     old points and, from M on, the new ones."""
     if hole.is_empty or not len(removed):
         return None
-    rest = shapely.get_parts(shapely.difference(shapely.polygons(points[removed]), hole))
+    lost = shapely.polygons(points[removed])
+    rest = shapely.get_parts(shapely.difference(lost, local_parts(hole, lost)))
     rest = rest[(shapely.get_type_id(rest) == 3) & (shapely.area(rest) > GAP_MIN_M2)]
     if not len(rest):
         return None

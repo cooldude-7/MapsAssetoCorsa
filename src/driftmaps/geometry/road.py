@@ -491,7 +491,7 @@ class RoadModel:
         pos = self.centre[i] + t * (self.centre[i + 1] - self.centre[i])
         fwd = (1 - t) * self.forward[i] + t * self.forward[i + 1]
         fwd /= np.linalg.norm(fwd)
-        left = np.cross(WORLD_UP, fwd)
+        left = np.array([fwd[2], 0.0, -fwd[0]])  # up x forward
         return pos, fwd, left / np.linalg.norm(left)
 
     def interp(self, values: np.ndarray, s: float) -> float:
@@ -697,12 +697,29 @@ def _strip(
     return MeshData(p[used], normals[used], uvs[used], tangents[used], np.searchsorted(used, tris))
 
 
+class _Columns:
+    """`road_columns` of one model, each offset worked out once: every 100 m chunk of the road
+    asks for the whole length of the same lines."""
+
+    def __init__(self, model: RoadModel) -> None:
+        self.model = model
+        self.done: dict[bytes, np.ndarray] = {}
+
+    def __call__(self, offsets: npt.ArrayLike) -> np.ndarray:
+        off = np.asarray(offsets, np.float64)
+        key = off.tobytes()
+        if key not in self.done:
+            self.done[key] = road_columns(self.model, off)
+        return self.done[key]
+
+
 def _lines(
-    model: RoadModel, centres: list[np.ndarray], width: float, i0: int, i1: int, keep: np.ndarray
-) -> list[MeshData]:
+    model: RoadModel, columns: _Columns, centres: list[np.ndarray], width: float,
+    i0: int, i1: int, keep: np.ndarray,
+) -> list[MeshData]:  # fmt: skip
     out = []
     for c in centres:
-        cols = [road_columns(model, c + width / 2), road_columns(model, c - width / 2)]
+        cols = [columns(c + width / 2), columns(c - width / 2)]
         u = [np.zeros(len(model)), np.ones(len(model))]
         m = _strip(cols, model, i0, i1, u, 1.0, PAINT_LIFT_M, keep)
         if m is not None:
@@ -759,6 +776,7 @@ def build_road_meshes(
     keep_c = mask("centre") & shown
     fracs = np.linspace(1.0, -1.0, lateral_segments + 1)
     road_cols = [road_columns(model, f * hw) for f in fracs]
+    columns = _Columns(model)
     left_outer = road_columns(model, outer)
     right_outer = road_columns(model, -outer)
     urban_st = None
@@ -824,7 +842,8 @@ def build_road_meshes(
                     side = keep_el if float(np.mean(ln.offset)) > 0 else keep_er
                 else:
                     side = keep_c
-                part = _lines(model, [ln.offset], ln.width, i0, i1, ln.keep & side)
+                shown_here = ln.keep & side
+                part = _lines(model, columns, [ln.offset], ln.width, i0, i1, shown_here)
                 by_colour = {"white": w_parts, "green": g_parts}
                 by_colour.get(ln.colour, y_parts).extend(part)
             white.append(_merge(w_parts))
@@ -832,15 +851,16 @@ def build_road_meshes(
             yellow.append(_merge(y_parts))
             continue
         if edge_lines:
-            w_parts += _lines(model, [edge_off], EDGE_LINE_WIDTH_M, i0, i1, keep_el)
-            w_parts += _lines(model, [-edge_off], EDGE_LINE_WIDTH_M, i0, i1, keep_er)
+            w_parts += _lines(model, columns, [edge_off], EDGE_LINE_WIDTH_M, i0, i1, keep_el)
+            w_parts += _lines(model, columns, [-edge_off], EDGE_LINE_WIDTH_M, i0, i1, keep_er)
         if white_centre_keep is not None:
             w_parts += _lines(
-                model, [np.zeros(len(model))], CENTRE_LINE_WIDTH_M, i0, i1, white_centre_keep
-            )
+                model, columns, [np.zeros(len(model))], CENTRE_LINE_WIDTH_M, i0, i1,
+                white_centre_keep,
+            )  # fmt: skip
         white.append(_merge(w_parts))
         y_parts = (
-            _lines(model, yellow_centres, CENTRE_LINE_WIDTH_M, i0, i1, seg_centre)
+            _lines(model, columns, yellow_centres, CENTRE_LINE_WIDTH_M, i0, i1, seg_centre)
             if yellow_centres
             else []
         )

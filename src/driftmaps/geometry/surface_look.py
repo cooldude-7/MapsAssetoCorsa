@@ -156,10 +156,14 @@ def cut_mesh(
     lost: set[int] = set()
     cen = p[cross].mean(axis=1)
     cell = np.floor(cen / cell_m).astype(np.int64)
+    column, strip = None, region  # (a town's outline is cut into columns first)
     for c in np.unique(cell, axis=0):
         own = cross[np.all(cell == c, axis=1)]
         a, b = p[own].reshape(-1, 2).min(0) - 0.5, p[own].reshape(-1, 2).max(0) + 0.5
-        near = clip_box(region, *a, *b)
+        if c[0] != column:
+            column, whole = c[0], p[cross[cell[:, 0] == c[0]]].reshape(-1, 2)
+            strip = clip_box(region, *(whole.min(0) - 1.0), *(whole.max(0) + 1.0))
+        near = clip_box(strip, *a, *b)
         if near.is_empty:
             whole_out[own] = True
             continue

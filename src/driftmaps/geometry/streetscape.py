@@ -468,18 +468,25 @@ def band_heights(
     offs, lifts = section_offsets(sidewalk_m)
     o3, o4 = float(offs[3]), float(offs[4])
     l4 = float(lifts[4])
-    edge = base.boundary
-    shapely.prepare(edge)
-    if mouths is not None and not mouths.is_empty:
-        shapely.prepare(mouths)
+    # The edge as single segments in a tree: a town's outline has 100,000 of them, and measuring
+    # to all of it from every vertex took a minute.
+    lines = shapely.get_parts(base.boundary)
+    xy, k = shapely.get_coordinates(lines, return_index=True)
+    same = k[1:] == k[:-1]
+    segs = shapely.linestrings(np.stack([xy[:-1][same], xy[1:][same]], axis=1))
+    tree = shapely.STRtree(segs)
+    cuts = shapely.get_parts(mouths) if mouths is not None else np.zeros(0, object)
+    cut_tree = shapely.STRtree(cuts)
 
     def fn(xz: np.ndarray) -> np.ndarray:
         xz = np.asarray(xz, np.float64).reshape(-1, 2)
         pts = shapely.points(xz)
-        d = shapely.distance(edge, pts)
+        d = np.full(len(pts), np.nan)
+        if len(segs):
+            d = shapely.distance(segs[tree.nearest(pts)], pts)
         lift = section_lift(d, sidewalk_m)
-        if mouths is not None and not mouths.is_empty:
-            away = shapely.distance(mouths, pts)
+        if len(cuts):
+            away = shapely.distance(cuts[cut_tree.nearest(pts)], pts)
             cut = 1.0 - np.clip(away / max(transition_m, 1e-3), 0.0, 1.0)
             ramp = DEPRESSED_CURB_M + (l4 - DEPRESSED_CURB_M) * np.clip((d - o3) / (o4 - o3), 0, 1)
             low = np.where(d <= o3, np.minimum(lift, DEPRESSED_CURB_M), ramp)

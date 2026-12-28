@@ -1048,6 +1048,7 @@ def conflate(
     base_tier = next((k for k, row in enumerate(polys) if any(p is not None for p in row)), 0)
     for t_idx, (tier, row) in enumerate(zip(tiers, polys, strict=True)):
         tier_start = len(kept)
+        boxes = np.empty((len(tier), 4))  # of this tier's kept ones
         tree = shapely.STRtree(kept_poly) if kept_poly else None
         for fp, p in zip(tier, row, strict=True):
             if p is None or p.area <= 0:
@@ -1061,7 +1062,10 @@ def conflate(
                     if inter > 0:
                         hits.append((int(j), q, inter))
             # ... and against this tier's own earlier footprints (duplicates only)
-            for k in range(tier_start, len(kept)):
+            x0, y0, x1, y1 = p.bounds
+            b = boxes[: len(kept) - tier_start]
+            near = (b[:, 0] <= x1) & (b[:, 2] >= x0) & (b[:, 1] <= y1) & (b[:, 3] >= y0)
+            for k in (np.flatnonzero(near) + tier_start).tolist():
                 q = kept_poly[k]
                 if q.intersects(p):
                     inter = shapely.intersection(p, q).area
@@ -1124,6 +1128,7 @@ def conflate(
                     needs_lidar.add(len(kept))
             if geom is not p or (fp.lidar and regularize_lidar):
                 changed_geom.add(len(kept))
+            boxes[len(kept) - tier_start] = geom.bounds
             kept.append(fp)
             kept_poly.append(geom)
 

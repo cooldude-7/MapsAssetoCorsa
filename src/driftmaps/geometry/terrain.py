@@ -41,6 +41,7 @@ import numpy as np
 import shapely
 from scipy.spatial import Delaunay, cKDTree
 
+from driftmaps.geometry.clip import local_parts
 from driftmaps.geometry.primitives import MeshData, compute_tangents
 from driftmaps.geometry.road import RoadModel, footprint_polygon
 from driftmaps.geometry.seams import terrain_patches
@@ -468,10 +469,10 @@ def build_terrain(
     # middle of the road does not meet the hole at all, and the ground stays there.
     hole = shapely.set_precision(hole, HOLE_GRID_M)
     if not hole.is_empty:
-        shapely.prepare(hole)
         polys = shapely.polygons(pts[simplices])
-        touch = np.flatnonzero(shapely.intersects(hole, polys))
-        over = shapely.area(shapely.intersection(hole, polys[touch]))
+        near = local_parts(hole, polys)
+        touch = np.flatnonzero(shapely.intersects(near, polys))
+        over = shapely.area(shapely.intersection(near[touch], polys[touch]))
         keep[touch[over > ON_ROAD_M2]] = False
     edge_len = np.max(
         [
