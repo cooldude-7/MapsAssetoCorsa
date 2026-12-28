@@ -668,7 +668,7 @@ def lay_out(
                 continue
             d = _station_at(lg, o, axis, t_stop)
             over = 0.0 if d is None else d + STOP_BAR_WIDTH_M - lg.length
-            if arm.crosswalk is None and 0.0 < over < 1.0 and len(arm.legs) == 1:
+            if arm.crosswalk is None and 0.0 < over < 1.7 and len(arm.legs) == 1:
                 d, t_stop = d - over, t_stop - over  # a short street: a little nearer
                 over = 0.0
             if d is None or over > 0.0:

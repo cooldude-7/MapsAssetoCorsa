@@ -2591,7 +2591,8 @@ def _plan_intersections(
         for nd in nodes
         if nd.tags.get("highway") == "crossing" and _crossing_paint(nd.tags)
     ]
-    for x, inner in groups:
+    own = _own_crossings([x.centre for x, _ in groups], crossings)
+    for at_group, (x, inner) in enumerate(groups):
         group, arms = x.nodes, x.arms
         ext = [lg for a in arms for lg in a.legs]
         s_all = [at[n].route_s for n in group if at[n].route_s is not None]
@@ -2620,7 +2621,7 @@ def _plan_intersections(
         x.kind = ix.decide_control(
             arms, node_ev, urban=urban, infer_signals=signals_mapped < SIGNALS_MAPPED_MIN
         )
-        ix.lay_out(x, crossed_roads(arms, inner), crossings, crosswalk_seen)
+        ix.lay_out(x, crossed_roads(arms, inner), own[at_group], crosswalk_seen)
         out.append(x)
     for j in junctions:
         j.controls = [(lg.kind, lg.highway, lg.ctrl) for lg in j.road_legs]
@@ -2643,6 +2644,17 @@ def _lights_near(seen: Sequence[SignSeen], xz_at: Mapping[int, np.ndarray]) -> s
             d, i = tree.query(np.asarray(s.xz, float))
             if d <= MLY_LIGHT_NEAR_M:
                 out.add(ids[int(i)])
+    return out
+
+
+def _own_crossings(centres: Sequence[np.ndarray], crossings: Sequence[tuple]) -> list[list[tuple]]:
+    """The mapped crosswalks (node id, XZ, paint) of each intersection: every one belongs to the
+    nearest, or two close together (a street and the split of its carriageways) both paint it."""
+    out: list[list[tuple]] = [[] for _ in centres]
+    if out and crossings:
+        _, k = cKDTree(np.asarray(centres, float)).query(np.array([p for _, p, _ in crossings]))
+        for i, c in zip(k.tolist(), crossings, strict=True):
+            out[i].append(c)
     return out
 
 

@@ -825,6 +825,17 @@ def choose_height(
     return "default", float(np.clip(o.default_height_m, lo, hi)), None, None
 
 
+def is_pavilion(poly: shapely.Polygon) -> bool:
+    """A small regular hexagon or octagon: a gazebo. Nobody lives or parks in it."""
+    q = poly.simplify(0.35).exterior
+    n = len(q.coords) - 1
+    if not 5 <= n <= 10 or poly.area > 160.0:
+        return False
+    sides = np.hypot(*np.diff(np.array(q.coords), axis=0).T)
+    round_ = 4.0 * math.pi * poly.area / q.length**2
+    return round_ > 0.86 and float(sides.min()) > 0.6 * float(sides.max())
+
+
 def _category(
     fp: Footprint, area: float, town: bool = False, length_m: float = 0.0, depth_m: float = 0.0,
     o: BuildingOptions | None = None, dense: bool = False, farm: bool = True,
@@ -1616,6 +1627,8 @@ def place_buildings(
         farm = farm_like(poly, 2.0 * hl, 2.0 * hw, around[k], farm_share[k],
                          bool(fp.tags.get("name")))  # fmt: skip
         cat = _category(fp, poly.area, town, 2.0 * hl, 2.0 * hw, o, dense, farm)
+        if cat in ("house", "garage") and fp.kind == "yes" and is_pavilion(poly):
+            cat = "shed"
         small = poly.area < o.small_area_m2 and fp.kind in _SMALL_CAPPED_KINDS
         src_l, _, med, p90 = choose_height(
             lidar[k], max_lidar_m=o.small_max_lidar_m if small else None, options=o

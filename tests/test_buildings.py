@@ -801,3 +801,13 @@ def test_live_fetch_buildings_beside_snake_road(request, tmp_path, monkeypatch):
     assert res.osm_count >= 3, res.notes
     assert not res.notes and res.ms_count >= 1
     assert all(f.source in ("osm", "microsoft") for f in res.footprints)
+
+
+def test_a_gazebo_is_no_house():
+    from driftmaps.geometry.buildings import is_pavilion
+
+    a = np.arange(6) * np.pi / 3
+    assert is_pavilion(shapely.Polygon(np.stack([5.6 * np.cos(a), 5.6 * np.sin(a)], axis=1)))
+    assert not is_pavilion(shapely.box(0, 0, 9, 9))
+    house = shapely.box(0, 0, 9, 11).union(shapely.box(2, 11, 6, 13))
+    assert not is_pavilion(house)

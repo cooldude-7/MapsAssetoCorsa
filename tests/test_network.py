@@ -22,6 +22,7 @@ from driftmaps.geometry.network import (
     NetworkOptions,
     PlaneZone,
     _corner_fill,
+    _own_crossings,
     build_driveways,
     build_network,
     corner_radius,
@@ -697,3 +698,12 @@ def test_a_replaced_urban_shoulder_leaves_no_hole_at_a_corner():
     assert gap.area == pytest.approx(2.0 * 4.5 + 3.0 * 2.0, rel=0.02)
     assert gap.contains(shapely.Point(9.5, 5.0)) and gap.contains(shapely.Point(6.0, 7.0))
     assert _urban_gap(left, right, removed, np.arange(5), covered).is_empty  # not replaced
+
+
+def test_a_mapped_crosswalk_belongs_to_the_nearest_intersection_only():
+    centres = [np.array([0.0, 0.0]), np.array([25.0, 0.0])]
+    marks = [(1, np.array([10.0, 0.0]), "lines"), (2, np.array([-9.0, 0.0]), "zebra"),
+             (3, np.array([33.0, 1.0]), "lines")]  # fmt: skip
+    own = _own_crossings(centres, marks)
+    assert [[n for n, _, _ in c] for c in own] == [[1, 2], [3]]
+    assert _own_crossings([], marks) == []
