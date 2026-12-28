@@ -17,7 +17,7 @@ Pick a real road on a map and the app turns it into a track you can drive in Ass
 - Windows 10 or 11.
 - Assetto Corsa from Steam.
 - Content Manager (recommended): the easiest way to find and drive the new tracks.
-- Custom Shaders Patch: only for the "touge" race mode. Normal tracks work without it.
+- Custom Shaders Patch: only for the "touge" race mode and the in-game GPS. Normal tracks work without it.
 
 ## Download
 

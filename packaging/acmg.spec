@@ -11,6 +11,7 @@
 # - driftmaps/app/static/** (the map page), read through importlib.resources;
 # - csp/new-modes/** (the Touge Battle CSP mode the app installs; driftmaps.csp_modes looks in
 #   <bundle>/csp/new-modes);
+# - csp/apps/** (the in-game GPS the app installs; driftmaps.csp_apps looks in <bundle>/csp/apps);
 # - rasterio's Cython modules import each other from C, and GDAL/PROJ need their data folders
 #   (rasterio/gdal_data, rasterio/proj_data, found next to rasterio's own files); on Windows the
 #   GDAL DLLs live in site-packages/rasterio.libs (a delvewheel folder);
@@ -179,6 +180,7 @@ hiddenimports += ["lazrs", "lazrs.lazrs"]
 
 datas = [(str(STATIC), "driftmaps/app/static")]
 datas += [(str(ROOT / "csp" / "new-modes"), "csp/new-modes")]
+datas += [(str(ROOT / "csp" / "apps"), "csp/apps")]
 datas += collect_data_files(
     "rasterio",
     excludes=["**/*.pyx", "**/*.pxd", "**/*.pxi", "**/*.h", "rio/**"],

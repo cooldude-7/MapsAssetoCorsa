@@ -154,6 +154,47 @@ def install_touge(
     )
 
 
+@app.command("install-gps")
+def install_gps(
+    ac_root: Path = typer.Option(
+        None, "--ac-root", help="Assetto Corsa folder (default: found automatically)."
+    ),
+    force: bool = typer.Option(
+        False,
+        help="Replace a same-named app folder this tool did not install, or install without CSP.",
+    ),
+    uninstall: bool = typer.Option(False, help="Remove the GPS instead."),
+    zip_path: Path = typer.Option(
+        None, "--zip", help="Only write a zip for installing by hand to this path."
+    ),
+) -> None:
+    """Install the in-game GPS (a CSP app): search for a street and follow a line on the road."""
+    from driftmaps import csp_apps
+    from driftmaps.config import find_ac_root
+
+    if zip_path is not None:
+        typer.echo(f"wrote    {csp_apps.write_gps_zip(zip_path)}")
+        return
+    root = ac_root if ac_root is not None else find_ac_root()
+    if root is None:
+        typer.echo("Assetto Corsa not found; pass --ac-root or set DRIFTMAPS_AC_ROOT.", err=True)
+        raise typer.Exit(1)
+    if uninstall:
+        removed = csp_apps.uninstall_gps(root)
+        typer.echo(f"removed  {removed}" if removed else "The GPS is not installed.")
+        return
+    try:
+        folder = csp_apps.install_gps(root, force=force)
+    except csp_apps.ModeInstallError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"install  {folder}")
+    typer.echo(
+        "Next: drive a track built by this version, move the mouse to the right edge of the "
+        'screen and open "GPS (ACMG)" in the app bar. Guide: docs/GPS.md'
+    )
+
+
 # --------------------------------------------------------------------------------------------
 # M1: route + build
 # --------------------------------------------------------------------------------------------

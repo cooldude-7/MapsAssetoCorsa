@@ -9,13 +9,17 @@ import dataclasses
 import warnings
 from pathlib import Path
 
+import numpy as np
+
+from driftmaps.ac.kn5 import read_kn5
 from driftmaps.build import GRID_TAIL_M, BuildOptions, BuildResult, build_track, grid_length_m
 from driftmaps.geo.area import AreaPlan, AreaSpec, parse_area, plan_area
 from driftmaps.geo.named_places import fetch_named_places
 from driftmaps.geo.overpass import NetworkData, OverpassError
 from driftmaps.geometry.area import AreaBuild
+from driftmaps.geometry.surface_check import Street, SurfaceReport, check_streets, mesh_list
 
-__all__ = ["AreaSpec", "area_options", "build_area", "parse_area"]
+__all__ = ["AreaSpec", "area_options", "build_area", "check_surface", "parse_area"]
 
 # The size budget: made so a 2 x 2 km suburb stays drivable on a mid-range gaming laptop.
 AREA_TREES = 24_000
@@ -52,6 +56,43 @@ def area_options(options: BuildOptions, plan: AreaPlan) -> BuildOptions:
     )  # fmt: skip
 
 
+def check_surface(area: AreaBuild, kn5_path: Path) -> SurfaceReport:
+    """Drive every lane of the finished track (`geometry.surface_check`)."""
+    net, m = area.net, area.model
+    streets = [Street(m.centre, m.half_width, "spine")]
+    streets += [Street(sr.model.centre, sr.model.half_width, sr.tags.get("name", sr.highway))
+                for sr in net.side_roads]  # fmt: skip
+    rings = [(np.asarray(rb.centre), rb.radius - rb.width / 2.0) for rb in net.roundabouts]
+    for rb in net.roundabouts:
+        a = np.linspace(0.0, 2.0 * np.pi, 121)
+        xz = rb.centre + rb.radius * np.stack([np.cos(a), np.sin(a)], axis=1)
+        line = np.stack([xz[:, 0], net.height(xz), xz[:, 1]], axis=1)
+        streets.append(Street(line, np.array([rb.width / 2.0]), "roundabout"))
+
+    def inside(xz: np.ndarray) -> np.ndarray:
+        """Not on a roundabout's island."""
+        out = np.ones(len(xz), bool)
+        for c, r in rings:
+            out &= np.linalg.norm(xz - c, axis=1) > r + 0.3
+        return out
+
+    beside = []
+    for st in streets[: 1 + len(net.side_roads)]:
+        p = np.asarray(st.line)[2:-2:6]
+        if len(p) < 3:
+            continue
+        t = np.gradient(p[:, [0, 2]], axis=0)
+        t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-9)
+        for off in (-3.5, -1.5, 1.5, 3.5):
+            q = p.copy()
+            reach = float(np.max(st.half_width)) + abs(off)
+            q[:, 0] += t[:, 1] * np.sign(off) * reach
+            q[:, 2] -= t[:, 0] * np.sign(off) * reach
+            beside.append(q)
+    return check_streets(mesh_list(read_kn5(kn5_path)), streets, inside,
+                         np.concatenate(beside) if beside else None)  # fmt: skip
+
+
 def build_area(
     spec: AreaSpec,
     out_dir: Path,
@@ -81,4 +122,11 @@ def build_area(
         result = build_track(plan.route, out_dir, opts)
     if plan.warning:
         result.warnings.insert(0, plan.warning)
+    if opts.area.net is not None:
+        if options.progress is not None:
+            options.progress("Checking every street", 0.99)
+        report = check_surface(opts.area, result.kn5_path)
+        result.stats["area"]["surface_check"] = report.summary()
+        if not report.clean:
+            result.warnings.append(report.summary())
     return result

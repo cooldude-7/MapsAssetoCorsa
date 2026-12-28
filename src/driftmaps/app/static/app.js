@@ -23,6 +23,7 @@ const API = {
   tracks: "/api/tracks",
   openFolder: "/api/open-folder",
   installTouge: "/api/install-touge",
+  installGps: "/api/install-gps",
   offline: "/api/offline",
   update: "/api/update",
   updateCheck: "/api/update/check",
@@ -3202,6 +3203,7 @@ function enterMode() {
     renderPins(); // none: clears the last route
     scheduleRoute();
     resetProfile("A free roam area has no elevation profile.");
+    $("track-name").placeholder = "Free Roam";
     if (!state.nameTouched) $("track-name").value = "";
   } else if (state.mode === "tbt") {
     tbtChanged({ keepView: true });
@@ -3616,7 +3618,7 @@ function applyStatus(st) {
   const b = (st && st.build) || {};
   label.title = b.commit ? `Version ${b.version || "dev"}, commit ${b.commit}${b.date ? `, built ${b.date}` : ""}` : "A development build";
   if (st && st.ac_found) {
-    setPill("ok", "Assetto Corsa found", `${st.ac_root || ""}\nClick to change the folder or add the touge mode.`);
+    setPill("ok", "Assetto Corsa found", `${st.ac_root || ""}\nClick to change the folder or add the touge mode or GPS.`);
   } else {
     setPill("warn", "Assetto Corsa not found", "Click to tell the app where Assetto Corsa is.");
     openAcPanel(false);
@@ -3634,6 +3636,7 @@ function openAcPanel(byUser) {
   if (!input.value && st && st.ac_root) input.value = st.ac_root;
   $("ac-error").hidden = true;
   $("touge-box").hidden = !found;
+  $("gps-box").hidden = !found;
   renderMapillary(st);
   $("ac-panel").hidden = false;
   $("ac-pill").setAttribute("aria-expanded", "true");
@@ -3834,6 +3837,25 @@ async function installTouge() {
     await api(API.installTouge, { method: "POST", body: {} });
     msg.textContent =
       "Installed. In Content Manager: Drive, Quick Drive, then pick Touge Battle (ACMG) in the mode list, an A to B track and 1 opponent.";
+    msg.className = "hint ok-text";
+  } catch (err) {
+    msg.textContent = err.message;
+    msg.className = "error-text";
+  }
+  msg.hidden = false;
+  btn.disabled = false;
+}
+
+/** Install the in-game GPS (a CSP Lua app) into the Assetto Corsa folder. */
+async function installGps() {
+  const btn = $("btn-gps");
+  const msg = $("gps-msg");
+  btn.disabled = true;
+  msg.hidden = true;
+  try {
+    await api(API.installGps, { method: "POST", body: {} });
+    msg.textContent =
+      "Installed. In the game, move the mouse to the right edge of the screen and open GPS (ACMG). Maps built before this version need building again.";
     msg.className = "hint ok-text";
   } catch (err) {
     msg.textContent = err.message;
@@ -4401,6 +4423,7 @@ function bindUi() {
   $("ac-pill").addEventListener("click", () => ($("ac-panel").hidden ? openAcPanel(true) : closeAcPanel()));
   $("ac-cancel").addEventListener("click", closeAcPanel);
   $("btn-touge").addEventListener("click", installTouge);
+  $("btn-gps").addEventListener("click", installGps);
   $("btn-offline-download").addEventListener("click", () => offlineAction("download"));
   $("btn-offline-update").addEventListener("click", () => offlineAction("download"));
   $("btn-offline-cancel").addEventListener("click", () => offlineAction("cancel"));
