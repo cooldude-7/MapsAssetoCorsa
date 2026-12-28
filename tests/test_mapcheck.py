@@ -1,0 +1,356 @@
+"""The map check (`driftmaps.mapcheck`): every check against a tiny scene with the fault and the
+same scene without it, and that a broken check costs a build nothing."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import shapely
+
+from driftmaps import mapcheck
+from driftmaps.geometry.lanes import PaintLine
+from driftmaps.geometry.network import NetWay, NetworkOptions, build_network
+from driftmaps.geometry.road import RoadModel
+from driftmaps.mapcheck import intersections, lines, placement, signs, standing, surfaces
+from driftmaps.mapcheck.wording import KINDS, headline, place
+
+N = 201  # stations, 1 m apart, along +x: "left" is -z
+
+
+def quad(x0, z0, x1, z1, y=0.0) -> np.ndarray:
+    """Two triangles facing up."""
+    a, b, c, d = (x0, y, z0), (x0, y, z1), (x1, y, z1), (x1, y, z0)
+    return np.array([[a, b, c], [a, c, d]], float)
+
+
+def road(bridge=False) -> RoadModel:
+    x = np.arange(N, dtype=float)
+    return RoadModel(s=x, centre=np.stack([x, 0 * x, 0 * x], 1), half_width=4.0, shoulder=1.0,
+                     centre_line=True, bridge=bridge)  # fmt: skip
+
+
+def item(kind, x, z, y=0.0, facing=(1.0, 0.0), **kw):
+    base = dict(source="rule", text="", ref="")
+    return SimpleNamespace(kind=kind, position=(x, y, z), facing=facing, **(base | kw))
+
+
+def house(x0, z0, x1, z1, category="house"):
+    p = shapely.box(x0, z0, x1, z1)
+    return SimpleNamespace(id="osm:1", polygon=p, category=category,
+                           ring=np.array(p.exterior.coords)[:-1])  # fmt: skip
+
+
+def fence(*points):
+    return SimpleNamespace(xz=np.array(points, float), kind="wood", source="lidar")
+
+
+ASPHALT = {"1ROAD_c000": quad(0, -4, 200, 4)}
+LAWN = {"1GRASS_t000": np.concatenate([quad(0, 4, 200, 30, -0.02), quad(0, -30, 200, -4, -0.02)])}
+
+
+def scene(tris=None, items=(), paint=None, net=None, fences=(), buildings=(), trees=None,
+          plans=(), model=None) -> mapcheck.Ctx:  # fmt: skip
+    m = model or road()
+    projection = SimpleNamespace(to_lonlat=lambda e, n: (-79.0 + e / 8e4, 43.0 + n / 1.1e5))
+    way = {"highway": "residential", "name": "Main Street"}
+    geo = SimpleNamespace(
+        model=m, projection=projection, s_a=0.0, paint=paint, oneway=np.zeros(len(m), int),
+        way_id=np.ones(len(m), int), route=SimpleNamespace(ways={1: way}, edges=[]), area=None,
+        lane_layout=None,
+    )  # fmt: skip
+    sc = SimpleNamespace(
+        network=net, trees=trees, buildings=list(buildings), plans=list(plans),
+        furniture=SimpleNamespace(items=list(items), signals=SimpleNamespace(poles=[])),
+        roadside=SimpleNamespace(plan=SimpleNamespace(fences=list(fences))),
+    )  # fmt: skip
+    return mapcheck.Ctx(geo, sc, {**ASPHALT, **LAWN} if tris is None else tris)
+
+
+def kinds(hits) -> dict[str, int]:
+    return {k: len(v) for k, v in hits.items() if v}
+
+
+# -- the road ------------------------------------------------------------------------------
+
+
+def test_ground_above_the_road():
+    assert kinds(surfaces.terrain(scene())) == {}
+    bump = {**ASPHALT, "1GRASS_t000": quad(90, 2, 110, 30, 0.2)}
+    # (found at the road's own corners and centres: a strip this coarse has few of them)
+    fine = {"1ROAD_c000": np.concatenate([quad(x, -4, x + 2, 4) for x in range(0, 200, 2)])}
+    hits = surfaces.terrain(scene({**bump, **fine}))
+    assert kinds(hits) == {"terrain_over_surface": 1}
+    assert hits["terrain_over_surface"][0]["depth"] == pytest.approx(0.2)
+
+
+def test_ground_in_a_bridge():
+    deck = SimpleNamespace(s0=80.0, s1=120.0, face0=81.0, face1=119.0, solid=False, thickness=1.0)
+    for ground, want in ((-5.0, {}), (-0.4, {"terrain_in_bridge": 1})):
+        tris = {**ASPHALT, "1GRASS_t000": quad(82, -30, 118, 30, ground)}
+        assert kinds(surfaces.deck(scene(tris, plans=[deck]))) == want
+
+
+def test_paint_on_the_road_only():
+    def with_paint(*q):
+        return scene({**ASPHALT, **{f"paint_white_c{i:03d}": p for i, p in enumerate(q)}})
+
+    good = quad(10, 0, 13, 0.1, 0.01)
+    assert kinds(surfaces.paint(with_paint(good))) == {}
+    for bad, kind in (
+        (quad(10, 9, 13, 9.1, 0.01), "paint_off_pavement"),
+        (quad(10, 0, 13, 0.1, 0.15), "paint_floating"),
+        (quad(10, 0, 13, 0.1, -0.05), "paint_covered"),
+    ):
+        assert kind in kinds(surfaces.paint(with_paint(bad))), kind
+    twice = with_paint(good, quad(10, 0, 13, 0.1, 0.011))
+    assert kinds(surfaces.paint(twice)) == {"paint_zfight": 1}
+    side = {"1ROAD_net000": quad(50, -40, 56, -4), "paint_white_c000": quad(52, -20, 53, -19, 0.01)}
+    assert kinds(surfaces.paint(scene({**ASPHALT, **side}))) == {"paint_on_other_road": 1}
+
+
+def test_steps_and_holes_between_road_surfaces():
+    net = SimpleNamespace(paved=shapely.box(50, 4, 56, 40))
+    flush = {**ASPHALT, "1ROAD_net000": quad(50, 4, 56, 40)}
+    assert kinds(surfaces.junctions(scene(flush, net=net))) == {}
+    lip = {**ASPHALT, "1ROAD_net000": quad(50, 0, 56, 40, 0.06)}
+    small = {"1ROAD_c000": np.concatenate([quad(x, -4, x + 2, 4) for x in range(0, 200, 2)])}
+    assert "surface_step" in kinds(surfaces.junctions(scene({**lip, **small}, net=net)))
+    same = {**small, "1ROAD_net000": quad(50, 0, 56, 40)}
+    assert "surface_zfight" in kinds(surfaces.junctions(scene(same, net=net)))
+    short = {**ASPHALT, "1ROAD_net000": quad(50, 4, 56, 30)}
+    assert kinds(surfaces.junctions(scene(short, net=net))) == {"surface_hole": 1}
+
+
+# -- things in the way ---------------------------------------------------------------------
+
+
+def test_nothing_stands_on_the_road_or_hides_a_sign():
+    class Trees(SimpleNamespace):
+        def __len__(self):
+            return len(self.xz)
+
+    def planted(x, z):
+        return Trees(xz=np.array([[x, z]], float), height=np.array([8.0]))
+
+    sign = item("sign:stop", 50, 6)
+    good = scene(items=[sign, item("pole:hydro", 80, 7)], trees=planted(120, 9),
+                 buildings=[house(20, 10, 30, 20)])  # fmt: skip
+    assert kinds(standing.standing(good)) == {}
+    bad = scene(items=[item("pole:hydro", 80, 2)], trees=planted(120, 1),
+                buildings=[house(20, 1, 30, 20)])  # fmt: skip
+    assert kinds(standing.standing(bad)) == {
+        "tree_on_road": 1, "post_on_road": 1, "building_on_road": 1}  # fmt: skip
+    hidden = scene(items=[sign], trees=planted(55, 6.2))
+    assert kinds(standing.standing(hidden)) == {"tree_hides_sign": 1}
+
+
+def test_a_sign_stands_beside_the_road_on_the_ground_and_faces_its_drivers():
+    # Drivers going +x keep right, at +z, and look towards +x: their sign faces -x.
+    good = item("sign:stop", 50, 6, facing=(-1.0, 0.0))
+    assert kinds(signs.signs(scene(items=[good]))) == {}
+    for bad, kind in (
+        (item("sign:stop", 50, 2, facing=(-1.0, 0.0)), "sign_on_pavement"),
+        (item("sign:stop", 50, 4.3, facing=(-1.0, 0.0)), "sign_too_near"),
+        (item("sign:stop", 50, 6, y=1.0, facing=(-1.0, 0.0)), "sign_float_or_buried"),
+        (item("sign:stop", 50, 6, facing=(1.0, 0.0)), "sign_faces_away"),
+        (item("sign:street_name", 50, 6, text="Oak Lane"), "sign_name_wrong"),
+    ):
+        assert kinds(signs.signs(scene(items=[bad]))) == {kind: 1}
+    assert kinds(signs.signs(scene(items=[good, good]))) == {"sign_duplicate": 1}
+    named = item("sign:street_name", 50, 6, text="MAIN STREET")
+    assert kinds(signs.signs(scene(items=[named]))) == {}
+
+
+# -- junctions -----------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def corner():
+    """A street that ends on the route at x = 100: (network, its arm)."""
+    model = road()
+    xs = np.arange(0.0, N, 10.0)
+    ids = tuple(range(1, len(xs) + 1))
+    main = {"highway": "residential", "name": "Main Street"}
+    ways = [NetWay(1, ids, np.stack([xs, 0 * xs], 1), main),
+            NetWay(2, (11, 501, 500), np.array([[100, 0], [100, 8], [100, 90]], float),
+                   {**main, "name": "Side Street"})]  # fmt: skip
+    net = build_network(
+        model, ways, route_nodes=list(ids), route_segments={(a, a + 1) for a in ids[:-1]},
+        route_highway=["residential"] * N, dtm=lambda xz: np.zeros(len(np.reshape(xz, (-1, 2)))),
+        options=NetworkOptions(radius_m=130.0), route_way_id=np.ones(N, np.int64),
+        route_way_tags={1: main},
+    )  # fmt: skip
+    (x,) = [x for x in net.intersections if len(x.arms) >= 3]
+    return net, next(a for a in x.arms if a.ctrl == "stop")
+
+
+def _at_corner(net, items, paint=None) -> mapcheck.Ctx:
+    tris = {**ASPHALT, "paint_white_net000": np.zeros((0, 3, 3)) if paint is None else paint}
+    ctx = scene(tris, items=items, net=net)
+    ctx.geo.route.edges = [SimpleNamespace(u=a, v=a + 1) for a in range(1, 21)]
+    return ctx
+
+
+def test_a_side_street_has_its_stop_sign_and_line(corner):
+    net, arm = corner
+    stop = next(i for i in net.planned_items if i.kind == "sign:stop")
+    f = np.asarray(stop.facing, float)
+    sign = item("sign:stop", *np.asarray(stop.xz, float)[:2], facing=f / np.linalg.norm(f))
+    n = np.array([-arm.axis[1], arm.axis[0]])
+    corners = [arm.origin + arm.axis * (arm.stop_t + a) + n * b
+               for a, b in ((-0.22, -5), (-0.22, 5), (0.22, 5), (0.22, -5))]  # fmt: skip
+    p = np.array([(x, 0.01, z) for x, z in corners])
+    line = p[[[0, 1, 2], [0, 2, 3]]]
+    check = intersections.intersections
+    assert kinds(check(_at_corner(net, [sign], line))) == {}
+    assert kinds(check(_at_corner(net, [sign]))) == {"stop_without_line": 1}
+    assert kinds(check(_at_corner(net, [], line))) == {"no_control": 1, "line_without_stop": 1}
+
+
+# -- lines ---------------------------------------------------------------------------------
+
+
+def _line(offset, a=0, b=N - 1, colour="white"):
+    keep = np.zeros(N - 1, bool)
+    keep[a:b] = True
+    return PaintLine(colour, np.broadcast_to(np.asarray(offset, float), N).copy(), 0.1, keep,
+                     "lane")  # fmt: skip
+
+
+def _lines(*paint, **kw):
+    return kinds(lines.lines(scene(paint=list(paint), **kw)))
+
+
+def test_a_line_that_goes_on_beside_itself():
+    assert _lines(_line(1.0, 0, 100), _line(1.0, 102)) == {}
+    assert _lines(_line(1.0, 0, 100), _line(1.6, 102)) == {"line_step": 1}
+    assert _lines(_line(1.0, 0, 100), _line(4.5, 102)) == {}  # the next lane's line
+    assert _lines(_line(1.0, 0, 100), _line(1.6, 120)) == {}  # across a junction
+    # Dashes: the end of the last one counts, not every gap.
+    dashes = _line(1.0, 0, 100)
+    dashes.keep[np.arange(N - 1) % 12 > 2] = False
+    assert _lines(dashes, _line(1.6, 99)) == {"line_step": 1}
+    # Hidden under a junction's own surface, nobody sees it.
+    clear = np.ones(N - 1, bool)
+    hidden = ~clear
+    hidden[80:125] = True
+    net = SimpleNamespace(masks=SimpleNamespace(hidden=hidden, centre=clear))
+    assert _lines(_line(1.0, 0, 100), _line(1.6, 102), net=net) == {}
+
+
+def test_a_line_that_jumps_and_lines_on_top_of_each_other():
+    jog = np.where(np.arange(N) < 100, 1.0, 1.5)
+    assert _lines(_line(jog)) == {"line_jump": 1}
+    assert _lines(_line(np.linspace(1.0, 4.0, N))) == {}  # a taper
+    assert _lines(_line(1.0), _line(4.5)) == {}
+    assert _lines(_line(1.0), _line(1.4, 50, 70)) == {"line_doubled": 1}
+    yellow = [_line(0.12, colour="yellow"), _line(-0.12, colour="yellow")]
+    assert _lines(*yellow) == {}
+    assert _lines(_line(1.0), _line(1.4, 50, 70, colour="green")) == {}  # a bike lane's area
+
+
+# -- where things stand --------------------------------------------------------------------
+
+
+def test_nothing_stands_inside_a_house():
+    home = [house(20, 10, 30, 20)]
+    beside = [item("light:street", 19, 12), item("sign:stop", 31, 12)]
+    assert placement.in_buildings(scene(items=beside, buildings=home)) == {}
+    inside = [item(k, 22, 12) for k in ("light:street", "sign:stop", "signal:traffic", "pole:x")]
+    assert kinds(placement.in_buildings(scene(items=inside, buildings=home))) == {
+        "light_in_building": 1, "sign_in_building": 1, "signal_in_building": 1,
+        "post_in_building": 1}  # fmt: skip
+
+
+def test_no_street_light_in_a_driveway():
+    net = SimpleNamespace(driveway_area=shapely.box(40, 4, 46, 20))
+    beside = item("light:street", 39.8, 6)
+    edge = item("light:street", 40.2, 6)
+    assert kinds(placement.lights_in_driveways(scene(items=[beside, edge], net=net))) == {}
+    hits = placement.lights_in_driveways(scene(items=[item("light:street", 41, 6)], net=net))
+    assert kinds(hits) == {"light_in_driveway": 1} and hits["light_in_driveway"][0]["m"] == 1.0
+
+
+def test_fences_meet_and_do_not_cross():
+    corner = [fence((0, 10), (10, 10)), fence((10, 10), (10, 20))]
+    assert kinds(placement.fences(scene(fences=corner))) == {}
+    # A little past the corner post is how the lidar's lines meet; far past it is a fault.
+    near = [fence((0, 10), (11, 10)), fence((10, 9), (10, 20))]
+    assert kinds(placement.fences(scene(fences=near))) == {}
+    across = [fence((0, 10), (10, 10)), fence((5, 5), (5, 20))]
+    assert kinds(placement.fences(scene(fences=across))) == {"fence_crossing": 1}
+
+
+def test_a_fence_belongs_to_something():
+    alone = fence((50, 10), (60, 10))
+    assert kinds(placement.fences(scene(fences=[alone]))) == {"fence_alone": 1}
+    at_house = scene(fences=[alone], buildings=[house(61, 5, 70, 15)])
+    assert kinds(placement.fences(at_house)) == {}
+    # It may end anywhere along the other fence, not only at its end.
+    t = [alone, fence((60.5, 0), (60.5, 30)), fence((60.5, 30), (70, 30))]
+    assert kinds(placement.fences(scene(fences=t))) == {}
+
+
+def test_no_driveway_to_a_shed():
+    net = SimpleNamespace(driveways=[SimpleNamespace(path=np.array([[25.0, 4], [25, 10]]))])
+    for category, want in (("house", {}), ("shed", {"driveway_to_shed": 1})):
+        ctx = scene(net=net, buildings=[house(20, 10, 30, 20, category)])
+        assert kinds(placement.driveways(ctx)) == want
+
+
+# -- the whole -----------------------------------------------------------------------------
+
+
+def test_the_report_names_each_place_once_and_in_plain_words(tmp_path, monkeypatch):
+    items = [item("light:street", 41, 6), item("light:street", 41, 6), item("light:street", 42, 9)]
+    ctx = scene(items=items, net=SimpleNamespace(driveway_area=shapely.box(40, 4, 46, 20)))
+    only = {"lights_in_driveways": placement.lights_in_driveways}
+    got = mapcheck.run(ctx, only)
+    assert got.counts == {"light_in_driveway": 2}  # two of them at one place are one thing
+    report = got.report()
+    assert report["headline"] == "Map check: 2 things to look at"
+    assert report["list"][0]["places"] == ["41 m after the start", "42 m after the start"]
+    data = json.loads(got.to_json())
+    first = data["findings"][0]
+    assert (first["x"], first["z"], first["lon"]) == (41.0, 6.0, pytest.approx(-79.0, abs=0.01))
+    assert first["text"] == KINDS["light_in_driveway"] and "seconds" not in got.to_json()
+    assert "2 x A street light" in "\n".join(mapcheck.summary_lines(report))
+
+
+def test_a_broken_check_never_stops_a_build(tmp_path, monkeypatch, caplog):
+    def broken(ctx):
+        raise RuntimeError("no such thing")
+
+    monkeypatch.setattr(mapcheck, "CHECKS", {"broken": broken})
+    with caplog.at_level(logging.WARNING, "driftmaps"):
+        got = mapcheck.run(scene(), mapcheck.CHECKS)
+    assert got.failed == ["broken"] and "broken" in caplog.text
+    assert got.headline == "Map check: nothing to look at (1 check could not run)"
+    assert mapcheck.for_build(tmp_path, None, None, None) == {}  # not even without a build
+
+
+def test_every_kind_has_its_sentence():
+    source = "".join(p.read_text(encoding="utf-8") for p in Path(mapcheck.__file__).parent.glob(
+        "*.py") if p.name != "wording.py")  # fmt: skip
+    flagged = set(re.findall(r'flag\(\s*"(\w+)"', source))
+    named = r'"((?:surface|paint|line|fence|light|terrain|driveway)_\w+)"'
+    flagged |= set(re.findall(named, source))
+    flagged |= {f"sign_{k}" for k in re.findall(r'^            "(\w+)",$', source, re.M)}
+    flagged.discard("driveway_area")
+    assert len(flagged) > 40 and flagged <= set(KINDS), flagged - set(KINDS)
+    assert all(t.endswith(".") and len(t) < 80 for t in KINDS.values())
+
+
+def test_places_and_headlines():
+    where = {"s": 2140.0, "off": 3.0, "ll": "43.380000,-79.810000"}
+    assert place(where) == "2.1 km after the start"
+    assert place({**where, "s": -12.0, "off": 80.0}) == "12 m before the start, 80 m off the route"
+    assert place(where, area=True) == "at 43.380000, -79.810000"
+    assert headline(0) == "Map check: nothing to look at"
+    assert headline(1, 2) == "Map check: 1 thing to look at (2 checks could not run)"

@@ -4336,6 +4336,39 @@ function renderJob(job) {
   if (appearing) revealJob();
 }
 
+/** The map check of a finished build as list lines: what it is, how many, and where. */
+function mapCheckLines(check) {
+  const list = check && Array.isArray(check.list) ? check.list : [];
+  return list.filter((e) => e && e.text).map((e) => {
+    const places = Array.isArray(e.places) ? e.places.filter(Boolean) : [];
+    const more = Number(e.count) - places.length;
+    return {
+      text: e.text,
+      where: (Number(e.count) > 1 ? `${e.count} places: ` : "") + places.join("; ")
+        + (more > 0 ? `; and ${more} more` : ""),
+    };
+  });
+}
+
+/** "Map check: 9 things to look at", with the list behind a Show button. */
+function mapCheckBox(check) {
+  const lines = mapCheckLines(check);
+  const list = h("ul", { id: "map-check-list", class: "map-check-list", hidden: true },
+    ...lines.map((l) => h("li", {}, l.text, h("span", { class: "muted" }, l.where))));
+  const button = h("button", {
+    class: "linkish",
+    type: "button",
+    "aria-expanded": "false",
+    "aria-controls": "map-check-list",
+    onclick: () => {
+      list.hidden = !list.hidden;
+      button.textContent = list.hidden ? "Show" : "Hide";
+      button.setAttribute("aria-expanded", String(!list.hidden));
+    },
+  }, "Show");
+  return h("div", { class: "map-check" }, h("p", {}, check.headline, " ", lines.length > 0 && button), list);
+}
+
 function renderJobResult(job) {
   const el = $("job-result");
   el.replaceChildren();
@@ -4369,6 +4402,7 @@ function renderJobResult(job) {
         stat("Buildings", formatInt(Number(r.buildings))),
       ),
     );
+    if (r.map_check && r.map_check.headline) el.append(mapCheckBox(r.map_check));
     if (r.installed_to) el.append(h("p", { class: "muted" }, "Folder: ", h("code", {}, r.installed_to)));
     const warnings = Array.isArray(r.warnings) ? r.warnings.filter(Boolean) : [];
     if (warnings.length) el.append(h("ul", { class: "warnings" }, ...warnings.map((w) => h("li", {}, w))));

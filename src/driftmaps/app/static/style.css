@@ -679,6 +679,17 @@ kbd {
 .job-stats dt { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
 .job-stats dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
 .job-stats div { display: flex; flex-direction: column; }
+.map-check-list {
+  list-style: none;
+  max-height: 260px;
+  margin: 6px 0 8px;
+  padding: 0;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+.map-check-list[hidden] { display: none; }
+.map-check-list li { padding: 6px 0; border-bottom: 1px solid var(--border); }
+.map-check-list span { display: block; font-size: 12px; }
 
 .job-log-wrap { margin-top: 10px; }
 .job-log-wrap summary { cursor: pointer; color: var(--muted); font-size: 13px; }

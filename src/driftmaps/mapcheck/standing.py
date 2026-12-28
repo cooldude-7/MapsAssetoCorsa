@@ -7,7 +7,9 @@ import collections
 
 import numpy as np
 import shapely
-import surf
+
+from driftmaps.mapcheck import surf
+from driftmaps.mapcheck.context import Ctx
 
 ROAD = r"^1ROAD_(c|net)\d"
 WALK = r"^1ROAD_(sw_net|walk_c)"
@@ -15,9 +17,8 @@ LOT = r"^1ROAD_places|^places_(asphalt|turf|artturf|clay|rubber|water)"
 PROPS = r"^places_props"
 
 
-def standing(ctx):
-    road = surf.Locator(surf.pick(ctx.tris, ROAD)[0], cell=2.0)
-    walk = surf.Locator(surf.pick(ctx.tris, WALK)[0], cell=2.0)
+def standing(ctx: Ctx) -> dict[str, list[dict]]:
+    road, walk = ctx.locator(ROAD), ctx.locator(WALK)
     hits = collections.defaultdict(list)
 
     def flag(kind, xz, **kw):
@@ -33,13 +34,12 @@ def standing(ctx):
             flag("tree_on_road", trees[i], h=round(float(sc.trees.height[i]), 1))
         for i in np.flatnonzero(over(walk, trees)):
             flag("tree_on_sidewalk", trees[i], h=round(float(sc.trees.height[i]), 1))
-    items = [it for it in sc.furniture.items] if sc.furniture is not None else []
+    items = ctx.items
     if items:
-        xz = np.array([(it.position[0], it.position[2]) for it in items], float)
-        on = over(road, xz)
-        for i in np.flatnonzero(on):
-            flag("post_on_road", xz[i], item=items[i].kind, src=items[i].source)
+        xz = ctx.item_xz()
         signs = np.array([it.kind.startswith("sign:") for it in items])
+        for i in np.flatnonzero(over(road, xz) & ~signs):  # (`signs` looks at those)
+            flag("post_on_road", xz[i], item=items[i].kind, src=items[i].source)
         for i in np.flatnonzero(signs):
             if not len(trees):
                 break
@@ -76,5 +76,4 @@ def standing(ctx):
         n = int(over(road, ring[:, :2]).sum())
         if n > 1:
             flag("building_on_road", ring[:, :2].mean(0), n=n, building=str(b.id))
-    res = {k: dict(count=len(v), top=v[:40]) for k, v in sorted(hits.items())}
-    return dict(name="standing", count=sum(v["count"] for v in res.values()), **res)
+    return dict(hits)
