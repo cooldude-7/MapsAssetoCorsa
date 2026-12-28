@@ -130,6 +130,37 @@ def test_height_field_meets_the_route_and_blends_out():
     assert hp(np.array([[210.0, 5.0]]))[0] == pytest.approx(7.2)
 
 
+@pytest.mark.parametrize(
+    ("route", "side", "court"),
+    [
+        # Made-up streets, found by building thousands at random. The strips under the joints:
+        # a neck of no width in them, and corners a rounding error apart.
+        ([(-100, 0), (0, 0), (100, 0)], [(0, 0), (-35, 37), (-77, 44)], True),
+        ([(-100, 0), (0, 0), (100, 0)], [(0, 0), (12, 34), (22, 54)], True),
+        ([(95.48, 29.74), (0, 0), (-95.48, -29.74)], [(0, 0), (-4.48, -38.74), (-8.97, -77.48)],
+         False),
+        # The corner's curb return against the roads it rounds off.
+        ([(-100, 0), (0, 0), (100, 0)], [(0, 0), (17, 16), (32, 20)], True),
+    ],
+)  # fmt: skip
+def test_near_coincident_outlines_do_not_stop_the_build(route, side, court):
+    tags = {"highway": "residential", "name": "Main Street"}
+    route, side = np.array(route, float), np.array(side, float)
+    model = _model(route)
+    net = build_network(
+        model,
+        [NetWay(1, (1, 2, 3), route, tags), NetWay(2, (2, 4, 5), side, {**tags, "name": "Court"})],
+        nodes=[NetNode(5, tuple(side[-1]), {"highway": "turning_circle"})] if court else [],
+        route_nodes=[1, 2, 3], route_segments={(1, 2), (2, 3)},
+        route_highway=["residential"] * len(model), dtm=flat, options=OPTS,
+    )  # fmt: skip
+    # 6 cm of asphalt under the outlines, not all of the street (a strip that crosses itself).
+    seam = [p.mesh for p in net.pieces if p.name.startswith("seam_net")]
+    t = np.concatenate([m.positions[m.triangles][:, :, [0, 2]] for m in seam])
+    a, b = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+    assert 5.0 < 0.5 * np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum() < 40.0
+
+
 # --------------------------------------------------------------------------------------------
 # A T-junction: a residential street off a tertiary route
 # --------------------------------------------------------------------------------------------

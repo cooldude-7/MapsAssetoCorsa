@@ -52,6 +52,7 @@ import numpy as np
 import shapely
 from scipy.spatial import cKDTree
 from shapely.affinity import translate
+from shapely.errors import GEOSException
 
 from driftmaps.ac.scene import DECAL_FLAGS
 from driftmaps.elevation import road_profile
@@ -500,6 +501,20 @@ def _segmentize(poly: shapely.Polygon, seg_m: float) -> shapely.Geometry:
     return out
 
 
+def _delaunay(pieces: np.ndarray) -> np.ndarray:
+    """The triangles of each polygon. GEOS cannot start on some polygons with a neck of no width
+    ("Unable to find a convex corner"): only those are snapped to 0.01 mm, which opens or closes
+    the neck (`triangulate` joins vertices that near anyway)."""
+    try:
+        return shapely.constrained_delaunay_triangles(pieces)
+    except GEOSException:
+        if len(pieces) == 1:
+            snapped = np.array(_polygons(shapely.set_precision(pieces[0], SNAP_M), 1e-6), object)
+            return shapely.constrained_delaunay_triangles(snapped)
+        half = len(pieces) // 2
+        return np.concatenate([_delaunay(pieces[:half]), _delaunay(pieces[half:])])
+
+
 def triangulate(
     geom: shapely.Geometry, cell_m: float = 3.0, seg_m: float = 1.5
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -528,7 +543,7 @@ def triangulate(
             pieces = np.array([q for piece in pieces for q in _polygons(piece, 1e-6)], object)
         if not len(pieces):
             continue
-        tris = shapely.get_parts(shapely.constrained_delaunay_triangles(pieces))
+        tris = shapely.get_parts(_delaunay(pieces))
         tris = tris[shapely.get_type_id(tris) == 3]
         if not len(tris):
             continue
@@ -715,6 +730,7 @@ MATERIALS: dict[str, tuple[str, str, str, dict]] = {
 }
 
 
+SNAP_M = 1e-5  # outlines GEOS cannot work with are snapped to this grid (0.01 mm)
 SEAM_HALF_M = 0.03  # a strip of asphalt this far to both sides of a joint ...
 SEAM_DROP_M = 0.006  # ... and this far under the surfaces
 
@@ -729,7 +745,12 @@ def _seam_strips(
     lines = _union([g.boundary for g in surfaces if not g.is_empty])
     if lines.is_empty:
         return shapely.Polygon()
-    strips = lines.buffer(SEAM_HALF_M, cap_style="flat", join_style="mitre", quad_segs=1)
+    how = {"cap_style": "flat", "join_style": "mitre", "quad_segs": 1}
+    strips = lines.buffer(SEAM_HALF_M, **how)
+    if not strips.is_valid:
+        # Two corners of an outline less than a thousandth of a millimetre apart: the mitre
+        # between them points anywhere, and the strip crosses itself. Snapped they are one.
+        strips = shapely.set_precision(lines, SNAP_M).buffer(SEAM_HALF_M, **how)
     return _union(_polygons(strips.intersection(ground)))
 
 
@@ -2978,7 +2999,12 @@ def _corner_fill(
     where = None
     for k, r in enumerate((radius, 0.75 * radius, 0.5 * radius, 3.0) if bounded else (radius,)):
         closed = roads.buffer(r, quad_segs=12).buffer(-r, quad_segs=12)
-        fill = closed.difference(roads)
+        try:
+            fill = closed.difference(roads)
+        except GEOSException:  # two outlines a rounding error apart: snapped they are one
+            roads = shapely.set_precision(roads, SNAP_M)
+            closed = roads.buffer(r, quad_segs=12).buffer(-r, quad_segs=12)
+            fill = closed.difference(roads)
         if where is not None:
             fill = fill.intersection(where)
         again = []
