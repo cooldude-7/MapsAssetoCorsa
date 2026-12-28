@@ -516,7 +516,10 @@ def test_every_town_garage_door_facing_a_built_road_gets_a_driveway():
     fps.append((away, "house", ((np.array([72.05, 45.0]), -west, 3.0),)))
     behind = shapely.Polygon([(32, 54), (44, 54), (44, 64), (32, 64)])  # a house in the way
     fps.append((behind, "house", ((np.array([31.95, 56.5]), west, 3.0),)))
+    past = shapely.Polygon([(204, 14), (214, 14), (214, 26), (204, 26)])  # where the road ends
+    fps.append((past, "house", ((np.array([207.0, 13.95]), np.array([0.0, -1.0]), 3.0),)))
     res = build_driveways(net, fps, flat, OPTS)
+    assert res.skipped.get("past_the_end") == 1
     inferred = [d for d in res.driveways if d.source == "inferred"]
     served = [any(d.polygon.distance(fp[0]) < 0.5 for d in inferred) for fp in fps]
     assert served[:6] == [True] * 6  # 12 m lots: every house, not every other one

@@ -3167,6 +3167,11 @@ def build_driveways(
         + [shapely.Point(rb.centre).buffer(rb.zone_r + 10.0) for rb in net.roundabouts]
     )
     junction_tree = cKDTree(net.junction_xz) if len(net.junction_xz) else None
+    cut_ends = cKDTree(np.array([
+        route_xz[0], route_xz[-1],
+        *(xz for sr in net.side_roads for (kind, _), xz in ((sr.start, sr.xz[0]),
+                                                            (sr.end, sr.xz[-1])) if kind == "cut"),
+    ]))  # fmt: skip
     fronts_of: dict[int, tuple] = {}
     houses = []
     for fp in footprints:
@@ -3227,6 +3232,11 @@ def build_driveways(
                 return True
         return False
 
+    def past_the_end(edge_pt, tan, n, to_road) -> bool:
+        """Beside the part of its street that is not built: the driveway would slant to the cut."""
+        return abs(float(to_road @ tan)) > 1.0 and (
+            cut_ends.query(edge_pt - n * 3.0)[0] < 9.0)  # fmt: skip
+
     def door_driveway(h: int, c: np.ndarray, nrm: np.ndarray, width: float) -> Driveway | None:
         """A town driveway from a garage door at `c` (facing `nrm`) to the road it faces."""
         poly = houses[h][0]
@@ -3246,6 +3256,8 @@ def build_driveways(
             why = "too_far" if edge > DRIVEWAY_FRONT_M else "at_the_curb"
         elif float(to_road @ nrm) < 0.5 * dist:  # the road is not in front of the door
             why = "faces_no_road"
+        elif past_the_end(edge_pt, tan, n, to_road):
+            why = "past_the_end"
         elif junction_tree is not None and (
                 junction_tree.query(edge_pt)[0] < DRIVEWAY_TOWN_JUNCTION_M):  # fmt: skip
             why = "junction"
@@ -3302,6 +3314,9 @@ def build_driveways(
                 continue
             road, edge_pt, tan, n, edge, _ = near
             if not (DRIVEWAY_MIN_M <= edge <= DRIVEWAY_MAX_M):
+                continue
+            if past_the_end(edge_pt, tan, n, edge_pt - front):
+                res.skipped["past_the_end"] = res.skipped.get("past_the_end", 0) + 1
                 continue
             if (
                 junction_tree is not None
