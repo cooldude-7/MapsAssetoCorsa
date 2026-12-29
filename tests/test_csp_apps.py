@@ -88,6 +88,8 @@ def test_teleport_only_where_the_patch_is(ac):
     csp_apps.install_gps(ac)  # an extension folder, but the patch itself is switched off
     assert ini.read_bytes() == plain
     (ac / "dwrite.dll").write_bytes(b"csp")
+    (csp_apps.gps_dir(ac) / "src" / "jump.lua").unlink()  # a GPS from before the teleport
+    assert csp_apps.sync_teleport(ac) == 0 and ini.read_bytes() == plain
     csp_apps.install_gps(ac)
     text = ini.read_text(encoding="utf-8")
     assert text.count("WAV_PITCH=extended-0\n") == 1

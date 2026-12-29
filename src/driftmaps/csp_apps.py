@@ -101,7 +101,9 @@ def sync_teleport(ac_root: Path) -> int:
     """Let the GPS move the car on our installed tracks, or not any more: see the module's notes.
     Returns how many tracks changed. A file that can't be written is only logged."""
     ac_root = Path(ac_root)
-    allow = has_csp(ac_root) and (ac_root / "dwrite.dll").is_file() and is_ours(gps_dir(ac_root))
+    gps = gps_dir(ac_root)  # (one from before the teleport leaves the tracks alone)
+    allow = (has_csp(ac_root) and (ac_root / "dwrite.dll").is_file() and is_ours(gps)
+             and (gps / "src" / "jump.lua").is_file())  # fmt: skip
     changed = 0
     for ini in sorted((ac_root / "content" / "tracks").glob("*/data/surfaces.ini")):
         try:

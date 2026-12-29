@@ -22,7 +22,12 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 - **Fixed: roads near Lake Ontario.** The app tried to download photos of the whole lake (over 30,000), and
   the build could then stop with an error. Now it only looks at the part of a lake near your road.
 
-Make your map again to get these; maps you already have do not change.
+- **GPS: teleport and a braking line (test version).** Search a street, corner or place in the in-game GPS and
+  click **Teleport** to go there, or follow the line on the road as before. The line now turns yellow and red
+  where you should brake for a turn or a stop. Click **Install GPS** in the app's settings again to get it. Needs
+  Custom Shaders Patch 0.2.11 or newer. Tested outside the game only, so please report anything odd.
+
+Make your map again to get the map changes; maps you already have do not change.
 
 **From 0.9.0:** real medians and turn lanes, concrete corners at crosswalks, asphalt bike paths beside the
 sidewalk, more traffic lights in the right place, and the **Fix traffic lights** button for the ones that are still wrong.

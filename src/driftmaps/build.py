@@ -653,7 +653,7 @@ class BuildResult:
             f"{100 * s['max_grade']:.1f}%",
             f"DEM      {s['elevation_source']} (road coverage {s['elevation_coverage']})",
             f"KN5      {s['kn5_bytes'] / 1e6:.1f} MB, {s['mesh_count']} meshes "
-            f"({s['draw_meshes']} drawn, {s['collision_meshes']} hidden walls), vertices "
+            f"({s['draw_meshes']} drawn, {s['collision_meshes']} hidden), vertices "
             + ", ".join(f"{k} {v:,}" for k, v in s["vertices"].items()),
         ]
         sc = s.get("scenery") or {}
@@ -4245,7 +4245,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         "kn5_bytes": kn5_path.stat().st_size,
         "mesh_count": len(kn5_meshes),
         "draw_meshes": sum(1 for n in kn5_meshes if n.is_renderable),
-        "collision_meshes": sum(1 for n in kn5_meshes if n.name.startswith("1WALL")),
+        "collision_meshes": sum(1 for n in kn5_meshes if not n.is_renderable),
         "vertices": counts,
         "vertices_total": int(sum(counts.values())),
         "scenery": _scenery_stats(sc, geo, kn5_extra),
