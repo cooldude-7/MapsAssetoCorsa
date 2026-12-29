@@ -557,3 +557,14 @@ def test_turn_by_turn_helpers_under_node(tmp_path: Path):
     assert big["hits"] > 1000
     # Generous bounds (CI machines are slow); in practice both take a few tens of ms.
     assert big["loadMs"] < 3000 and big["snapMs"] < 3000, big
+
+
+def test_settings_panel_scrolls():
+    """The page itself doesn't scroll, so a panel taller than the window must."""
+    from pathlib import Path
+
+    import driftmaps.app
+
+    css = (Path(driftmaps.app.__file__).parent / "static" / "style.css").read_text("utf-8")
+    rule = css.split("\n.ac-panel {\n", 1)[1].split("}", 1)[0]
+    assert "overflow-y: auto" in rule and "max-height" in rule
