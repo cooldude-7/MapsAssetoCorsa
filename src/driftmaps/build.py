@@ -4093,10 +4093,10 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     # graphics hook: Custom Shaders Patch lights, grass, signals ... (driftmaps.graphics)
     graphics_stats = _add_graphics(kn5, geo, sc, options, track_dir, notes)
     ai, fill, stray = rest_on_ground(ai, mapcheck.Tris(kn5))  # or the game crashes on loading
-    if fill is not None:
-        hidden = next(i for i, mat in enumerate(kn5.materials) if mat.name == "wall_hidden")
-        kn5.root.children.append(to_kn5_mesh(fill, "1ROAD_ai_fill", hidden, is_renderable=False,
-                                             cast_shadows=False))  # fmt: skip
+    hidden = next(i for i, mat in enumerate(kn5.materials) if mat.name == "wall_hidden")
+    for k, piece in enumerate(split(fill)):
+        kn5.root.children.append(to_kn5_mesh(piece, f"1ROAD_ai_{k:02d}", hidden,
+                                             is_renderable=False, cast_shadows=False))  # fmt: skip
     if stray:
         log.info("AI line: %d points had no road half a metre below them", stray)
     kn5_path = write_kn5(round_vertices(kn5), track_dir / f"{track_id}.kn5")

@@ -16,8 +16,9 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 - **No fences in front yards.** Back-yard fences stay behind the house, and fewer short pieces of fence
   stand on their own.
 - **Rows of townhouses** get their driveways too; many had none.
-- **Fixed: the game crashed while loading some free roam maps.** Every build now makes sure there is solid road
-  under the whole line that computer drivers follow; one missing spot was enough to stop the game.
+- **Fixed: the game crashed while loading some free roam maps.** It looks for solid road beside the line that
+  computer drivers follow, and one hairline gap was enough to stop it. A hidden road now lies under that whole line.
+  Maps built before this version need building again.
 - **Fixed: roads near Lake Ontario.** The app tried to download photos of the whole lake (over 30,000), and
   the build could then stop with an error. Now it only looks at the part of a lake near your road.
 

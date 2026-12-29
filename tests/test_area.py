@@ -256,7 +256,13 @@ def test_ai_line_is_a_lap_on_the_streets(built):
 
     road = _field(mesh_list(kn5), ("1ROAD",))
     y = road.heights(p[:, [0, 2]], p[:, 1], 1.0, 1.0)
-    assert np.isfinite(y).all()  # one point without a road below it and the game crashes
+    assert np.isfinite(y).mean() > 0.995
+    from driftmaps.geometry.ai_ground import rays_that_miss
+    from driftmaps.mapcheck import Tris
+
+    assert not rays_that_miss(ai, Tris(kn5)).any()  # one that finds nothing crashes the game
+    hidden = [m for m in kn5.iter_nodes() if m.name.startswith("1ROAD_ai_")]
+    assert hidden and not any(m.is_renderable for m in hidden)
     above = p[:, 1] - y  # the game's own height over the road
     assert np.nanmax(np.abs(above - np.nanmedian(above))) < 0.1
 
