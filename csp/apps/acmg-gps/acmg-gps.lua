@@ -1,5 +1,5 @@
 --[[
-  GPS (ACMG) v0.1: search for a street, a corner or a place and follow a line on the road.
+  GPS (ACMG) v0.2: search for a street, a corner or a place, follow a line on the road, or teleport.
 
   A CSP Lua app for maps made by Assetto Corsa Map Generator (apps/lua/acmg-gps). It reads
   data/acmg_nav.json of the current track. Everything that thinks (search, routing, following)
@@ -10,11 +10,12 @@
   Documents/Assetto Corsa/logs/acmg-gps.log
 ]]
 
-local VERSION = '0.1'
+local VERSION = '0.2'
 local DATA_FILE = 'acmg_nav.json'
 local NO_DATA = 'This track has no road map for the GPS. Build it again with Assetto Corsa Map Generator.'
 local LOAD_MS = 3 -- how long the loading may take out of one frame
 local MAX_RECENT = 8
+local NOT_ALLOWED = 'Teleport is off for this map. Click Install GPS in the map app.'
 
 local json = require('src/json')
 local graphlib = require('src/graph')
@@ -22,6 +23,7 @@ local searchlib = require('src/search')
 local navlib = require('src/nav')
 local ribbonlib = require('src/ribbon')
 local draw3d = require('src/draw3d')
+local jumplib = require('src/jump')
 local hud = require('src/hud')
 
 local sim = ac.getSim()
@@ -79,6 +81,7 @@ end
 
 local DEFAULTS = {
   miles = false, northUp = false, line = true, range = 250, brightness = 1, keepRight = true, zoom = 1, lane = 1.7,
+  braking = true, grip = 1, look = 1, -- look: 1 or -1, which way CSP wants a direction
 }
 
 local function trackId()
@@ -195,6 +198,35 @@ function app:pick(item)
   self.nav:go(item)
 end
 
+-- Teleport: the car is put there, and checkJump() looks a moment later whether it worked.
+local jump
+local toPos, toLook, still
+
+local function putCar(spot)
+  if not physics or not physics.setCarPosition then return false end
+  toPos, toLook, still = toPos or vec3(0, 0, 0), toLook or vec3(0, 0, 0), still or vec3(0, 0, 0)
+  toPos.x, toPos.y, toPos.z = spot.x, spot.y, spot.z
+  toLook.x, toLook.z = spot.hx * app.settings.look, spot.hz * app.settings.look
+  local good, err = pcall(physics.setCarPosition, 0, toPos, toLook)
+  if good and physics.setCarVelocity then pcall(physics.setCarVelocity, 0, still) end
+  if not good then log('teleport refused: ' .. tostring(err)) end
+  return good
+end
+
+function app:say(text, seconds) self.notice, self.noticeFor = text, seconds or 8 end
+
+function app:teleport(item)
+  self.searching = false
+  remember(item)
+  local goal = self.nav:roadsAt(item)[1]
+  if not goal then return self:say('That place is too far from any road on this map.') end
+  local spot = jumplib.spot(self.graph, goal, item, self.settings.keepRight and self.settings.lane or -self.settings.lane)
+  spot.y = self.ground and self.ground(spot.x, spot.y, spot.z) or spot.y
+  log(string.format('teleport to %s: %.1f %.1f %.1f', item.label, spot.x, spot.y, spot.z))
+  if not putCar(spot) then return self:say(NOT_ALLOWED, 12) end
+  jump = { spot = spot, wait = 0.3 }
+end
+
 function app:stop() self.nav:clear() end
 
 function app:zoom(by) self.settings.zoom = math.max(0.3, math.min(4, self.settings.zoom * by)) end
@@ -235,10 +267,31 @@ local function follow(dt)
   v.scale = v.scale + (want - v.scale) * math.min(1, dt * 1.5)
 end
 
+local function checkJump(dt)
+  if app.notice then
+    app.noticeFor = app.noticeFor - dt
+    if app.noticeFor <= 0 then app.notice = nil end
+  end
+  if not jump then return end
+  jump.wait = jump.wait - dt
+  if jump.wait > 0 then return end
+  local spot, turned = jump.spot, jump.turned
+  jump = nil
+  if (car.x - spot.x) ^ 2 + (car.z - spot.z) ^ 2 > 30 ^ 2 then
+    log('teleport did nothing')
+    app:say(NOT_ALLOWED, 12)
+  elseif car.hx * spot.hx + car.hz * spot.hz < -0.3 and not turned then -- backwards: this CSP means the other way
+    app.settings.look = -app.settings.look
+    log('teleport: the car faced backwards, turned around')
+    if putCar(spot) then jump = { spot = spot, wait = 0.3, turned = true } end
+  end
+end
+
 local function tick(dt)
   if loader then loadStep() end
   if not app.graph or not readCar() then return end
   local t0 = clock()
+  checkJump(dt)
   app.nav.router.keepRight = app.settings.keepRight
   app.nav.miles = app.settings.miles
   app.nav:update(car, dt, jumped)
@@ -282,7 +335,8 @@ function script.draw3D()
   local nav = app.nav
   if not ribbon or not nav or nav.state ~= 'driving' or not app.settings.line then return end
   local bright = app.settings.brightness * math.max(0.05, tonumber(sim.whiteReferencePoint) or 1)
-  guarded('draw3D', draw3d.draw, ribbon, nav.s, app.settings.range, bright, log)
+  guarded('draw3D', draw3d.draw, ribbon, nav.s, app.settings.range, bright, log,
+    app.settings.braking and car.speed or nil, app.settings.grip)
 end
 
 function script.windowMain(dt)
@@ -313,6 +367,8 @@ function script.windowSettings()
     if changed then s[key] = value end
   end
   check('Line on the road', 'line')
+  check('Colours show when to brake', 'braking')
+  slide('grip', 'grip', 0.5, 2.5, 'Grip of your car: %.1f g')
   slide('range', 'range', 80, 500, 'Line length: %.0f m')
   slide('brightness', 'brightness', 0.2, 3, 'Line brightness: %.1f')
   slide('lane', 'lane', 0, 4, 'Line beside the centre: %.1f m')

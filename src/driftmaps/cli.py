@@ -586,6 +586,10 @@ def build(
             typer.echo(f"pack     {st.pack_for_game(track, out / f'{track.name}.zip')}")
     if ac_tracks is not None:
         typer.echo(f"install  {install_track(result.track_dir, ac_tracks, force=force)}")
+        if Path(ac_tracks).parent.name == "content":
+            from driftmaps import csp_apps
+
+            csp_apps.sync_teleport(Path(ac_tracks).parent.parent)
         if traffic_cars and Path(ac_tracks).parent.name == "content":
             from driftmaps import traffic_cars as tc
 

@@ -40,7 +40,7 @@ function Nav:go(dest)
   self.dest, self.route, self.warning = dest, nil, nil
   self.state, self.wanted, self.reason, self.tries = 'routing', true, 'new destination', 0
   self.router.busy = false
-  self.goals = self:_goals(dest)
+  self.goals = self:roadsAt(dest)
 end
 
 function Nav:clear()
@@ -48,7 +48,7 @@ function Nav:clear()
   self.state, self.router.busy = 'idle', false
 end
 
-function Nav:_goals(dest)
+function Nav:roadsAt(dest)
   local g = self.graph
   if dest.edge and g.edges[dest.edge] and dest.s then return { { edge = dest.edge, s = dest.s } } end
   if dest.edge and g.edges[dest.edge] then

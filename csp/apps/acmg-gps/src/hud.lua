@@ -14,6 +14,7 @@ M.COLORS = {
   panel = { 0.055, 0.07, 0.09, 0.90 }, card = { 0.10, 0.125, 0.155, 0.96 },
   map = { 0.075, 0.095, 0.12, 1 }, line = { 0.16, 0.86, 0.72, 1 }, act = { 1.0, 0.62, 0.12, 1 },
   minor = { 0.27, 0.31, 0.36, 1 }, major = { 0.43, 0.48, 0.54, 1 },
+  ease = { 1.0, 0.83, 0.10, 1 }, brake = { 1.0, 0.10, 0.06, 1 }, -- the braking colours of the line
   text = { 0.95, 0.97, 0.98, 1 }, dim = { 0.62, 0.68, 0.74, 1 }, faint = { 0.30, 0.35, 0.40, 1 },
   hover = { 0.17, 0.21, 0.25, 1 }, edge = { 0.03, 0.04, 0.05, 1 }, bad = { 1.0, 0.38, 0.33, 1 },
 }
@@ -290,7 +291,8 @@ local function drawGuide(L, app)
   end
   drawMap(L, app, app.view)
   if nav.street and nav.street ~= '' then label(L, L.street, nav.street, C.text, L.font.small) end
-  if nav.warning or nav.note then notice(L, nav.warning or nav.note, C.act) end
+  local say = app.notice or nav.warning or nav.note
+  if say then notice(L, say, C.act) end
   fill(L.strip, C.card, L.round)
   if nav.route and nav.left then
     text(navlib.duration(nav.timeLeft) .. '  ·  ' .. navlib.distance(nav.left, miles), L.font.title, L.trip, C.text)
@@ -317,7 +319,9 @@ local function drawIdle(L, app)
   text('Where to?', L.font.title, { x = L.pill.x + 38 * L.k, y = L.pill.y, w = L.pill.w - 48 * L.k, h = L.pill.h },
     C.dim)
   drawMap(L, app, app.view)
-  if nav.state == 'arrived' then
+  if app.notice then
+    notice(L, app.notice, C.act)
+  elseif nav.state == 'arrived' then
     notice(L, 'You have arrived: ' .. nav.dest.label, C.line)
   elseif nav.state == 'failed' then
     notice(L, nav.message, C.act)
@@ -372,6 +376,12 @@ local function drawSearch(L, app)
   for i = 1, min(L.rows, #list - top) do
     local item = list[top + i]
     local b = { x = L.list.x, y = L.list.y + (i - 1) * L.rowHeight, w = L.list.w, h = L.rowHeight - 3 * L.k }
+    local j = { x = b.x + b.w - 60 * L.k, y = b.y, w = 60 * L.k, h = b.h }
+    b.w = b.w - j.w - 3 * L.k
+    clicked, hovered = button('jump' .. i, j)
+    if clicked then return app:teleport(item) end
+    fill(j, hovered and C.hover or C.card, 7 * L.k)
+    text('Teleport', L.font.small, j, C.line, ui.Alignment.Center)
     clicked, hovered = button('row' .. i, b)
     if clicked then return app:pick(item) end
     fill(b, hovered and C.hover or C.card, 7 * L.k)

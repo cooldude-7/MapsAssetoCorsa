@@ -8,6 +8,10 @@ M.STEP = 3 -- metres between samples
 M.WIDTH = 0.6
 M.TURN_M = 90 -- the line changes colour this far before a turn
 M.LIFT = 0.05
+M.GRIP = 1.0 -- in g: how hard the car may corner; braking gets a little less
+local BRAKE = 0.8 -- of the grip
+local BEND = 3 -- samples on each side that a bend is measured over
+local G = 9.81
 local ROUND_M = 7 -- corners are rounded over this much on each side
 local SHADES = 10 -- steps of fading
 
@@ -19,6 +23,7 @@ function M.new(route, opts)
   return setmetatable({
     route = route, lane = opts.lane or 1.7, ground = opts.ground,
     x = {}, y = {}, z = {}, rx = {}, rz = {}, settled = {}, last = floor(route.length / M.STEP),
+    bend = {}, allowed = {},
   }, Ribbon)
 end
 
@@ -62,8 +67,10 @@ end
 function Ribbon:prepare(s, range, rays)
   local first = max(0, ceil(s / M.STEP))
   local last = min(self.last, floor((s + range) / M.STEP))
-  for i = first, last do
+  for i = max(0, first - BEND), min(self.last, last + BEND) do
     if not self.x[i] then self:_sample(i) end
+  end
+  for i = first, last do
     if rays > 0 and self.ground and not self.settled[i] then
       rays = rays - 1
       self.settled[i] = true
@@ -74,6 +81,7 @@ function Ribbon:prepare(s, range, rays)
   for i = first - 4, 0, -1 do -- forget what is behind
     if not self.x[i] then break end
     self.x[i], self.y[i], self.z[i], self.rx[i], self.rz[i], self.settled[i] = nil, nil, nil, nil, nil, nil
+    self.bend[i], self.allowed[i] = nil, nil
   end
   return first, last
 end
@@ -88,21 +96,53 @@ function M.warning(route, s)
   return min(1, (M.TURN_M - d) / 25)
 end
 
--- The runs of samples to draw with one colour each: {from, to, alpha, warn}. The line fades in
--- just ahead of the car and out towards `range`.
-function Ribbon:runs(s, first, last, range, out)
+-- 1 / radius of the line's bend at sample i.
+function Ribbon:_bend(i)
+  local k = self.bend[i]
+  if k then return k end
+  local a, b = max(0, i - BEND), min(self.last, i + BEND)
+  if b <= a then return 0 end
+  local ax, az, bx, bz = self.rx[a], self.rz[a], self.rx[b], self.rz[b]
+  k = abs(math.atan2(ax * bz - az * bx, ax * bx + az * bz)) / ((b - a) * M.STEP)
+  self.bend[i] = k
+  return k
+end
+
+-- Works out the fastest speed (m/s) at each sample that still makes every bend up to `last`.
+function Ribbon:speeds(first, last, grip)
+  local g = (grip or M.GRIP) * G
+  local v2 = 1e9
+  for i = last, first, -1 do
+    v2 = min(v2 + 2 * BRAKE * g * M.STEP, g / max(self:_bend(i), 1e-6))
+    self.allowed[i] = sqrt(v2)
+  end
+end
+
+-- What to do at sample i when arriving there at `speed`: 0 (fine) to 1 (ease off) to 2 (brake).
+function Ribbon:heat(i, speed)
+  local over = speed / self.allowed[i]
+  return max(0, min(2, (over - 0.88) / 0.12))
+end
+
+-- The runs of samples to draw with one colour each: {from, to, alpha, warn, heat}. The line fades
+-- in just ahead of the car and out towards `range`. `heat` only with a speed (m/s): how much the
+-- car is too fast for that spot, see above.
+function Ribbon:runs(s, first, last, range, out, speed, grip)
   local n = 0
-  local lastShade, lastWarn
+  local lastShade, lastWarn, lastHeat
+  if speed then self:speeds(first, last, grip) end
   for i = first, last - 1 do
     local d = i * M.STEP - s
     local a = min(1, max(0, (d - 1) / 14)) * min(1, max(0, (range - d) / (range * 0.45)))
     local shade = ceil(a * SHADES)
     local w = floor(M.warning(self.route, i * M.STEP) * 3 + 0.5)
-    if shade ~= lastShade or w ~= lastWarn then
+    local h = speed and floor(self:heat(i, speed) * 3 + 0.5) / 3 or false
+    if shade ~= lastShade or w ~= lastWarn or h ~= lastHeat then
       n = n + 1
       out[n] = out[n] or {}
       out[n].from, out[n].alpha, out[n].warn = i, shade / SHADES, w / 3
-      lastShade, lastWarn = shade, w
+      out[n].heat = h
+      lastShade, lastWarn, lastHeat = shade, w, h
     end
     out[n].to = i + 1
   end

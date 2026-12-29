@@ -28,8 +28,13 @@ local function state()
   end
 end
 
-local function tint(warn, alpha, bright)
-  local a, b = hud.COLORS.line, hud.COLORS.act
+-- heat: the braking colours (ribbon.lua); without it the line only turns orange before a turn
+local function tint(run, alpha, bright)
+  local a, b, warn = hud.COLORS.line, hud.COLORS.act, run.warn
+  if run.heat then
+    if run.heat <= 1 then b, warn = hud.COLORS.ease, run.heat
+    else a, b, warn = hud.COLORS.ease, hud.COLORS.brake, run.heat - 1 end
+  end
   color.r = (a[1] + (b[1] - a[1]) * warn) * bright
   color.g = (a[2] + (b[2] - a[2]) * warn) * bright
   color.b = (a[3] + (b[3] - a[3]) * warn) * bright
@@ -62,7 +67,7 @@ local function ribbonWith(begin, quad, finish)
     for j = 1, n do
       local run = runs[j]
       if run.alpha > 0 then
-        begin(tint(run.warn, run.alpha * 0.85, bright))
+        begin(tint(run, run.alpha * 0.85, bright))
         for i = run.from, run.to - 1 do
           local u0, u1 = lift(i, s), lift(i + 1, s)
           quad(corner(V[1], r, i, -half, u0), corner(V[2], r, i, half, u0), corner(V[3], r, i + 1, half, u1),
@@ -110,7 +115,7 @@ local function makeWays()
       for j = 1, n do
         local run = runs[j]
         if run.alpha > 0 then
-          local c = tint(run.warn, run.alpha, bright)
+          local c = tint(run, run.alpha, bright)
           for i = run.from, run.to - 1 do
             for side = -0.12, 0.13, 0.12 do
               render.debugLine(corner(V[1], r, i, side, lift(i, s) + 0.05),
@@ -123,8 +128,9 @@ local function makeWays()
   end
 end
 
--- Draws the line for `ribbon` from s to s + range. log(text) hears about every change of method.
-function M.draw(ribbon, s, range, bright, log)
+-- Draws the line for `ribbon` from s to s + range. With a speed (m/s) it is coloured by how much
+-- the car, with `grip` in g, has to slow down. log(text) hears about every change of method.
+function M.draw(ribbon, s, range, bright, log, speed, grip)
   if not ways then
     makeWays()
     log('line: drawing with ' .. (ways[1] and ways[1][1] or 'nothing (no 3D drawing calls found)'))
@@ -133,7 +139,7 @@ function M.draw(ribbon, s, range, bright, log)
   if not way then return false end
   local first, last = ribbon:prepare(s, range, 12)
   if last <= first then return true end
-  local n = ribbon:runs(s, first, last, range, runs)
+  local n = ribbon:runs(s, first, last, range, runs, speed, grip)
   local ok, err = pcall(way[2], ribbon, s, first, last, n, bright)
   if not ok then
     current = current + 1

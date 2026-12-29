@@ -1380,6 +1380,17 @@ class App:
 
         return self._install_app(csp_apps.GPS_APP_ID, "GPS")
 
+    def sync_teleport(self) -> None:
+        """`csp_apps.sync_teleport` on our installed tracks; a failure is only logged."""
+        from driftmaps import csp_apps
+
+        try:
+            ac = self.settings.ac_root()
+            if ac is not None:
+                csp_apps.sync_teleport(ac)
+        except Exception:
+            log.warning("could not switch teleport on or off", exc_info=True)
+
     def install_monitor(self) -> dict:
         from driftmaps import csp_apps
 
@@ -1418,6 +1429,8 @@ class App:
                 "and try again.",
             ) from None
         log.info("installed the %s in %s", label, folder)
+        if app_id == csp_apps.GPS_APP_ID:
+            self.sync_teleport()
         return {"ok": True, "app_id": app_id, "folder": str(folder)}
 
 
@@ -1696,6 +1709,8 @@ class AppServer:
         self.app.port = self.port
         self.app.shutdown_hook = self.request_stop
         self.app.monitor.start()
+        # Custom Shaders Patch may have gone since: our tracks must then not ask for it.
+        threading.Thread(target=self.app.sync_teleport, name="drift-maps-csp", daemon=True).start()
 
     def _bind(self, port: int | None) -> AppHTTPServer:
         if port is not None:

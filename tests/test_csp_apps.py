@@ -72,3 +72,33 @@ def test_manifest_and_script_agree():
     version = re.search(r"^VERSION = (\S+)$", manifest, re.MULTILINE).group(1)
     assert f"local VERSION = '{version}'" in script and f"v{version}:" in script
     assert (folder / re.search(r"^ICON = (\S+)$", manifest, re.MULTILINE).group(1)).is_file()
+
+
+def test_teleport_only_where_the_patch_is(ac):
+    """Without Custom Shaders Patch a track that allows it crashes the game."""
+    from driftmaps.ac.scene import MARKER_FILE
+    from driftmaps.ac.track_files import write_surfaces_ini
+
+    ours, theirs = (ac / "content" / "tracks" / n for n in ("dm_town", "someone"))
+    for folder in (ours, theirs):
+        write_surfaces_ini(folder / "data" / "surfaces.ini")
+    (ours / MARKER_FILE).write_text("made by us", encoding="utf-8")
+    ini = ours / "data" / "surfaces.ini"
+    plain = ini.read_bytes()
+    csp_apps.install_gps(ac)  # an extension folder, but the patch itself is switched off
+    assert ini.read_bytes() == plain
+    (ac / "dwrite.dll").write_bytes(b"csp")
+    csp_apps.install_gps(ac)
+    text = ini.read_text(encoding="utf-8")
+    assert text.count("WAV_PITCH=extended-0\n") == 1
+    assert text.index("extended-0") < text.index("[SURFACE_1]")
+    assert text.endswith("\n[_SCRIPTING_PHYSICS]\nALLOW_APPS=1\n")
+    assert (theirs / "data" / "surfaces.ini").read_bytes() == plain  # not ours: left alone
+    assert csp_apps.sync_teleport(ac) == 0  # nothing left to do
+    (ac / "dwrite.dll").unlink()
+    assert csp_apps.sync_teleport(ac) == 1 and ini.read_bytes() == plain
+    (ac / "dwrite.dll").write_bytes(b"csp")
+    assert csp_apps.sync_teleport(ac) == 1
+    csp_apps.uninstall_gps(ac)
+    assert ini.read_bytes() == plain
+    assert [p.name for p in ini.parent.iterdir()] == ["surfaces.ini"]

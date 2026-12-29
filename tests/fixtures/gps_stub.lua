@@ -94,6 +94,16 @@ physics = strict('physics', {
     local d = pos.y - h
     return d >= 0 and d <= length and d or -1
   end,
+  -- STUB.teleport: nil (the track doesn't allow it: nothing happens), 1, or -1 (a CSP that means
+  -- the direction the other way round)
+  setCarPosition = function (i, pos, dir)
+    assert(i == 0) want(pos, 'vec3') want(dir, 'vec3')
+    if STUB.teleport == 'error' then error('not allowed') end
+    if not STUB.teleport then return end
+    CAR.position.x, CAR.position.y, CAR.position.z = pos.x, pos.y, pos.z
+    CAR.look.x, CAR.look.z = dir.x * STUB.teleport, dir.z * STUB.teleport
+  end,
+  setCarVelocity = function (i, v) assert(i == 0) want(v, 'vec3') if STUB.teleport then CAR.speedKmh = 0 end end,
 })
 
 local began = false

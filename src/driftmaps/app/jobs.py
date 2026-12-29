@@ -448,6 +448,12 @@ class BuildRunner:
             job.update("Installing into Assetto Corsa", BUILD_END + 0.01)
             installed_to = str(install_track(result.track_dir, ac_tracks))
             job.add_log(f"Installed to {installed_to}")
+            try:
+                from driftmaps import csp_apps
+
+                csp_apps.sync_teleport(self.settings.ac_root())
+            except Exception as exc:
+                log.warning("could not switch on teleport: %s", exc)
             if req.traffic_cars and req.parked_cars:  # its app; never worth failing a build for
                 from driftmaps import traffic_cars
 

@@ -336,6 +336,59 @@ def test_line_fades_and_changes_colour_before_a_turn(lua):
     assert n < 40  # one drawing batch each
 
 
+def test_line_shows_when_to_brake(lua):
+    """A 90 degree turn after 400 m: fine far away, brake close to it, by the car's own speed."""
+    nodes = [(0, 0), (400, 0), (400, 300)]
+    g = lua.load(json.dumps(gps_town.small([(0, 1, "A", False), (1, 2, "B", False)], nodes)))[0]
+    r, _ = lua.way(g, 1, 0, 1, 0, 2, 290)
+    rb = lua.ribbon.new(r, runtime_eval(lua, "return {}"))
+    first, last = rb.prepare(rb, 0, 600, 0)
+    rb.speeds(rb, first, last, 1.0)
+    kmh = [rb.allowed[i] * 3.6 for i in range(first, last + 1)]
+    at = lambda s: kmh[round(s / 3)]  # noqa: E731
+    assert 25 < min(kmh) < 50 and abs(kmh.index(min(kmh)) * 3 - 400) < 15  # a street corner
+    assert at(300) == pytest.approx(150, abs=25) and at(200) > 180
+    assert all(b - a < 25 for a, b in zip(kmh[60:130], kmh[61:131], strict=True))
+
+    def heat(s, v):
+        return rb.heat(rb, round(s / 3), v / 3.6)
+
+    assert heat(100, 100) == 0 and heat(300, 100) == 0  # time enough
+    assert heat(390, 100) == 2 and heat(390, 30) == 0  # too fast for the corner; slow enough
+    where = [next(s for s in range(0, 400, 3) if heat(s, v) >= 1) for v in (60, 100, 140)]
+    assert where == sorted(where, reverse=True) and where[0] - where[-1] > 40  # faster: earlier
+    grippy = lua.ribbon.new(r, runtime_eval(lua, "return {}"))
+    grippy.prepare(grippy, 0, 600, 0)
+    grippy.speeds(grippy, first, last, 2.0)
+    assert all(grippy.allowed[i] > rb.allowed[i] for i in range(first, last + 1))
+    # drawn as runs of one colour, from blue-green through yellow to red
+    runs = runtime_eval(lua, "return {}")
+    n = rb.runs(rb, 200, 67, 150, 250, runs, 100 / 3.6, 1.0)
+    heats = [runs[i].heat for i in range(1, n + 1)]
+    assert heats[0] == 0 and max(heats) == 2 and n < 60
+    n = rb.runs(rb, 200, 67, 150, 250, runs)
+    assert not any(runs[i].heat for i in range(1, n + 1))
+
+
+def test_teleport_spots(lua):
+    spot = runtime_eval(lua, "return function(g, e, s, kind, x, z, lane) return "
+                        "require('src/jump').spot(g, { edge = e, s = s }, "
+                        "{ kind = kind, x = x, z = z }, lane) end")  # fmt: skip
+    nodes = [(0, 0), (100, 0), (100, 20)]
+    edges = [(0, 1, "A", False), (1, 2, "Short", False), (0, 1, "One way", True)]
+    g = lua.load(json.dumps(gps_town.small(edges, nodes)))[0]
+    near = lambda p: tuple(round(v, 3) for v in (p.x, p.z, p.hx, p.hz))  # noqa: E731
+    # a corner at the far end: 15 m before it, facing it, in the right lane (east: south is right)
+    assert near(spot(g, 1, 100, "corner", 100, 0, 1.7)) == (85, 1.7, 1, 0)
+    assert near(spot(g, 1, 0, "corner", 0, 0, 1.7)) == (15, -1.7, -1, 0)
+    assert near(spot(g, 1, 100, "corner", 100, 0, -1.7)) == (85, -1.7, 1, 0)  # drive on the left
+    # a place beside the road: on the driver's own side of it
+    assert near(spot(g, 1, 50, "place", 50, 30, 1.7)) == (50, 1.7, 1, 0)
+    assert near(spot(g, 1, 50, "place", 50, -30, 1.7)) == (50, -1.7, -1, 0)
+    assert near(spot(g, 2, 3, "place", 90, 3, 1.7))[1] == 10  # a short road: its middle
+    assert near(spot(g, 3, 0, "corner", 0, 0, 1.7)) == (15, 0, 1, 0)  # never against a one-way
+
+
 # ------------------------------------------------------------------------------------------
 # The window's layout
 # ------------------------------------------------------------------------------------------
@@ -534,6 +587,37 @@ def test_teleport(small_town):
     game.stub.jump(0)  # CSP says so itself, for a short hop
     game.frames(40)
     assert game.log.count("the car was moved") == 2 and game.errors() == []
+
+
+@pytest.mark.parametrize("way", [1, -1])
+def test_teleport_button(small_town, way):
+    """Also with a CSP that takes the direction the other way round: it notices and turns."""
+    game = started(small_town, f"STUB.teleport = {way}")
+    for row in (1, 2):
+        x, z = game.g.CAR.position.x, game.g.CAR.position.z
+        found = game.search("tenth & rowan" if row == 1 else "maple")
+        game.stub.clicks[f"jump{row}"] = True
+        game.frame()
+        assert not game.app.searching and found
+        game.frames(60)
+        c = game.g.CAR
+        assert (c.position.x - x) ** 2 + (c.position.z - z) ** 2 > 50**2
+        here = game.app.graph.snapCar(
+            game.app.graph, c.position.x, c.position.y, c.position.z, c.look.x, c.look.z, 30)[1]
+        assert here.dist < 3 and game.app.settings.look == way
+        assert game.app.notice is None and game.nav.state == "idle"
+    assert game.log.count("faced backwards") == (way == -1) and game.errors() == []
+
+
+@pytest.mark.parametrize("before", ["", "STUB.teleport = 'error'", "physics.setCarPosition = nil"])
+def test_teleport_not_allowed(small_town, before):
+    game = started(small_town, "STUB.probing = true\n" + before)
+    game.search("tenth & rowan")
+    game.stub.clicks["jump1"] = True
+    game.frames(60)
+    assert "Install GPS" in game.app.notice and game.errors() == []
+    game.frames(140, dt=0.1)
+    assert game.app.notice is None
 
 
 def test_too_far_away_and_no_way_there():

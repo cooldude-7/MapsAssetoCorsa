@@ -3888,7 +3888,7 @@ async function installGps() {
   try {
     await api(API.installGps, { method: "POST", body: {} });
     msg.textContent =
-      "Installed. In the game, move the mouse to the right edge of the screen and open GPS (ACMG). Maps built before this version need building again.";
+      "Installed. In the game, move the mouse to the right edge of the screen and open GPS (ACMG). After an update of this app, click Install GPS again to get the newest one.";
     msg.className = "hint ok-text";
   } catch (err) {
     msg.textContent = err.message;
