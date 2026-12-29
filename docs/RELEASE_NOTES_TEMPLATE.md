@@ -10,27 +10,19 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 
 ## What's new in this version
 
-- **Driveways where they really are.** The app now looks at the aerial photo in front of each house in town.
-  The driveway and the garage door go where the photo shows pavement, on the correct side of the house
-  and, for a corner house, on the correct street. Where the photo shows only lawn, there is no driveway.
-- **No fences in front yards.** Back-yard fences stay behind the house, and fewer short pieces of fence
-  stand on their own.
-- **Rows of townhouses** get their driveways too; many had none.
-- **Fixed: the game crashed while loading some free roam maps.** It looks for solid road beside the line that
-  computer drivers follow, and one hairline gap was enough to stop it. A hidden road now lies under that whole line.
-  Maps built before this version need building again.
-- **Fixed: roads near Lake Ontario.** The app tried to download photos of the whole lake (over 30,000), and
-  the build could then stop with an error. Now it only looks at the part of a lake near your road.
+- **Download Oakville and Burlington once, ahead of time.** Most of the wait for a new map is downloading aerial
+  photos and laser scans. Click **Assetto Corsa found** at the top right, then **Download both towns (about 30 GB)**,
+  for example before you go to bed. New maps there then skip that wait.
+  - You can stop it, or close the app, and click **Continue** later. Nothing is downloaded twice.
+  - Keep the laptop plugged in with its lid open; the app keeps Windows from going to sleep meanwhile.
+  - How long it takes depends on Ontario's photo server, which can be slow: count on a whole night.
+  - If you build a map meanwhile, the download waits until the map is done.
 
-- **GPS: teleport and a braking line (test version).** Search a street, corner or place in the in-game GPS and
-  click **Teleport** to go there, or follow the line on the road as before. The line now turns yellow and red
-  where you should brake for a turn or a stop. Click **Install GPS** in the app's settings again to get it. Needs
-  Custom Shaders Patch 0.2.11 or newer. Tested outside the game only, so please report anything odd.
+Your maps stay as they are; you don't need to build them again for this version.
 
-Make your map again to get the map changes; maps you already have do not change.
-
-**From 0.9.0:** real medians and turn lanes, concrete corners at crosswalks, asphalt bike paths beside the
-sidewalk, more traffic lights in the right place, and the **Fix traffic lights** button for the ones that are still wrong.
+**From 0.9.1:** driveways and garages where the photo shows them, no fences in front yards, a fix for the crash while
+loading some maps, a fix for roads near Lake Ontario, and GPS teleport with a braking line (click **Install GPS** again).
+Maps built before 0.9.1 need building again to get the fixes.
 
 ---
 

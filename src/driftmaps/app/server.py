@@ -63,6 +63,10 @@ Binds 127.0.0.1 only. Endpoints (all JSON; errors are `{"error": "<plain English
   zip root (only its own files; symlinks are skipped) plus `HOW TO INSTALL.txt`.
 - `POST /api/open-folder {path}`: shows a folder (or a file's folder) in Explorer / the file
   manager. Only paths inside the app data folder are opened, and never run.
+- `GET /api/ahead`: Oakville and Burlington downloaded ahead (see `driftmaps.app.ahead`):
+  `{state: none|running|waiting|stopped|done|error, area, progress, done_gb, total_gb,
+  minutes_left, missing, date, error}`. `POST /api/ahead/start` starts it or goes on with it,
+  `POST /api/ahead/cancel` stops it (what has arrived stays).
 - `GET /api/offline`: the downloaded offline road data ("Download Ontario roads", see
   `driftmaps.app.offline`): `{state: none|downloading|processing|ready|error, region,
   region_name, size_mb, download_mb, updated, progress (0..1 of the current step), message}`.
@@ -661,6 +665,7 @@ class App:
         self._lock = threading.Lock()
         self._share_lock = threading.Lock()
         self._tiles: TileStore | None = None
+        from driftmaps.app.ahead import AheadManager, lanes
         from driftmaps.app.monitor import Monitor
         from driftmaps.app.offline import OfflineManager
         from driftmaps.geo import offline as region_db
@@ -668,6 +673,12 @@ class App:
         offline_dir = self.settings.data_dir / "offline"
         region_db.configure(offline_dir)  # the builder and router look there too
         self.offline = OfflineManager(offline_dir)
+        self.ahead = AheadManager(
+            lambda: self.settings.cache_dir,
+            lambda cache, stop: lanes(cache, stop, self.settings.mapillary_token,
+                                      signs=self.settings.use_mapillary),
+            busy=lambda: bool(self.jobs.active()),
+        )  # fmt: skip
         self.updater = Updater(
             self.settings.data_dir,
             build_info()["version"],
@@ -692,6 +703,7 @@ class App:
     def close(self) -> None:
         self.jobs.close(timeout=0)
         self.offline.cancel()
+        self.ahead.cancel()
         self.monitor.close()
 
     # -- offline road data ---------------------------------------------------------------------
@@ -718,6 +730,13 @@ class App:
             ) from None
         except OSError as exc:
             raise ApiError(500, f"Couldn't delete the road data: {exc}") from None
+
+    def ahead_action(self, action: str) -> dict:
+        if action == "start":
+            return self.ahead.start()
+        self.ahead.cancel()
+        self.ahead.wait(3.0)
+        return self.ahead.status()
 
     # -- status and settings ------------------------------------------------------------------
 
@@ -777,6 +796,11 @@ class App:
             return (
                 "Ontario's roads are downloading - wait for that (or cancel it), then click "
                 "Install again."
+            )
+        if self.ahead.busy():
+            return (
+                "Oakville and Burlington are downloading - stop that first, click Install again, "
+                "then click Continue after the update. Nothing is downloaded twice."
             )
         return None
 
@@ -1623,6 +1647,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, app.update_check())
         elif key == ("POST", "update", 2) and segs[1] == "install":
             self._json(200, app.update_install())
+        elif key == ("GET", "ahead", 1):
+            self._json(200, app.ahead.status())
+        elif key[:2] == ("POST", "ahead") and key[2] == 2 and segs[1] in ("start", "cancel"):
+            self._body()
+            self._json(200, app.ahead_action(segs[1]))
         elif key == ("GET", "offline", 1):
             self._json(200, app.offline_status())
         elif key[:2] == ("POST", "offline") and key[2] == 2 and segs[1] in _OFFLINE_ACTIONS:
@@ -1645,6 +1674,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "install-monitor",
                 "monitor",
                 "offline",
+                "ahead",
                 "update",
             }
             if segs and segs[0] in known:

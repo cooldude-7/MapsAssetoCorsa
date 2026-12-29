@@ -47,6 +47,7 @@ import logging
 import math
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -501,10 +502,20 @@ class _WmsRaster(_Raster):
 # ---------------------------------------------------------------------------------------------
 
 
+_lost = threading.local()
+
+
+def lost_here() -> int:
+    """How many reads failed on this thread so far (`_guard` only warns, and the next source
+    answers): `app.ahead` must know whether all of it arrived."""
+    return getattr(_lost, "count", 0)
+
+
 def _guard(src: ElevationSource, fn: Callable[[], FloatArray], n: int) -> FloatArray:
     try:
         return fn()
     except SourceUnavailable as e:
+        _lost.count = lost_here() + 1
         warnings.warn(f"elevation source {src.name} unavailable, falling through: {e}",
                       stacklevel=3)
         return np.full(n, np.nan)

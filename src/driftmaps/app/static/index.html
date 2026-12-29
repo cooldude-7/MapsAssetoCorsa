@@ -79,6 +79,19 @@
       </div>
       <p id="offline-error" class="error-text" role="alert" hidden></p>
     </div>
+    <div id="ahead-box" class="offline-box">
+      <h3 class="offline-title">Oakville and Burlington, ready ahead</h3>
+      <p id="ahead-text" class="hint"></p>
+      <div id="ahead-progress" class="offline-progress" hidden>
+        <div class="offline-track"><div id="ahead-bar" class="offline-bar"></div></div>
+        <span id="ahead-step" class="offline-step"></span>
+      </div>
+      <div class="row offline-actions">
+        <button id="btn-ahead-start" class="btn small primary" type="button">Download both towns (about 30 GB)</button>
+        <button id="btn-ahead-stop" class="btn small ghost" type="button" hidden>Stop for now</button>
+      </div>
+      <p id="ahead-error" class="error-text" role="alert" hidden></p>
+    </div>
     <form id="mly-form" class="offline-box" autocomplete="off">
       <h3 class="offline-title">Signs and poles from street photos</h3>
       <p class="hint">Tracks get the stop signs, speed limits, hydro poles and street lights that

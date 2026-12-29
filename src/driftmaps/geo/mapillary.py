@@ -57,11 +57,13 @@ __all__ = [
     "MAPILLARY_URL",
     "MapFeature",
     "MapillaryError",
+    "download",
     "drop_stale",
     "fetch_image_points",
     "fetch_map_features",
     "parse_image_points",
     "parse_map_features",
+    "tile_box",
     "tiles_along",
     "token_from_env",
     "default_token",
@@ -208,11 +210,21 @@ def tiles_along(
             ix = np.floor((dense[:, 0] + sx) / tile_deg).astype(np.int64)
             iy = np.floor((dense[:, 1] + sy) / tile_deg).astype(np.int64)
             keys.update(zip(ix.tolist(), iy.tolist(), strict=True))
-    return [
-        (round(x * tile_deg, 6), round(y * tile_deg, 6),
-         round((x + 1) * tile_deg, 6), round((y + 1) * tile_deg, 6))
-        for x, y in sorted(keys)
-    ]  # fmt: skip
+    return [tile_box(x, y, tile_deg) for x, y in sorted(keys)]
+
+
+def tile_box(x: int, y: int, tile_deg: float = TILE_DEG) -> tuple[float, float, float, float]:
+    """(west, south, east, north) of the grid tile in column `x`, row `y`."""
+    return (round(x * tile_deg, 6), round(y * tile_deg, 6),
+            round((x + 1) * tile_deg, 6), round((y + 1) * tile_deg, 6))  # fmt: skip
+
+
+def download(box: tuple[float, float, float, float], token: str | None = None, *,
+             cache_dir: Path, opener: Opener | None = None) -> None:  # fmt: skip
+    """Put what a build asks of one grid tile (map features and photo places) into the cache."""
+    token = (token or resolve_token()[0] or "").strip() or None
+    for ep in (FEATURES, IMAGES):
+        _tile(box, token, Path(cache_dir), opener or _urlopen, False, False, 30.0, ep)
 
 
 Endpoint = tuple[str, str]  # (URL, fields)

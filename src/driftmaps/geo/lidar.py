@@ -37,6 +37,7 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -309,7 +310,7 @@ class LidarReader:
         if path is None:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".part")
+        tmp = path.with_name(f"{path.name}.{threading.get_ident()}.part")
         tmp.write_bytes(data)
         tmp.replace(path)
 
@@ -403,12 +404,12 @@ class LidarReader:
         if n == 0:
             raise LidarNoCoverage("no lidar point cloud covers this route")
 
-    def _tile_points(self, tile: LidarTile, areas, union):
-        import lazrs
+    def _wanted(self, tile: LidarTile, areas, union):
+        """The octree nodes of a tile the areas need: (reader, to_xz, prepared areas, nodes, the
+        tile's cache folder), or None when it holds nothing there."""
         import shapely
-        from laspy import CopcReader, DecompressionSelection
+        from laspy import CopcReader
         from laspy.copc import load_octree_for_query
-        from laspy.point.record import PackedPointRecord
         from rasterio.crs import CRS
 
         cache = self.cache / "copc" / tile.name if self.cache is not None else None
@@ -445,16 +446,45 @@ class LidarReader:
             )
             if any(node.key.level <= lv and shapely.intersects(a, sq) for a, lv in prepared):
                 want.append(node)
-        if not want:
+        return (reader, to_xz, prepared, want, cache) if want else None
+
+    @staticmethod
+    def _node_name(node) -> str:
+        return f"n{node.key.level}_{node.key.x}_{node.key.y}_{node.key.z}"
+
+    def download(self, tile: LidarTile, areas: Sequence[tuple[shapely.Geometry, int]],
+                 stop: Callable[[], bool] = lambda: False) -> None:  # fmt: skip
+        """Put what `iter_tiles` would read of this tile into the cache, without reading it."""
+        import shapely
+
+        found = self._wanted(tile, areas, shapely.union_all([a for a, _ in areas]))
+        if found is None or self.cache is None:
+            return
+        *_, want, cache = found
+
+        def fetch(node) -> None:
+            name = self._node_name(node)
+            if not stop() and not (cache / f"{name}.bin").is_file():
+                self.range(tile.url, node.offset, node.byte_size, cache, name)
+
+        with pool(max(1, self.workers)) as ex:
+            list(ex.map(fetch, want))
+
+    def _tile_points(self, tile: LidarTile, areas, union):
+        import lazrs
+        import shapely
+        from laspy import DecompressionSelection
+        from laspy.point.record import PackedPointRecord
+
+        found = self._wanted(tile, areas, union)
+        if found is None:
             return None
+        reader, to_xz, prepared, want, cache = found
+        hdr = reader.header
 
         def fetch(node) -> bytes:
             return self.range(
-                tile.url,
-                node.offset,
-                node.byte_size,
-                cache,
-                f"n{node.key.level}_{node.key.x}_{node.key.y}_{node.key.z}",
+                tile.url, node.offset, node.byte_size, cache, self._node_name(node)
             )
 
         with pool(max(1, self.workers)) as ex:

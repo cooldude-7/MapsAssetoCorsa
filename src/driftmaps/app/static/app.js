@@ -27,6 +27,7 @@ const API = {
   installMonitor: "/api/install-monitor",
   monitor: "/api/monitor",
   offline: "/api/offline",
+  ahead: "/api/ahead",
   update: "/api/update",
   updateCheck: "/api/update/check",
   updateInstall: "/api/update/install",
@@ -3647,6 +3648,7 @@ function openAcPanel(byUser) {
   $("ac-panel").hidden = false;
   $("ac-pill").setAttribute("aria-expanded", "true");
   loadOffline();
+  loadAhead();
   if (byUser) input.focus();
 }
 
@@ -4096,6 +4098,63 @@ async function offlineAction(action) {
   } catch (err) {
     toast(err.message, "error");
     loadOffline();
+  }
+}
+
+/* Oakville and Burlington downloaded ahead (GET/POST /api/ahead) */
+
+const AHEAD_POLL_MS = 3000;
+let aheadTimer = 0;
+
+async function loadAhead() {
+  try {
+    renderAhead(await api(API.ahead));
+  } catch {
+    clearTimeout(aheadTimer); // the app may be busy for a moment: ask again
+    aheadTimer = setTimeout(loadAhead, AHEAD_POLL_MS * 5);
+  }
+}
+
+/** 200 -> "about 3 h 20 min left". */
+function aheadTimeLeft(minutes) {
+  if (minutes == null) return "working out the time left";
+  if (minutes < 60) return `about ${Math.max(1, minutes)} min left`;
+  const m = Math.round((minutes % 60) / 10) * 10;
+  const h = Math.floor(minutes / 60) + (m === 60 ? 1 : 0);
+  return `about ${h} h${m % 60 ? ` ${m} min` : ""} left`;
+}
+
+function renderAhead(st) {
+  if (!st || typeof st !== "object") return;
+  const running = st.state === "running" || st.state === "waiting";
+  const missing = Number(st.missing) || 0;
+  const start = $("btn-ahead-start");
+  start.hidden = running || (st.state === "done" && !missing);
+  start.textContent = st.state === "none" ? `Download both towns (about ${Math.round(st.total_gb)} GB)`
+    : st.state === "done" ? "Try the rest again" : "Continue";
+  $("btn-ahead-stop").hidden = !running;
+  $("ahead-progress").hidden = !running;
+  $("ahead-bar").style.width = `${(Number(st.progress) || 0) * 100}%`;
+  $("ahead-step").textContent = st.state === "waiting" ? "Waiting for your map to finish"
+    : running ? `${st.done_gb} of ${st.total_gb} GB · ${aheadTimeLeft(st.minutes_left)}` : "";
+  $("ahead-text").textContent = running
+    ? "Keep the app open and the laptop plugged in with its lid open. Windows won't put it to sleep meanwhile. If you stop or close the app, click Continue later: nothing downloads twice."
+    : st.state === "done"
+      ? `Photos, laser scans and heights of both towns are on this PC. New maps there no longer wait for them.${missing ? ` ${missing} pieces did not arrive; maps that need them download them.` : ""}`
+      : "Most of the wait for a new map is downloading photos and laser scans. Get them once for both towns, for example overnight, and new maps there skip that wait.";
+  const err = $("ahead-error");
+  err.textContent = st.state === "error" ? st.error : "";
+  err.hidden = st.state !== "error";
+  clearTimeout(aheadTimer);
+  if (running) aheadTimer = setTimeout(loadAhead, AHEAD_POLL_MS);
+}
+
+async function aheadAction(action) {
+  try {
+    renderAhead(await api(`${API.ahead}/${action}`, { method: "POST", body: {} }));
+  } catch (err) {
+    toast(err.message, "error");
+    loadAhead();
   }
 }
 
@@ -4647,6 +4706,8 @@ function bindUi() {
   $("btn-offline-download").addEventListener("click", () => offlineAction("download"));
   $("btn-offline-update").addEventListener("click", () => offlineAction("download"));
   $("btn-job-cancel").addEventListener("click", cancelJob);
+  $("btn-ahead-start").addEventListener("click", () => aheadAction("start"));
+  $("btn-ahead-stop").addEventListener("click", () => aheadAction("cancel"));
   $("btn-offline-cancel").addEventListener("click", () => offlineAction("cancel"));
   $("btn-offline-delete").addEventListener("click", () => offlineAction("delete"));
   $("offline-tip-open").addEventListener("click", openOfflineSetup);
@@ -4749,6 +4810,7 @@ function boot() {
   enterMode();
   loadStatus().then(loadUpdate);
   loadOffline();
+  loadAhead();
   loadTracks();
   loadMonitor();
   resumeJob();
