@@ -31,6 +31,7 @@ from driftmaps.geometry.road_fit import (
     _turn_lane,
     _unbuilt,
     _uncrossed,
+    _zones,
     apply_layout,
     fit_road,
     merge_lines,
@@ -635,3 +636,10 @@ def test_a_sidewalks_edge_is_no_lane():
     tracks = [line(-0.9, colour="yellow"), line(-7.7), line(-10.7)]
     _travelled(fit, tracks, s, s, np.zeros(n))
     assert (fit.n_right == 1).all() and (fit.n_left == 1).all()
+
+
+def test_lanes_go_on_past_the_buffer_of_a_turn_lane():
+    """A left-turn lane, 1.4 m of hatching, three lanes and a bike lane, from the median."""
+    lines = [(3.4, 1), (4.8, 1), (8.3, 2), (11.8, 2), (15.3, 1)]
+    assert _zones(0.0, lines, 17.0) == (4, 15.3)
+    assert _zones(0.0, [(3.4, 1), (4.8, 1)], 6.4) == (1, 3.4)  # a buffered bike lane

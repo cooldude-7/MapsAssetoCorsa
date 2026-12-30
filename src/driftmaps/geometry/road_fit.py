@@ -1310,6 +1310,9 @@ def _zones(start: float, lines: list[tuple[float, int]], total: float) -> tuple[
         last = d == total
         if not cnt and w < LANE_MIN_M and not last:
             continue  # the yellow line or a buffer along the median
+        if w < LANE_MIN_M and total - d > 2 * LANE_MIN_M:
+            at, solid = d, st == 1  # the buffer beside a turn lane: more lanes follow
+            continue
         if w < LANE_MIN_M or (last and solid and w < SIDE_LANE_MAX_M):
             break
         cnt += max(1, int(round(w / 3.6))) if w > 5.8 and not (last and cnt == 0) else 1
