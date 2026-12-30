@@ -38,9 +38,9 @@ def test_say_left_is_plain_and_never_falsely_exact():
     assert eta.say_left(120 * 60) == "about 2 hours left"
 
 
-def test_first_map_says_it_is_working_out_the_time_then_a_rough_figure():
+def test_first_free_roam_map_says_it_is_working_out_the_time_then_a_rough_figure():
     clock = Clock()
-    e = eta.Eta([], clock=clock)
+    e = eta.Eta([], kind="area", clock=clock)
     e.mark("Get ready", 0.0)
     clock.t += 30
     snap = e.snapshot()
@@ -51,6 +51,25 @@ def test_first_map_says_it_is_working_out_the_time_then_a_rough_figure():
     clock.t += 270  # 300 s for half the bar
     snap = e.snapshot()
     assert snap["text"] == "very roughly 5 minutes left"
+
+
+def test_first_road_map_starts_from_the_built_in_guess_and_says_so():
+    clock = Clock()
+    e = eta.Eta([], size=7.2, clock=clock)
+    e.mark("Getting elevation and shaping the road", 0.02)
+    snap = e.snapshot()
+    assert snap["text"] == "roughly 14 minutes left" and "first guess" in snap["note"]
+    # This computer is twice as fast: after two real steps the guess follows it.
+    clock.t += 1.5
+    e.mark("Reading the aerial photo", 0.2)
+    clock.t += 17
+    e.mark("Reading the lidar point clouds", 0.27)
+    clock.t += 17.5
+    e.mark("Building side roads, junctions and roundabouts", 0.3)
+    assert e.snapshot()["text"] == "roughly 7 minutes left"
+    short = eta.Eta([], size=1.8, clock=clock)  # a quarter of the road
+    short.mark("Getting elevation and shaping the road", 0.02)
+    assert short.snapshot()["text"] == "roughly 4 minutes left"
 
 
 def test_time_left_follows_the_recorded_steps():
@@ -142,9 +161,12 @@ def test_history_file_round_trip_and_damage(tmp_path):
 
 
 def test_other_kinds_of_build_are_not_compared():
+    e = eta.Eta([record(kind="route")], kind="area", clock=Clock())
+    e.mark("Get ready", 0.0)
+    assert e.snapshot()["left_s"] is None  # a road's times say nothing about a free roam square
     e = eta.Eta([record(kind="area")], kind="route", clock=Clock())
     e.mark("Get ready", 0.0)
-    assert e.snapshot()["left_s"] is None
+    assert e.snapshot()["text"].startswith("roughly")  # the built-in guess, not the square's
 
 
 def test_job_snapshot_carries_the_time_left_only_while_running():

@@ -6,7 +6,8 @@ a running build's steps and compares them with those records: the steps still to
 what they took before, scaled by how this build's finished steps compare with the records
 (the median, so one slow download doesn't stretch everything after it) and by the map's size.
 A step that counts "(photo 3 of 40)" is timed from its own measured rate. Nothing is promised
-that isn't known: without a record the text is "Working out the time", then a rough figure.
+that isn't known: a first road map starts from a built-in guess and says "roughly"; a first
+free roam map says "Working out the time", then a very rough figure.
 """
 
 from __future__ import annotations
@@ -39,6 +40,41 @@ MIN_STEP_S = 3.0  # steps shorter than this say nothing about the computer's spe
 ROUGH_AFTER_S, ROUGH_AFTER_P = 60.0, 0.25  # first map: a rough figure only after this much
 _COUNT_RE = re.compile(r"\((?:[a-z]+ )?(\d+) of (\d+)\)")  # "(photo 3 of 40)"
 _CAME_RE = re.compile(r"\((\d+) [a-z ]*downloaded\)")  # "(120 photos downloaded)"
+
+
+# A first guess for a computer that has built nothing yet: the steps of a real 7 km town
+# road at normal detail with everything already downloaded, on a 4-core PC. Only the shares
+# matter much: the build's own finished steps set the pace within a minute or two.
+_STARTER_STEPS = (
+    ("Getting elevation and shaping the road", 0.02, 3.0),
+    ("Reading the aerial photo", 0.2, 34.0),
+    ("Reading the lidar point clouds", 0.27, 35.0),
+    ("Building side roads, junctions and roundabouts", 0.3, 225.0),
+    ("Building the road and terrain", 0.34, 39.0),
+    ("Adding bridges, walls and guardrails", 0.43, 5.0),
+    ("Draping the aerial photo", 0.48, 27.0),
+    ("Placing buildings", 0.53, 166.0),
+    ("Looking at the roadside", 0.57, 8.0),
+    ("Finding hydro lines, street lights and street trees", 0.57, 49.0),
+    ("Adding signs, poles and lights", 0.59, 16.0),
+    ("Adding fields, tracks, parking lots, bus stops and ponds", 0.63, 14.0),
+    ("Parking cars", 0.64, 16.0),
+    ("Putting up fences", 0.65, 85.0),
+    ("Planting trees", 0.66, 39.0),
+    ("Growing the verges", 0.74, 15.0),
+    ("Adding the start, timing gates and AI line", 0.77, 10.0),
+    ("Writing the track files", 0.82, 48.0),
+    ("Checking the map", 0.91, 20.0),
+)
+
+
+def starter_record() -> dict:
+    """The built-in first guess as a history record (kind "route", 7.2 km)."""
+    marks, t = [], 0.0
+    for label, progress, took in _STARTER_STEPS:
+        marks.append((progress, t, label))
+        t += took
+    return {"kind": "route", "size": 7.2, "detail": "normal", "marks": marks, "total": t}
 
 
 def base_label(step: str) -> str:
@@ -142,6 +178,10 @@ class Eta:
     ) -> None:
         self.kind, self.size, self.detail = kind, size, detail
         self.history = _same_kind(history or [], kind)
+        # Nothing built here yet: a road starts from the built-in guess, and says so.
+        self.guess = not self.history and kind == "route"
+        if self.guess:
+            self.history = [starter_record()]
         self._clock = clock
         self._t0 = clock()
         self._lock = threading.Lock()
@@ -277,4 +317,9 @@ class Eta:
             )
         else:
             out["text"] = say_left(left)
+        if self.guess:  # not this computer's own times yet
+            out["text"] = str(out["text"]).replace("about ", "roughly ")
+            out["note"] = out["note"] or (
+                "A first guess: the app learns this computer's speed from its first map."
+            )
         return out
