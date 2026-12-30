@@ -360,6 +360,7 @@ from driftmaps.geometry.roadside_plan import (
 )
 from driftmaps.geometry.roundabouts import pavers_texture
 from driftmaps.geometry.seams import step_faces
+from driftmaps.geometry.shores import WaterGround
 from driftmaps.geometry.storefronts import add_storefronts
 from driftmaps.geometry.street_items import POLE_UTILITY, StreetItem
 from driftmaps.geometry.street_plan import plan_street_objects, street_surface, streets_of
@@ -3150,7 +3151,7 @@ def _places(
         projection=geo.projection, terrain=terrain, ground=ground,
         route_xz=geo.near_model.centre[:, [0, 2]],
         paved=paved, surface=surface, aerial=aerial, buildings=[b.ring for b in sc.buildings],
-        walks=walks, reachable=lot_ids,
+        walks=walks, reachable=lot_ids, water=sc.water,
     )  # fmt: skip
     if aerial is None:
         return plan_places(osm, ctx, options.place_options)
@@ -3576,6 +3577,8 @@ def _tree_exclusion(geo: TrackGeometry, sc: _Scenery) -> shapely.Geometry | None
         polys.append(
             sc.network.paved.buffer(float(verge) + TREE_WALL_MARGIN_M - TREE_BUILDING_BUFFER_M)
         )
+    if sc.water.ground is not None:  # the water that is drawn
+        polys.append(sc.water.near)
     if sc.details is not None:  # detailed models
         polys.append(sc.details.porches)
     if sc.network is not None:  # no tree on a driveway (2 m clear, like buildings)
@@ -4035,7 +4038,10 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         # Hook: water (geometry.water): where it is and how high, before anything is placed.
         places_osm = _places_osm(geo, options)
         water = _water_plan(geo, options, ground_args[3], aerial, places_osm)
-        terrain = build_terrain(*ground_args)
+        if len(water):
+            water.ground = WaterGround(water, shapely.LineString(
+                near_model.centre[:, [0, 2]]).simplify(0.5), aerial)  # fmt: skip
+        terrain = build_terrain(*ground_args, water=water.ground)
         corridor = corridor_polygon(m, m.outer + options.verge_m)
         fine_zone = None
         if net is not None and not net.paved.is_empty:
@@ -4160,11 +4166,11 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if options.furniture:
             progress("Adding signs, poles and lights", 0.62)
             _furniture(geo, item_ground, options, sc, street_items, feats, lidar, objects, mly)
-        if places_osm is not None:  # recognized places (geometry.places)
+        if places_osm is not None or len(water):  # recognized places (geometry.places)
             step = "Adding fields, tracks, parking lots, bus stops and ponds"
             progress(step, 0.66)
             sc.places = _places(
-                geo, terrain, ground, places_osm, aerial, walks, lot_ids, options, sc,
+                geo, terrain, ground, places_osm or Places(), aerial, walks, lot_ids, options, sc,
                 lambda n, of: progress(f"{step} (photo {n + 1} of {of})", 0.66 + 0.01 * n / of),
             )  # fmt: skip
         if options.parked_cars and net is not None:  # hook: geometry.parked_cars

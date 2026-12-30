@@ -422,13 +422,22 @@ def build_terrain(
     height_fn: HeightFn,
     options: TerrainOptions | None = None,
     extra: TerrainExtra | None = None,
+    water=None,
 ) -> Terrain:
     """Triangulated corridor terrain. `height_fn(xz (M, 2), far)` returns DEM heights in AC Y
     (relative to the same reference as the road); `far` is True for points beyond `near_m`,
     which may come from a coarser source. NaN heights are filled from the nearest valid point.
-    `extra`: the road network's holes, edge points and batter stations (`TerrainExtra`)."""
+    `extra`: the road network's holes, edge points and batter stations (`TerrainExtra`);
+    `water`: the shores and beds of the water beside the road (`shores.WaterGround`)."""
     options = options or TerrainOptions()
     pts, fdist, is_edge, heights = terrain_points(model, left_outer, right_outer, options, extra)
+    if water is not None:
+        dry = footprint_polygon(left_outer, right_outer, _route_segments(model, extra))
+        if extra is not None and not extra.footprint.is_empty:
+            dry = shapely.union(extra.footprint, dry)
+        water.begin(dry)
+        pts, fdist, is_edge, heights = water.add_points(
+            pts, fdist, is_edge, heights, lambda xz: height_fn(xz, False))
     grid = ~is_edge
     gi = np.flatnonzero(grid)
     far = fdist[gi] >= options.near_m
@@ -448,6 +457,8 @@ def build_terrain(
     clamped = np.clip(dem, lo, hi)
     conflict = lo > hi
     clamped[conflict] = 0.5 * (lo[conflict] + hi[conflict])
+    if water is not None:
+        clamped = water.shape(pts[gi], clamped, lo, heights[gi])
     heights = heights.copy()
     heights[gi] = clamped
 

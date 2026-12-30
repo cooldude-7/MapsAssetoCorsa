@@ -84,6 +84,8 @@ class WaterPlan:
     # (tags, XZ line or polygon) of the mapped beaches, breakwaters, quays, piers and marinas
     shores: list[tuple[dict[str, str], shapely.Geometry]] = field(default_factory=list)
     skipped: dict[str, int] = field(default_factory=dict)
+    ground: object | None = field(default=None, repr=False)  # `shores.WaterGround`, once made
+    near: shapely.Geometry = field(default_factory=shapely.Polygon, repr=False)  # within SEEN_M
 
     def __post_init__(self) -> None:
         self.polygon: shapely.Geometry = (
@@ -189,8 +191,8 @@ def _merged(lines: Sequence[np.ndarray]) -> list[np.ndarray]:
 def _spaced(line: np.ndarray, step: float) -> np.ndarray:
     ls = shapely.LineString(line)
     n = max(1, int(round(ls.length / step)))
-    return shapely.get_coordinates(shapely.line_interpolate_point(ls, np.linspace(0, ls.length,
-                                                                                  n + 1)))  # fmt: skip
+    at = np.linspace(0.0, ls.length, n + 1)
+    return shapely.get_coordinates(shapely.line_interpolate_point(ls, at))
 
 
 def _long_axis(poly: shapely.Geometry) -> np.ndarray:
@@ -436,4 +438,6 @@ def plan_water(
         g = shapely.make_valid(shapely.Polygon(ring)) if closed else shapely.LineString(ring)
         if g.intersects(seen):
             shores.append((p.tags, g))
-    return WaterPlan(bodies, shores, skipped)
+    plan = WaterPlan(bodies, shores, skipped)
+    plan.near = plan.polygon.intersection(seen)
+    return plan

@@ -77,6 +77,7 @@ from driftmaps.geo.places import OsmArea, Places
 from driftmaps.geometry import lot_details as lots
 from driftmaps.geometry import place_layouts as lay
 from driftmaps.geometry import place_photo as photo
+from driftmaps.geometry import shores
 from driftmaps.geometry.place_props import PropSet
 from driftmaps.geometry.primitives import MeshData, merge
 from driftmaps.geometry.terrain import Terrain
@@ -144,6 +145,9 @@ MATERIALS: dict[str, tuple[str, str, str]] = {
     "dirt": ("dm_pl_dirt", "dm_pl_dirt", "plain"),
     "rubber": ("dm_pl_rubber", "dm_pl_rubber", "plain"),
     "water": ("dm_pl_water", "dm_pl_water", "water"),
+    "lake": ("dm_pl_lake", "dm_pl_lake", "water"),
+    "rock": ("dm_pl_rock", "dm_pl_rock", "plain"),
+    "sand": ("dm_pl_sand", "dm_pl_sand", "plain"),
     "atlas": ("dm_places", ATLAS, "plain"),
     "sign": ("dm_places_sign", ATLAS, "bright"),
     "mesh": ("dm_pl_mesh", MESH, "alpha"),
@@ -171,6 +175,7 @@ class PlaceContext:
     buildings: Sequence[np.ndarray] = ()  # footprint rings
     walks: Sequence[np.ndarray] = ()  # municipal sidewalk lines
     reachable: frozenset[int] = frozenset()  # lot ids joined to the wall corridor
+    water: object | None = None  # `water.WaterPlan`; None: the ponds among the places
 
 
 @dataclass
@@ -225,6 +230,7 @@ def _polys(geom: shapely.Geometry) -> list[shapely.Polygon]:
     return [g for g in shapely.get_parts(geom) if g.geom_type == "Polygon" and g.area > 1e-6]
 
 
+BOULDERS_M = 260.0  # loose stones on rock shores this near the route
 REACH_M = 1500.0  # of a lake or park larger than this, only what is this near the route
 MAX_HEIGHTS = 250_000  # terrain heights read under one place
 
@@ -494,9 +500,11 @@ class _Planner:
         names = {
             "surface": "places_", "lot": "1ROAD_places_", "lines": "places_lines_",
             "props": "places_props_", "hidden": "1WALL_places_", "water": "places_water_",
+            "stones": "places_stones_", "quay": "places_quay_",
         }  # fmt: skip
         o = self.o
-        lods = {"surface": o.lod_surface_m, "lot": o.lod_surface_m, "water": o.lod_surface_m,
+        lods = {"surface": o.lod_surface_m, "lot": o.lod_surface_m, "water": 0.0,
+                "stones": BOULDERS_M, "quay": 2 * o.lod_surface_m,
                 "lines": o.lod_lines_m, "props": o.lod_props_m}  # fmt: skip
         k = 0
         for (group, mat, _cell), meshes in sorted(self.groups.items()):
@@ -943,6 +951,44 @@ class _Planner:
         self.taken.append(poly)
         self.out.built["water"] += 1
 
+    def water_plan(self, plan) -> None:
+        """The water, its shores and harbour walls (`water.WaterPlan`, `shores`)."""
+        if plan.ground is None:
+            return
+        g = plan.ground
+        for kind, m in shores.water_surface(g, TILE_M["dm_pl_lake"], TILE_M["dm_pl_water"]):
+            self.emit(m, "lake" if kind in shores.OPEN else "water", "water")
+        near = self.o.lod_surface_m
+        at = self.ctx.terrain.height_at
+        for kind, material, land, wet, reach in (
+            ("bank", "shore", 0.7, 0.9, near), ("sand", "sand", 14.0, 4.0, 2 * near),
+            ("rock", "rock", 2.8, 1.3, 2 * near),
+        ):  # fmt: skip
+            strip = shores.shore_strip(g.shore, kind, plan, land, wet, reach)
+            if kind == "sand":
+                mapped = [s.intersection(self.route.buffer(reach)).difference(plan.polygon)
+                          for t, s in plan.shores if s.geom_type.endswith("Polygon")
+                          and t.get("natural") in ("beach", "sand", "shingle")]  # fmt: skip
+                strip = shapely.union_all([strip, *mapped])
+            if strip.is_empty:
+                continue
+            if material == "shore":
+                self.surface(strip, "atlas", _swatch("shore"), take=False)
+            else:
+                self.surface(strip, material, _planar(TILE_M["dm_pl_" + material]), take=False)
+        for m in shores.boulders(g, at, BOULDERS_M):
+            self.emit(m, "rock", "stones")
+        if len(g.shore):
+            self.emit(shores.wall_mesh(g.shore, g.wall_top, 2 * near, swatch_uv("concrete"),
+                                       g.dry), "atlas", "quay")  # fmt: skip
+        self.taken.append(plan.near)
+        for b in plan.bodies:
+            self.out.built["water:" + b.kind] += 1
+        for why, n in plan.skipped.items():
+            self.out.skipped["water:" + why] += n
+        for k, n in zip(*np.unique(g.shore.kind, return_counts=True), strict=True):
+            self.out.built[f"shore:{shores.KINDS[k]}"] += int(n)
+
     def _stop_spot(self, xz: np.ndarray):
         """Where a stop's sign goes: (road point, tangent, outward normal, edge distance, sign
         position), or why there is none. The stop's node may sit on a junction's asphalt, so
@@ -1104,7 +1150,9 @@ def plan_places(
         for a, p in by_kind.get("parking", []):
             pl.logged(pl.parking, a, p, aisles)
         pl.plaza_ground()
-    if o.water:
+    if o.water and ctx.water is not None:
+        pl.water_plan(ctx.water)
+    elif o.water:
         for a, p in by_kind.get("water", []):
             pl.logged(pl.water, a, p)
     if o.bus_stops:
