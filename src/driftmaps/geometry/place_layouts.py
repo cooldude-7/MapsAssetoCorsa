@@ -502,3 +502,46 @@ def parking_stalls(
                                                     cap_style="flat"))  # fmt: skip
                     ok_prev = ok
     return _union(lines), stalls
+
+
+ROW_MODULE = 2 * STALL_D + 2 * AISLE_HALF  # two rows nose to nose with their aisle: 17.9 m
+ROW_SINGLE = STALL_D + 2 * AISLE_HALF  # one row and its aisle: 12.3 m
+END_LANE_M = 7.0  # the cross lane left free at both ends of the rows
+
+
+def lot_aisles(lot: shapely.Geometry, along: np.ndarray | None = None) -> list[np.ndarray]:
+    """Aisle centrelines for a lot whose aisles are not mapped: straight lines along `along`
+    (a unit XZ vector, e.g. from the photo; None: the lot's long side), one every `ROW_MODULE`
+    across the lot so that `parking_stalls` puts a row on both sides of each, back to back
+    with the next aisle's. A strip too narrow for that gets one aisle with a single row. The
+    aisles stop `END_LANE_M` short of the lot's edge (the cross lanes)."""
+    out: list[np.ndarray] = []
+    for poly in (g for g in shapely.get_parts(lot) if g.geom_type == "Polygon"):
+        if poly.area < 150.0:
+            continue
+        u = frame_of(poly).u if along is None else np.asarray(along, float)
+        u = u / max(float(np.linalg.norm(u)), 1e-9)
+        v = np.array([-u[1], u[0]])
+        c = np.asarray(poly.centroid.coords[0])
+        loc = (np.asarray(poly.exterior.coords) - c) @ np.stack([u, v], axis=1)
+        (u0, v0), (u1, v1) = loc.min(axis=0), loc.max(axis=0)
+        width = v1 - v0
+        n = int(width // ROW_MODULE)
+        rest = width - n * ROW_MODULE
+        if n == 0 and width < ROW_SINGLE:
+            continue
+        if n == 0:  # one row along the first edge, the aisle beside it
+            at = [v0 + STALL_D + AISLE_HALF + 0.3]
+        elif rest >= ROW_SINGLE + 0.5:  # and a last single row backing on the last module
+            s = v0 + (rest - ROW_SINGLE) / 2
+            at = [s + ROW_MODULE * (k + 0.5) for k in range(n)]
+            at.append(s + n * ROW_MODULE + STALL_D + AISLE_HALF)
+        else:
+            at = [v0 + rest / 2 + ROW_MODULE * (k + 0.5) for k in range(n)]
+        room = poly.buffer(-END_LANE_M if n else -1.0)
+        for a in at:
+            ln = shapely.LineString([c + u * (u0 - 1.0) + v * a, c + u * (u1 + 1.0) + v * a])
+            for part in shapely.get_parts(ln.intersection(room)):
+                if part.geom_type == "LineString" and part.length >= 3 * STALL_W + 2.0:
+                    out.append(np.asarray(part.coords))
+    return out

@@ -25,7 +25,16 @@ water).
 - photo-found tracks (`place_photo.detect_band`): a red band surrounding a mapped pitch, with
   the field it encloses; only when the detection is clear (module notes there).
 - parking (`amenity=parking`, surface lots): asphalt (gravel when tagged so), stall lines
-  along the `service=parking_aisle` ways, curbs around mapped islands (inner rings). Skipped
+  along the `service=parking_aisle` ways, curbs around mapped islands (inner rings). A lot
+  of `ROWS_MIN_M2` or more with no mapped aisle gets straight rows (`place_layouts.lot_aisles`)
+  in the direction the photo's cars and lines show (`place_photo.aisle_direction`), else along
+  its long side. The lines are yellow where the photo shows yellow ones
+  (`place_photo.line_colour`), else white. Long rows end in curbed grass islands, light
+  poles stand at the back of the
+  stalls and big lots have cart corrals (`geometry.lot_details`). Per stall, whether the
+  photo shows a car in it (`PlacesBuild.stall_cars`, for `geometry.parked_cars`). The
+  pavement the photo shows around the lots (the lanes between a plaza's lots, unmapped rows)
+  is paved too, with the cars the photo shows on it (`_Planner.plaza_ground`). Skipped
   where the photo shows mostly vegetation. Lots within `DRIVABLE_GAP_M` of the drivable
   corridor and within `DRIVABLE_REACH_M` of the route (physical terrain under all of them)
   are `1ROAD` physics and join the hidden walls' corridor (`drivable_corridor`): drivable;
@@ -65,6 +74,7 @@ from driftmaps.ac.model import BlendMode, DepthMode, Material, MaterialProperty,
 from driftmaps.ac.place_textures import ATLAS, GLASS, MESH, TILE_M, place_texture, swatch_uv
 from driftmaps.ac.scene import DECAL_FLAGS, HIDDEN_WALL_FLAGS, Scene, ks_per_pixel
 from driftmaps.geo.places import OsmArea, Places
+from driftmaps.geometry import lot_details as lots
 from driftmaps.geometry import place_layouts as lay
 from driftmaps.geometry import place_photo as photo
 from driftmaps.geometry.place_props import PropSet
@@ -85,6 +95,10 @@ __all__ = [
 DRIVABLE_GAP_M = 4.0
 DRIVABLE_REACH_M = 140.0  # TerrainOptions.near_m (150 m of physical terrain) less a margin
 STOP_REACH_M = 25.0
+ROWS_MIN_M2 = 300.0  # a lot this big with no mapped aisle gets rows of its own
+PLAZA_REACH_M = 22.0  # pavement in the photo this near a built lot is paved too ...
+PLAZA_GAP_M = 12.0  # ... where it lies between lots and buildings no farther apart than twice this
+PLAZA_RIM_M = 3.0  # ... or this close around them
 SIGN_BEHIND_M = 0.9
 SHELTER_BEHIND_M = 3.4
 FIELD_SPORTS = ("soccer", "american_football", "canadian_football", "rugby", "rugby_union",
@@ -136,7 +150,9 @@ MATERIALS: dict[str, tuple[str, str, str]] = {
     "glass": ("dm_pl_glass", GLASS, "glass"),
     "asphalt": ("road", "asphalt", "build"),
     "gravel": ("gravel", "gravel", "build"),
+    "grass": ("grass", "grass", "build"),
     "paint": ("paint_white", "paint_white", "build"),
+    "paint_yellow": ("paint_yellow", "paint_yellow", "build"),
     "hidden": ("wall_hidden", "wall_hidden", "build"),
 }
 
@@ -174,6 +190,8 @@ class PlacesBuild:
     detected: list[dict] = field(default_factory=list)
     stalls: int = 0
     stall_rects: list = field(default_factory=list, repr=False)  # aisle side first
+    # per stall: the photo shows a car there (None: no photo), for geometry.parked_cars
+    stall_cars: list = field(default_factory=list, repr=False)
     drivable_lots: int = 0
     seconds: float = 0.0
     log: list[tuple[int, str, list[str]]] = field(default_factory=list)  # (osm id, kind, what)
@@ -185,6 +203,7 @@ class PlacesBuild:
             "props": dict(sorted(self.props.items())),
             "photo_found": self.detected,
             "stalls": self.stalls,
+            "stalls_taken_in_photo": int(sum(1 for v in self.stall_cars if v)),
             "drivable_lots": self.drivable_lots,
             "meshes": len(self.meshes),
             "vertices": int(sum(m.mesh.vertex_count for m in self.meshes)),
@@ -426,6 +445,8 @@ class _Planner:
         self.props = PropSet(ctx.ground)
         self.keep = ctx.paved.buffer(0.3) if not ctx.paved.is_empty else ctx.paved
         self.route = shapely.LineString(ctx.route_xz)
+        self.lots: list[shapely.Geometry] = []  # asphalt lots built
+        self.lot_stalls: list[tuple[int, int]] = []  # each lot's part of `out.stall_rects`
         bl = [shapely.Polygon(r) for r in ctx.buildings if len(r) >= 3]
         self.blds = shapely.union_all([b.buffer(0) for b in bl]) if bl else shapely.Polygon()
         shapely.prepare(self.blds)
@@ -459,13 +480,14 @@ class _Planner:
             self.taken.append(geom)
         return g
 
-    def lines(self, geom, clip: shapely.Geometry | None = None, lift: float = 0.0) -> None:
+    def lines(self, geom, clip: shapely.Geometry | None = None, lift: float = 0.0,
+              material: str = "paint") -> None:  # fmt: skip
         if geom is None or geom.is_empty:
             return
         g = geom.intersection(clip) if clip is not None else geom
         g = g.difference(self.keep) if not self.keep.is_empty else g
         uv = lambda xz: np.full((len(xz), 2), 0.5)  # noqa: E731 - solid paint
-        self.emit(self.drape.mesh(g, self.o.lift_m + self.o.line_lift_m + lift, uv), "paint",
+        self.emit(self.drape.mesh(g, self.o.lift_m + self.o.line_lift_m + lift, uv), material,
                   "lines")  # fmt: skip
 
     def finish(self) -> PlacesBuild:
@@ -761,17 +783,124 @@ class _Planner:
                 for part in shapely.get_parts(seg):
                     if part.geom_type == "LineString" and part.length > 4.0:
                         mine.append(np.asarray(part.coords))
+            off = self.blds if not self.blds.is_empty else None
+            if not mine and poly.area >= ROWS_MIN_M2:
+                # No aisle is mapped: straight rows as the photo shows them, else along the
+                # lot's long side, and none on the roads that cross the lot.
+                along = photo.aisle_direction(self.ctx.aerial, poly)
+                mine = lay.lot_aisles(poly, along)
+                if not mine and along is not None:  # no room that way
+                    along, mine = None, lay.lot_aisles(poly)
+                if mine:
+                    self.out.built["parking:rows_by_photo" if along is not None
+                                   else "parking:rows_by_shape"] += 1  # fmt: skip
+                if not self.keep.is_empty:
+                    road = self.keep.intersection(poly.envelope)
+                    off = road if off is None else shapely.union(off, road)
             if mine:
-                ln, n = lay.parking_stalls(poly, mine, self.blds if not self.blds.is_empty
-                                           else None, self.out.stall_rects)  # fmt: skip
-                self.lines(ln, g.buffer(0.05))
+                first = len(self.out.stall_rects)
+                ln, n = lay.parking_stalls(poly, mine, off, self.out.stall_rects)
+                yellow = photo.line_colour(self.ctx.aerial, poly) == "yellow"
+                self.out.built["parking:yellow_lines"] += yellow
+                self.lines(ln, g.buffer(0.05), material="paint_yellow" if yellow else "paint")
                 self.out.stalls += n
+                self.lot_stalls.append((first, len(self.out.stall_rects)))
+                seen = photo.stall_cars(self.ctx.aerial, poly, self.out.stall_rects[first:])
+                self.out.stall_cars += seen if seen is not None else [None] * n
+                self.lot_details(first)
+            self.lots.append(poly)
         for hole in poly.interiors if poly.geom_type == "Polygon" else []:
             isl = shapely.Polygon(hole)
             if 6.0 <= isl.area <= 800.0:
                 self.curb(np.asarray(hole.coords))
         self.out.built["parking"] += 1
         self.out.drivable_lots += int(drivable)
+
+    def lot_details(self, first: int) -> None:
+        """Row-end islands (curb and grass), light poles and cart corrals of the lot whose
+        stalls start at `out.stall_rects[first]` (`geometry.lot_details`); never on a road.
+        The stalls they take are stalls no more."""
+        stalls = self.out.stall_rects[first:]
+        plan = lots.plan_lot(stalls)
+        road = self.keep
+
+        def clear(g: shapely.Geometry) -> bool:
+            return road.is_empty or not road.intersects(g)
+
+        for isl in plan.islands:
+            if not clear(isl):
+                continue
+            self.curb(np.asarray(isl.exterior.coords))
+            self.surface(isl.buffer(-0.12, join_style="mitre"), "grass", _planar(4.0),
+                         lift=0.1, take=False)  # fmt: skip
+        for xz, along in plan.poles:
+            at = shapely.Point(xz).buffer(0.7)
+            if clear(at) and not self.blds.intersects(at):
+                self.props.lot_light(xz, along)
+        for mid, into, w, depth in plan.corrals:
+            if clear(shapely.Point(mid).buffer(3.0)):
+                self.props.cart_corral(mid, into, w, depth)
+        keep = [i for i in range(len(stalls)) if i not in plan.gone]
+        self.out.stall_rects[first:] = [stalls[i] for i in keep]
+        cars = self.out.stall_cars[first:]
+        self.out.stall_cars[first:] = [cars[i] for i in keep]
+        self.out.stalls -= len(plan.gone)
+
+    def plaza_ground(self) -> None:
+        """The pavement the photo shows around the built lots but the map has no polygon for
+        (the lanes between the lots of a plaza, the strips along its stores, unmapped rows):
+        asphalt like the lots, so no flat photo with cars baked into it lies between them.
+        Only pavement that touches a built lot, within `PLAZA_REACH_M` of one and between
+        the plaza's lots and buildings (`PLAZA_GAP_M`); never on a road, a building or
+        another place. Visual only."""
+        if self.ctx.aerial is None or not self.lots:
+            return
+        built = shapely.union_all(self.lots)
+        # Between the lots and the buildings beside them only (gaps up to 2 x PLAZA_GAP_M),
+        # and a narrow rim: a street along the plaza that this map does not build keeps
+        # its photo, with its lane lines.
+        inside = built
+        if not self.blds.is_empty:
+            inside = shapely.union(built, self.blds.intersection(built.buffer(PLAZA_REACH_M)))
+        zone = inside.buffer(PLAZA_GAP_M, quad_segs=2).buffer(-(PLAZA_GAP_M - PLAZA_RIM_M),
+                                                              quad_segs=2)  # fmt: skip
+        zone = zone.intersection(built.buffer(PLAZA_REACH_M, quad_segs=2))
+        if not self.blds.is_empty:
+            zone = zone.difference(self.blds.buffer(0.3, quad_segs=1))
+        zone = self.free(zone)
+        reach = built.buffer(1.5, quad_segs=2)
+        shapely.prepare(reach)
+        n = 0
+        for part in _polys(zone):
+            if part.area < 30.0:
+                continue
+            p = photo.patch(self.ctx.aerial, part, 0.0, 0.8)
+            if p is None:
+                continue
+            mask = photo.classes(p.px)["pave"]
+            mask = photo.ndimage.binary_closing(mask, iterations=3)  # cars, lines, shadows
+            mask = photo.ndimage.binary_opening(mask, iterations=1) & p.inside(part)
+            found = photo.band_mask_polygon(mask, p.x0, p.z0, p.res)
+            # out to the lot's own edge: no slivers of photo between the pixels and the lot
+            found = found.buffer(0.7, quad_segs=1).intersection(part)
+            for g in _polys(found):
+                if g.area < 40.0 or not reach.intersects(g):
+                    continue
+                self.emit(self.drape.mesh(g, self.o.lift_m, _planar(16.0)), "asphalt", "surface")
+                self.taken.append(g)
+                n += 1
+                # The cars the photo shows there stand there (a place each, no lines: the
+                # map has no stalls for them).
+                room = g.buffer(-1.0)
+                for c, d in photo.cars_seen(self.ctx.aerial, g):
+                    a, t = c - d * 2.5, np.array([-d[1], d[0]]) * 1.2
+                    spot = shapely.Polygon([a - t, a - t + d * 5.0, a + t + d * 5.0, a + t])
+                    if room.contains(spot):
+                        self.out.stall_rects.append(spot)
+                        self.out.stall_cars.append(True)
+                        self.out.built["parking:cars_in_photo"] += 1
+        if n:
+            self.out.built["parking:photo_pavement"] += n
 
     def curb(self, ring: np.ndarray) -> None:
         p = np.asarray(ring, float)
@@ -912,6 +1041,8 @@ def photo_jobs(
             continue
         x0, z0, x1, z1 = p.bounds
         looks = [(0.0, 0.8)]
+        if a.kind == "parking":  # the rows' direction (the lot's middle), the ground around
+            looks = [(0.0, 0.8), (PLAZA_REACH_M, 0.8), (-0.25 * min(x1 - x0, z1 - z0), 0.25)]
         if a.kind == "pitch":  # the pitch, a running track around it, the bases of a diamond
             looks = [(0.0, 0.4), (30.0, 0.4)]
             if any(s in a.tags.get("sport", "") for s in DIAMOND_SPORTS):
@@ -972,6 +1103,7 @@ def plan_places(
         aisles = [_xz(ctx.projection, w.lonlat) for w in places.aisles]
         for a, p in by_kind.get("parking", []):
             pl.logged(pl.parking, a, p, aisles)
+        pl.plaza_ground()
     if o.water:
         for a, p in by_kind.get("water", []):
             pl.logged(pl.water, a, p)

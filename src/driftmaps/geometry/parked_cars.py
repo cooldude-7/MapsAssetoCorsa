@@ -9,7 +9,9 @@ alike, and writes them in two levels of detail.
 - driveways: on the pavement of a built driveway, nose or tail to the garage door, a second one
   behind or beside it where the driveway is long or wide enough. The pavement ends at the
   sidewalk, so no car blocks one;
-- parking lots: in the stalls painted by `geometry.places`;
+- parking lots: in the stalls painted by `geometry.places`: where the aerial photo shows a car
+  in the stall (and in `PHOTO_EMPTY` of the others), else by chance, fuller near a building.
+  Lots have a limit of their own (`MAX_LOT_CARS`), beside the streets' `MAX_PER_KM`;
 - the kerb: only on curbed residential streets at least `KERB_MIN_WIDTH_M` wide, on the right in
   the direction of traffic, clear of junctions, driveways, crossings, hydrants and bends
   (`KERB_*`, after the Ontario Highway Traffic Act s. 170 distances), not where OpenStreetMap's
@@ -83,7 +85,10 @@ NEAR_M = 230.0  # from the middle of the cell: 170 m or more from every car in i
 FAR_M = 700.0
 MESH_CARS = 24  # in one mesh: KN5 counts a mesh's vertices in 16 bits
 REACH_M = 45.0
-LOT_M = 90.0  # stalls this close to a road
+LOT_M = 600.0  # stalls this close to a built road (a free roam map builds few of them)
+MAX_LOT_CARS = 1500  # in all the lots of a map
+PHOTO_EMPTY = 0.1  # of the stalls the photo shows empty get a car all the same
+DOOR_M = 60.0  # stalls nearer a building than this are fuller, farther ones emptier
 ALIKE_M = 22.0
 NEXT_M = 14.0  # as far as the next house's driveway
 GARAGE_GAP_M = 0.4
@@ -328,14 +333,21 @@ def _driveway_cars(p: _Planner, driveways: Sequence, avoid: shapely.Geometry, gr
 
 
 def _lot_cars(p: _Planner, stalls: Sequence[shapely.Polygon], avoid: shapely.Geometry,
-              ground) -> None:  # fmt: skip
-    """Cars in painted stalls (base, tip, tip, base: the aisle side first). Without a survey
-    fuller towards one end of a lot, as near a shop's door."""
+              ground, photo: Sequence[bool | None] = (),
+              doors: shapely.Geometry | None = None) -> None:  # fmt: skip
+    """Cars in painted stalls (base, tip, tip, base: the aisle side first). `photo`: per stall,
+    whether the aerial photo shows a car there (None: not known): then a car stands where one
+    stood, and in `PHOTO_EMPTY` of the others. Without it by chance, fuller within `DOOR_M` of
+    a building (`doors`), as near a shop's door, and towards one end of a lot."""
 
     def fits(room: shapely.Polygon) -> bool:
         return not avoid.intersects(room)
 
-    for st in stalls:
+    near = np.ones(len(stalls))
+    if doors is not None and not doors.is_empty and len(stalls):
+        mid = shapely.centroid(np.asarray(stalls, object))
+        near = np.clip(1.7 - shapely.distance(mid, doors) / DOOR_M, 0.5, 1.5)
+    for i, st in enumerate(stalls):
         q = np.asarray(st.exterior.coords)[:4]
         c = q.mean(axis=0)
         key = ("stall", round(float(c[0]), 1), round(float(c[1]), 1))
@@ -344,7 +356,16 @@ def _lot_cars(p: _Planner, stalls: Sequence[shapely.Polygon], avoid: shapely.Geo
         d /= depth
         h = C.heading_of(d)
         wave = 0.5 + 0.5 * math.sin(c[0] / 23.0 + 1.7 * math.sin(c[1] / 31.0))
-        height = p.wanted(c, h, "lot", 0.45 + 1.1 * wave, key, "lot")
+        shown = photo[i] if i < len(photo) else None
+        if shown is None:
+            height = p.wanted(c, h, "lot", (0.45 + 1.1 * wave) * float(near[i]), key, "lot")
+        else:  # the photo's cars; the lidar tells how tall, where it saw the same car
+            p.stats["lot places in the photo"] += 1
+            p.stats["lot cars in the photo"] += bool(shown)
+            got = p.seen.at(c, h) if p.seen is not None else None
+            height = got[1] if got is not None and got[0] else 0.0
+            if not shown and _u01(p.seed, *key, "parked") >= PHOTO_EMPTY:
+                height = None
         if height is None:
             continue
         turned = 0.0 if _u01(p.seed, *key, "in") < 0.82 else 180.0
@@ -514,8 +535,12 @@ class ParkedCars:
 
 def summary_line(st: dict) -> str:
     """One line for the build's summary."""
+    seen = ""
+    if st.get("lot places in the photo"):
+        seen = (f" (the photo shows {st.get('lot cars in the photo', 0)} cars in "
+                f"{st['lot places in the photo']} stalls)")  # fmt: skip
     return (
-        f"parked   {st['cars']} cars: {st['driveway']} on driveways, {st['lot']} in lots, "
+        f"parked   {st['cars']} cars: {st['driveway']} on driveways, {st['lot']} in lots{seen}, "
         f"{st['street']} at the kerb; {st.get('cars to hit', 0)} can be hit; "
         f"{st['triangles']:,} triangles, {st['meshes']} meshes"
     )
@@ -526,7 +551,8 @@ def plan_parked(*, seed: object, driveways: Sequence, stalls: Sequence[shapely.P
                 homes: shapely.Geometry, solid: shapely.Geometry, no_parking: shapely.Geometry,
                 asphalt: shapely.Geometry,
                 kerb_keep_off: shapely.Geometry, ground, reachable: shapely.Geometry,
-                seen: SeenCars | None = None, route_xz: np.ndarray | None = None
+                seen: SeenCars | None = None, route_xz: np.ndarray | None = None,
+                stall_photo: Sequence[bool | None] = ()
                 ) -> ParkedCars:  # fmt: skip
     """Stand the cars. `homes`: buildings; `solid`: those and posts; `no_parking`: roads and
     sidewalks (for cars on driveways and in lots); `asphalt`: the streets' own pavement;
@@ -541,12 +567,32 @@ def plan_parked(*, seed: object, driveways: Sequence, stalls: Sequence[shapely.P
     _driveway_cars(p, driveways, avoid, ground)
     mids = np.array([s.centroid.coords[0] for s in stalls]).reshape(-1, 2)
     near = roads.query(mids)[0] < LOT_M if len(mids) else ()
-    _lot_cars(p, [s for s, k in zip(stalls, near, strict=True) if k], avoid, ground)
+    photo = list(stall_photo) if len(stall_photo) == len(stalls) else [None] * len(stalls)
+    first = len(p.out)
+    _lot_cars(p, [s for s, k in zip(stalls, near, strict=True) if k], avoid, ground,
+              [v for v, k in zip(photo, near, strict=True) if k], homes)  # fmt: skip
+    # The lots have a limit of their own (a plaza's cars are what makes it one), so they never
+    # push the driveways' cars out; chance picks which stay when there are more.
+    lot = list(range(first, len(p.out)))
+    if len(lot) > MAX_LOT_CARS:
+        u = np.array([_u01(seed, *p.keys[i], "stays") for i in lot])
+        gone = {lot[i] for i in np.argsort(u, kind="stable")[MAX_LOT_CARS:].tolist()}
+        p.stats["lot cars over the limit"] = len(gone)
+        keep = [i for i in range(len(p.out)) if i not in gone]
+        p.out, p.keys = [p.out[i] for i in keep], [p.keys[i] for i in keep]
+        p.rooms = [p.rooms[i] for i in keep]
+        p.grid = {}
+        for i, s in enumerate(p.out):
+            p.grid.setdefault((math.floor(s.x / 25.0), math.floor(s.z / 25.0)), []).append(i)
+    lots = {p.keys[i] for i in range(first, len(p.out))}
     _kerb_cars(p, streets, asphalt, kerb_keep_off, homes)
     most = int(np.clip(MAX_PER_KM * street_km, MIN_CARS, MAX_CARS))
+    # The lots' cars used to come out of the streets' limit, about a fifth of it: the
+    # driveways and kerbs keep what they had then, no more.
+    most += len(lots) - min(len(lots), most // 5)
     if len(p.out) > most:
         # Weighted sampling: u^(1/w), the largest stay. What the survey saw goes last.
-        w = np.array([3.0 if k in p.seen_ids else 1.0 for k in p.keys])
+        w = np.array([1e6 if k in lots else 3.0 if k in p.seen_ids else 1.0 for k in p.keys])
         if route_xz is not None and len(route_xz):
             at = np.array([[s.x, s.z] for s in p.out])
             w[cKDTree(route_xz).query(at)[0] < ROUTE_M] *= ROUTE_WEIGHT
@@ -614,6 +660,7 @@ def for_build(geo, sc, ground, reachable: shapely.Geometry, seed: object, *,
         asphalt=net.polygons.get("asphalt", _NONE), kerb_keep_off=shapely.union_all(off),
         ground=on, reachable=reachable, seen=seen,
         route_xz=m.centre[:, [0, 2]] if lap_lonlat is None else None,
+        stall_photo=getattr(sc.places, "stall_cars", ()) if sc.places is not None else (),
     )  # fmt: skip
     out.single = single
     return out
