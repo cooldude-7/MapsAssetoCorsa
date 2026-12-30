@@ -31,6 +31,7 @@ BUILT, PART, DROP, NONE = "built", "partly", "dropped", "ignored"
 RULES: tuple[tuple, ...] = (
     ("water tower", "man_made", "water_tower|storage_tank|reservoir_covered", NONE, 3, True, ""),
     ("silo", "man_made", "silo|bunker_silo", NONE, 3, True, ""),
+    ("floodlight mast", "tower:type", "lighting", NONE, 2, True, ""),
     ("mast / telecom tower", "man_made", "mast|tower|communications_tower", NONE, 3, True, ""),
     ("chimney", "man_made", "chimney", NONE, 3, True, ""),
     ("wind turbine", "power", "generator", NONE, 3, True, "generator:source=wind"),
@@ -94,14 +95,17 @@ RULES: tuple[tuple, ...] = (
     ("storage yard, quarry, site", "landuse", "quarry|construction|landfill|railway|depot", NONE,
      1, False, "photo only"),
     ("land use", "landuse", None, BUILT, 1, False, ""),
+    ("hydro pole", "man_made", "utility_pole", BUILT, 2, False, ""),
     ("other man_made", "man_made", None, NONE, 1, False, ""),
     ("other natural", "natural", None, NONE, 1, False, ""),
 )  # fmt: skip
-KEYS = tuple(dict.fromkeys(r[1] for r in RULES))
+KEYS = tuple(dict.fromkeys(r[1] for r in RULES if ":" not in r[1]))
 
 
 def classify(tags: dict[str, str]) -> tuple | None:
-    """The first of `RULES` that fits the tags."""
+    """The first of `RULES` that fits the tags (None too for what stands out of sight)."""
+    if tags.get("location") in ("underground", "roof", "rooftop", "indoor"):
+        return None
     for rule in RULES:
         name, key, values = rule[:3]
         v = tags.get(key)

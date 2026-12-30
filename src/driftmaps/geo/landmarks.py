@@ -6,7 +6,8 @@ Two Overpass queries per tile, cached like every other (`<cache>/overpass/<sha25
 a neighbouring route reuses them:
 
 - `NEAR_DEG` tiles within `NEAR_M` of the route: railway tracks, level crossings, platforms,
-  cemeteries, places of worship, and the public buildings that fly a flag;
+  cemeteries, places of worship, the public buildings that fly a flag, substations, and the
+  mapped benches, bins, bike racks, picnic tables, bollards, statues and golf greens;
 - `FAR_DEG` tiles within `FAR_M`: the tall things, seen from far away, and the hydro lines on
   towers.
 
@@ -40,8 +41,14 @@ MAN_MADE = {
     "mast": "mast", "communications_tower": "mast", "tower": "mast", "chimney": "chimney",
     "flagpole": "flag",
 }  # fmt: skip
+SMALL_NODES = (("amenity", "bench", "bench"), ("amenity", "waste_basket", "bin"),
+               ("amenity", "bicycle_parking", "bike_rack"), ("barrier", "bollard", "bollard"),
+               ("leisure", "picnic_table", "picnic_table"))  # fmt: skip
 FLAG_AMENITIES = ("school", "townhall", "fire_station", "police", "post_office", "library",
                   "courthouse", "community_centre")  # fmt: skip
+
+_OTHER_TOWERS = ("cooling", "bell_tower", "observation", "watchtower", "climbing",
+                 "monitoring", "siren", "defensive", "minaret", "pagoda", "hose")  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -68,6 +75,29 @@ class Landmarks:
         return dict(Counter(i.kind for i in self.items))
 
 
+def _small_kind(tags: Mapping[str, str], typ: str) -> str | None:
+    """The small things that stand in parks, squares and yards."""
+    if tags.get("indoor") == "yes":
+        return None
+    if typ == "node":
+        for key, value, kind in SMALL_NODES:
+            if tags.get(key) == value:
+                return kind
+        art = tags.get("artwork_type")
+        if tags.get("tourism") == "artwork" and art in ("statue", "sculpture", "bust", "stone"):
+            return "statue"
+        if tags.get("historic") in ("memorial", "monument") and tags.get("memorial") not in (
+            "plaque", "bench", "tree", "blue_plaque", "stolperstein", "vehicle", "ghost_bike",
+        ):  # fmt: skip
+            return "statue" if tags.get("memorial") == "statue" else "stele"
+        return None
+    if tags.get("golf") == "green":
+        return "golf_pin"
+    if tags.get("power") == "substation" and tags.get("substation") != "minor_distribution":
+        return "substation" if tags.get("building") is None else None
+    return None
+
+
 def kind_of(tags: Mapping[str, str], typ: str) -> str | None:
     """What an OSM element (`typ` node, way or relation) is here, or None."""
     if tags.get("railway") in TRACKS:
@@ -76,15 +106,19 @@ def kind_of(tags: Mapping[str, str], typ: str) -> str | None:
         return "level_crossing"
     if typ != "node" and "platform" in (tags.get("railway"), tags.get("public_transport")):
         return "platform" if tags.get("bus") != "yes" else None
+    small = _small_kind(tags, typ)
+    if small is not None:
+        return small
     if tags.get("location") in ("underground", "indoor", "roof", "rooftop"):
         return None
     made = MAN_MADE.get(tags.get("man_made", "")) or MAN_MADE.get(tags.get("building", ""))
     if made is not None:
-        if made == "mast" and tags.get("tower:type") in (
-            "lighting", "cooling", "bell_tower", "observation", "watchtower", "climbing",
-            "monitoring", "siren", "defensive", "minaret", "pagoda",
-        ):  # fmt: skip
+        if made == "mast" and "lighting" in tags.get("tower:type", ""):
+            return "floodlight"
+        if made == "mast" and any(k in tags.get("tower:type", "") for k in _OTHER_TOWERS):
             return None
+        if made == "tank" and tags.get("content") in ("silage", "grain", "feed"):
+            return "silo"
         return made
     if tags.get("power") == "generator":
         return "turbine" if tags.get("generator:source") == "wind" else None
@@ -137,6 +171,10 @@ def near_query(tile: tuple[int, int], timeout_s: int = 90) -> str:
         'way["building"~"^(church|chapel|cathedral)$"]',
         f'node["amenity"~"^({flags})$"]', f'way["amenity"~"^({flags})$"]',
         'node["man_made"="flagpole"]',
+        'node["amenity"~"^(bench|waste_basket|bicycle_parking)$"]',
+        'node["leisure"="picnic_table"]', 'node["barrier"="bollard"]',
+        'node["tourism"="artwork"]', 'node["historic"~"^(memorial|monument)$"]',
+        'way["golf"="green"]', 'way["power"="substation"]',
     ), tile, NEAR_DEG, timeout_s)  # fmt: skip
 
 

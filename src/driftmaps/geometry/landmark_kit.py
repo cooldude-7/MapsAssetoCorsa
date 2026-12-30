@@ -99,6 +99,16 @@ class Kit:
         self.flat(MeshData(p, np.tile(n, (k + 1, 1)), np.zeros((k + 1, 2)),
                            np.tile([1.0, 0.0, 0.0], (k + 1, 1)), tri), colour)  # fmt: skip
 
+    def two_sided(self, q: Sequence[np.ndarray], colour: str) -> None:
+        """A flat polygon of 3 or 4 points, seen from both sides."""
+        p = np.asarray(q, float)
+        n = np.cross(p[1] - p[0], p[2] - p[0])
+        n /= max(float(np.linalg.norm(n)), 1e-9)
+        tri = np.array([0, 1, 2] if len(p) == 3 else [0, 1, 2, 0, 2, 3])
+        for order, way in ((tri, n), (tri[::-1], -n)):
+            self.flat(MeshData(p.copy(), np.tile(way, (len(p), 1)), np.zeros((len(p), 2)),
+                               np.tile([1.0, 0.0, 0.0], (len(p), 1)), order.copy()), colour)
+
     def turned(self, xz, y: float, profile: Sequence[tuple[float, float]], colour: str,
                sides: int = 20) -> None:  # fmt: skip
         """A turned shape standing at `xz`: `profile` (radius, height above `y`) going up."""

@@ -1,6 +1,7 @@
 """What stands out beside and behind the road, from the map (`geo.landmarks`): railways
 (`geometry.railway`), hydro towers and their wires, water towers, silos, storage tanks, telecom
-masts, chimneys, wind turbines, church steeples, cemeteries and flag poles.
+masts, chimneys, wind turbines, church steeples, cemeteries, flag poles, and
+the small things of parks and yards (`geometry.park_items`).
 
 Where things stand and how big they are comes from the map: the mapped place, its outline and
 its `height`; then the lidar's height over the ground there; then a usual size. A steeple is
@@ -28,6 +29,7 @@ from driftmaps.ac.model import DepthMode, Material, MaterialProperty, TextureMap
 from driftmaps.ac.scene import ks_per_pixel
 from driftmaps.geo.landmarks import Landmark, Landmarks
 from driftmaps.geometry.landmark_kit import UP, Kit, LandmarkMesh, v3
+from driftmaps.geometry.park_items import ITEMS, floodlight, platform, substation
 from driftmaps.geometry.railway import Rails, build_railways
 
 __all__ = ["LandmarksBuild", "add_landmarks", "mark_xz", "plan_landmarks", "street_rest",
@@ -183,7 +185,12 @@ def chimney(st: _Site, m: Landmark, p, r: float) -> None:
 
 
 def mast(st: _Site, m: Landmark, p, r: float) -> None:
-    """A telecom mast: a steel pole up to 32 m, a lattice tower above, antennas on top."""
+    """A telecom mast: a steel pole up to 32 m, a lattice tower above, antennas on top. A mapped
+    "tower" of no named kind is one only where the lidar shows something tall and thin."""
+    if m.tags.get("man_made") == "tower" and not {"tower:type", "tower:construction"} & {*m.tags}:
+        top = st.lidar(p, 3.0)
+        if not np.isfinite(top).any() or np.nanmax(top) < 18.0:
+            return
     h = st.height(m.tags, p, 3.0, 15.0, 250.0, 35.0)
     y, kit = st.y(p), st.kit
     pole = m.tags.get("tower:construction") in ("freestanding", "monopole", "tube") and h < 50
@@ -573,7 +580,8 @@ def plan_landmarks(
         st.count = out.count
         st.clear.append(rails.area)
     for name, fn in (("water_tower", water_tower), ("silo", silo), ("tank", tank),
-                     ("chimney", chimney), ("mast", mast), ("turbine", turbine)):  # fmt: skip
+                     ("chimney", chimney), ("mast", mast), ("turbine", turbine),
+                     ("floodlight", floodlight)):  # fmt: skip
         for m in marks.of(name):
             p, r = _shape(at[id(m)])
             d = st.near(p)
@@ -581,7 +589,10 @@ def plan_landmarks(
                 continue
             kit.at = tuple(p)
             kit.lod = 1200.0 if name in ("silo", "tank") else TALL_LOD_M
+            before = sum(map(len, kit.parts.values()))
             tried(fn, m, p, r)
+            if sum(map(len, kit.parts.values())) == before:
+                continue
             out.count[name] += 1
             st.clear.append(shapely.Point(p).buffer((r or 1.5) + 0.5))
             if d < 60.0:
@@ -598,6 +609,17 @@ def plan_landmarks(
                                  *(g.buffer(1.5) for g in buildings), rails.area])  # fmt: skip
     shapely.prepare(blocked)
     _public_flags(st, [(m, at[id(m)]) for m in marks.of("public")], list(buildings), blocked)
+    for m in marks.of(*ITEMS):
+        p, _ = _shape(at[id(m)])
+        if st.near(p) < 200.0 and paved.distance(shapely.Point(p)) > 0.4:
+            kit.at, kit.lod = tuple(p), 220.0
+            tried(ITEMS[m.kind], m, p)
+            out.count[m.kind] += 1
+    solid = shapely.union_all(list(buildings)) if len(buildings) else shapely.Polygon()
+    for m in marks.of("substation"):
+        tried(substation, m, at[id(m)], solid)
+    for m in marks.of("platform"):
+        tried(platform, m, at[id(m)], rails.tracks)
     for m in marks.of("flag"):
         p = at[id(m)][0]
         if st.near(p) < 250.0 and st.free(p, 0.3):

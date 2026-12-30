@@ -66,9 +66,10 @@ def test_osm_elements_are_sorted_into_kinds():
     assert kind_of({"railway": "abandoned"}, "way") is None
     assert kind_of({"man_made": "storage_tank", "location": "underground"}, "way") is None
     assert kind_of({"building": "silo"}, "way") == "silo"
-    assert kind_of({"man_made": "tower", "tower:type": "lighting"}, "node") is None
+    assert kind_of({"man_made": "tower", "tower:type": "cooling"}, "node") is None
     assert kind_of({"power": "generator", "generator:source": "solar"}, "way") is None
     assert kind_of({"power": "generator", "generator:source": "wind"}, "node") == "turbine"
+    assert kind_of({"man_made": "storage_tank", "content": "silage"}, "node") == "silo"
     assert kind_of({"building": "yes"}, "way") is None
 
 
@@ -256,3 +257,28 @@ def test_kit_shapes_face_outwards_and_textures_encode():
         assert ((n * c).sum(axis=1)[big] > 0).all()
     for stem in (ATLAS, TRACK, LATTICE):
         assert len(landmark_texture(f"{stem}.dds").data) > 1000
+
+
+def test_park_items_a_substation_and_a_platform():
+    kinds = ["bench", "bin", "bike_rack", "picnic_table", "bollard", "statue", "stele"]
+    items = [mark(100 + k, kind, (10.0 * k, 9.0)) for k, kind in enumerate(kinds)]
+    items += [mark(200, "golf_pin", square(30, 40, 6)), mark(201, "floodlight", (0.0, 40.0)),
+              mark(202, "substation", square(-80, 45, 25)),
+              mark(203, "bench", (50.0, 0.0)),  # mapped on the road: left out
+              mark(204, "rail", [(120.0, 20.0), (120.0, 160.0)]),
+              mark(205, "platform", [(123, 40), (127, 40), (127, 110), (123, 110), (123, 40)],
+                   {"railway": "platform"})]  # fmt: skip
+    b = plan(items)
+    check_fronts(b)
+    for kind in (*kinds, "golf_pin", "floodlight", "substation", "platform"):
+        assert b.count[kind] == 1, kind
+    p = points(b)
+    assert not shapely.contains_xy(ROAD, p[:, 0], p[:, 2]).any()
+
+
+def test_small_things_from_the_map():
+    assert kind_of({"amenity": "bench"}, "node") == "bench"
+    assert kind_of({"historic": "memorial", "memorial": "plaque"}, "node") is None
+    assert kind_of({"tourism": "artwork", "artwork_type": "mural"}, "node") is None
+    assert kind_of({"golf": "green"}, "way") == "golf_pin"
+    assert kind_of({"man_made": "mast", "tower:type": "lighting"}, "node") == "floodlight"

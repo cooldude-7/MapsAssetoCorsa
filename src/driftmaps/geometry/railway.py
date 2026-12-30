@@ -219,11 +219,13 @@ def _draw(kit: Kit, t: Track, ground: Heights) -> None:
                 for side in (-1.0, 1.0):  # the ballast's slopes
                     g = np.minimum(ground(p + m * side * (half + 1.0)), y - 0.3) - 0.25
                     low = np.where(deck, y - 0.5, g) - y
-                    foot = np.where(deck, half + 0.05, half + 1.0) * side
+                    foot = np.where(deck, half + 0.05, half + np.maximum(1.0, -1.2 * low)) * side
                     rows = np.stack([v3s(p + m * side * half, y),
                                      v3s(p + m * foot[:, None], y + low)], 1)  # fmt: skip
                     rows = rows if side > 0 else rows[:, ::-1]
-                    kit.flat(grid(rows, np.zeros((len(p), 2, 2))), "ballast")
+                    edge = np.array([0.0, 0.1]) if side > 0 else np.array([0.1, 0.0])
+                    uv = np.stack(np.broadcast_arrays(edge[None], v[:, None]), 2)  # bare ballast
+                    kit.put(grid(rows, uv), "track")
             else:  # rubber panels between and beside the rails
                 kit.flat(_strip(p, m, y, -1.45, 1.45, 0.012, 0.012), "rubber")
             kit.lod = 350.0
