@@ -586,7 +586,10 @@ def plan_parked(*, seed: object, driveways: Sequence, stalls: Sequence[shapely.P
             p.grid.setdefault((math.floor(s.x / 25.0), math.floor(s.z / 25.0)), []).append(i)
     lots = {p.keys[i] for i in range(first, len(p.out))}
     _kerb_cars(p, streets, asphalt, kerb_keep_off, homes)
-    most = int(np.clip(MAX_PER_KM * street_km, MIN_CARS, MAX_CARS)) + len(lots)
+    most = int(np.clip(MAX_PER_KM * street_km, MIN_CARS, MAX_CARS))
+    # The lots' cars used to come out of the streets' limit, about a fifth of it: the
+    # driveways and kerbs keep what they had then, no more.
+    most += len(lots) - min(len(lots), most // 5)
     if len(p.out) > most:
         # Weighted sampling: u^(1/w), the largest stay. What the survey saw goes last.
         w = np.array([1e6 if k in lots else 3.0 if k in p.seen_ids else 1.0 for k in p.keys])

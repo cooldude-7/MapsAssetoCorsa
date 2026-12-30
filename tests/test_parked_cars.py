@@ -142,7 +142,7 @@ def test_lot_cars_stand_where_the_photo_shows_them_and_have_their_own_limit(monk
     monkeypatch.setattr(P, "SHARE", {k: 1.0 for k in P.SHARE})
     both = plan(stalls=stalls, stall_photo=[True] * len(stalls), driveways=DRIVES, street_km=1.0)
     assert sum(s.place == "lot" for s in both.spots) == 4
-    assert sum(s.place != "lot" for s in both.spots) == P.MAX_PER_KM
+    assert sum(s.place != "lot" for s in both.spots) == P.MAX_PER_KM - 3  # a fifth less
     assert apart(both.spots)
 
 
