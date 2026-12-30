@@ -128,6 +128,46 @@ class PropSet:
     def hidden(self, c: np.ndarray, size, fwd: np.ndarray) -> None:
         self.parts["hidden"].append(box(c, size, _heading(fwd)))
 
+    # -- parking lots ------------------------------------------------------------------------
+
+    def lot_light(self, xz: np.ndarray, along: np.ndarray, height: float = 9.0) -> None:
+        """A parking lot light: a dark steel pole on a concrete base with two box heads on a
+        short arm along the row (`along`), lenses down. A hidden box around the base."""
+        along = np.asarray(along, float)
+        y = self._y(xz)
+        self.block(_v3(xz, y + 0.4), (0.5, 0.9, 0.5), along, "concrete")
+        self.beam(_v3(xz, y + 0.8), _v3(xz, y + height), 0.14, "dark")
+        a, b = np.asarray(xz) - along * 0.9, np.asarray(xz) + along * 0.9
+        self.beam(_v3(a, y + height - 0.1), _v3(b, y + height - 0.1), 0.08, "dark")
+        for end in (a, b):
+            self.block(_v3(end, y + height - 0.1), (0.34, 0.14, 0.62), along, "dark")
+            self.block(_v3(end, y + height - 0.18), (0.26, 0.02, 0.5), along, "white")
+        self.hidden(_v3(xz, y + 1.0), (0.5, 2.4, 0.5), along)
+        self._tally("lot_light")
+
+    def cart_corral(self, mid: np.ndarray, into: np.ndarray, width: float, depth: float) -> None:
+        """A cart corral in one stall (centre `mid`, `into` pointing away from the aisle): two
+        galvanised tube rails, closed at the back, open to the aisle, a sign over the back."""
+        into = np.asarray(into, float)
+        side = np.array([-into[1], into[0]])
+        y = self._y(mid)
+        half, back, front = 0.5 * width - 0.45, 0.5 * depth - 0.5, -0.5 * depth + 0.9
+        ends = []
+        for s in (-1.0, 1.0):
+            p0, p1 = mid + side * s * half + into * front, mid + side * s * half + into * back
+            ends.append(p1)
+            for h in (0.55, 1.05):
+                self.beam(_v3(p0, y + h), _v3(p1, y + h), 0.05, "galv")
+            for f in (0.0, 0.5, 1.0):
+                self.post(p0 + (p1 - p0) * f, 1.05, 0.05, "galv", y)
+            self.hidden(_v3((p0 + p1) / 2, y + 0.55), (0.12, 1.1, back - front), into)
+        for h in (0.55, 1.05):
+            self.beam(_v3(ends[0], y + h), _v3(ends[1], y + h), 0.05, "galv")
+        for e in ends:  # the sign's posts
+            self.beam(_v3(e, y + 1.05), _v3(e, y + 2.5), 0.05, "galv")
+        self.block(_v3(0.5 * (ends[0] + ends[1]), y + 2.25), (2 * half, 0.5, 0.04), into, "blue")
+        self._tally("cart_corral")
+
     # -- bus stops ---------------------------------------------------------------------------
 
     def bus_sign(self, xz: np.ndarray, along: np.ndarray, out: np.ndarray) -> None:

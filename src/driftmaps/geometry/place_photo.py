@@ -280,3 +280,105 @@ def diamond_size(aerial, diamond_at) -> tuple[float | None, bool | None]:
     if skinned or top < 0.4 or top < 1.5 * second:
         return None, skinned
     return BASE_SIZES_M[order[0]], skinned
+
+
+def aisle_direction(aerial, lot: shapely.Geometry, res: float = 0.25) -> np.ndarray | None:
+    """The direction the aisles of a parking lot run (a unit XZ vector), read from the photo;
+    None when it does not say. Stall lines and the long sides of parked cars lie across the
+    aisle, so the brightness changes fastest *along* it: the strongest direction of the
+    photo's edges inside the lot, when it clearly beats the one square to it."""
+    if aerial is None or lot.is_empty:
+        return None
+    c = lot.representative_point()
+    win = lot.intersection(shapely.box(c.x - 60.0, c.y - 60.0, c.x + 60.0, c.y + 60.0))
+    p = patch(aerial, win, 0.0, res)
+    if p is None or min(p.px.shape[:2]) < 24:
+        return None
+    lum = p.px[..., :3].mean(axis=2)
+    gz, gx = np.gradient(lum)
+    mag = np.hypot(gx, gz)
+    ok = p.inside(lot.buffer(-2.0)) & ~classes(p.px)["veg"]
+    if ok.sum() < 400:
+        return None
+    strong = ok & (mag > max(float(np.percentile(mag[ok], 80.0)), 4.0))
+    if strong.sum() < 100:  # bare asphalt: nothing to read
+        return None
+    ang = np.arctan2(gz[strong], gx[strong]) % math.pi
+    hist = np.bincount((ang / math.pi * 36).astype(int) % 36, weights=mag[strong], minlength=36)
+    hist = hist + np.roll(hist, 1) + np.roll(hist, -1)  # 15 degrees wide
+    k = int(np.argmax(hist))
+    if hist[k] < 1.5 * hist.mean() or hist[k] < 1.2 * hist[(k + 18) % 36]:
+        return None
+    d = (ang - (k + 0.5) * math.pi / 36 + math.pi / 2) % math.pi - math.pi / 2
+    near = np.abs(d) < math.radians(10.0)
+    a = (k + 0.5) * math.pi / 36 + float(np.average(d[near], weights=mag[strong][near]))
+    return np.array([math.cos(a), math.sin(a)])
+
+
+def _odd(p: Patch) -> np.ndarray:
+    """Pixels that are no bare pavement: a car's paint, glass or shadow is much lighter,
+    darker or more colourful than the asphalt around it (the median of about 13 m)."""
+    rgb = p.px[..., :3]
+    lum = rgb.mean(axis=2)
+    k = max(1, int(round(1.2 / p.res)))  # the median on a coarser grid: quick
+    small = lum[::k, ::k]
+    med = ndimage.median_filter(small, size=11, mode="nearest")
+    med = np.kron(med, np.ones((k, k), np.float32))[: lum.shape[0], : lum.shape[1]]
+    odd = (np.abs(lum - med) > 18.0) | ((rgb.max(axis=2) - rgb.min(axis=2)) > 35.0)
+    return odd & ~classes(p.px)["veg"]
+
+
+CAR_M2 = (4.5, 13.0)  # a car from above
+CAR_LONG_M = (3.2, 6.2)
+CAR_WIDE_M = (1.3, 2.7)
+
+
+def cars_seen(aerial, ground: shapely.Geometry, res: float = 0.3) -> list[tuple]:
+    """The parked cars the photo shows on `ground` (pavement without mapped stalls): each
+    (XZ centre, unit XZ long axis). A car is an `_odd` patch of a car's size and shape, alone
+    (two cars touching, a truck or a shadow are no car). Empty without a photo."""
+    p = patch(aerial, ground, 0.0, res)
+    if p is None:
+        return []
+    odd = ndimage.binary_opening(_odd(p) & p.inside(ground), iterations=1)
+    lab, n = ndimage.label(odd)
+    if not n:
+        return []
+    out = []
+    px2 = p.res * p.res
+    for k, sl in enumerate(ndimage.find_objects(lab), start=1):
+        rows, cols = np.nonzero(lab[sl] == k)
+        if not CAR_M2[0] <= len(rows) * px2 <= CAR_M2[1]:
+            continue
+        xz = np.stack([cols + sl[1].start + 0.5, rows + sl[0].start + 0.5], axis=1) * p.res
+        c = xz.mean(axis=0)
+        w, v = np.linalg.eigh(np.cov((xz - c).T))
+        wide, long_ = (float(np.sqrt(12.0 * max(e, 0.0))) for e in w)  # of a filled rectangle
+        if CAR_LONG_M[0] <= long_ <= CAR_LONG_M[1] and CAR_WIDE_M[0] <= wide <= CAR_WIDE_M[1]:
+            out.append((c + [p.x0, p.z0], v[:, 1]))
+    return out
+
+
+def stall_cars(aerial, lot: shapely.Geometry, stalls, res: float = 0.3) -> list[bool] | None:
+    """For each stall rectangle (base, tip, tip, base) of a lot: does the photo show a car in
+    it? (`_odd`.) None without a photo or when nearly every stall looks taken (a lot in deep
+    shade or with a patterned surface)."""
+    if not len(stalls):
+        return []
+    p = patch(aerial, lot, 0.0, res)
+    if p is None:
+        return None
+    odd = _odd(p)
+    q = np.array([np.asarray(s.exterior.coords)[:4] for s in stalls])  # (N, 4, 2)
+    c = q.mean(axis=1)
+    d = 0.5 * (q[:, 1] + q[:, 2]) - 0.5 * (q[:, 0] + q[:, 3])
+    d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
+    t = np.stack([-d[:, 1], d[:, 0]], axis=1)
+    at = [c + d * a + t * b for a in (-1.3, 0.0, 1.3) for b in (-0.45, 0.0, 0.45)]
+    at = np.stack(at, axis=1)  # (N, 9, 2)
+    col = np.clip(((at[..., 0] - p.x0) / p.res).astype(int), 0, odd.shape[1] - 1)
+    row = np.clip(((at[..., 1] - p.z0) / p.res).astype(int), 0, odd.shape[0] - 1)
+    taken = odd[row, col].mean(axis=1) >= 0.45
+    if len(taken) >= 20 and taken.mean() > 0.85:
+        return None
+    return [bool(v) for v in taken]
