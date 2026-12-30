@@ -77,7 +77,8 @@ def test_the_street_planner_adds_them_only_when_asked():
     st = street()
     for on in (False, True):
         plan = FurniturePlan()
-        stats = plan_street_objects(plan, [st], surface(st), flat, keep_off=DRIVES, boxes=on)
+        stats = plan_street_objects(plan, [st], surface(st), flat, keep_off=DRIVES, boxes=on,
+                                    hydrants=on)  # fmt: skip
         made = [i for i in plan.items if i.kind == BOX_GREEN]
         assert bool(made) == on and stats.get("boxes_rule", 0) == len(made)
         assert any(i.kind == HYDRANT for i in plan.items) == on

@@ -3210,6 +3210,7 @@ def _street_objects(geo: TrackGeometry, plan: FurniturePlan, surface: DrivableSu
             sc.footprints.footprints if sc.footprints is not None else ()))
             if p is not None and not p.is_empty],
         boxes=sc.details is None,  # the detailed models make their own (detail.scene._boxes)
+        hydrants=True,
     )  # fmt: skip
 
 

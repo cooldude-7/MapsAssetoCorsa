@@ -218,12 +218,13 @@ def plan_street_objects(
     junctions: np.ndarray | None = None,
     houses: Sequence[shapely.Geometry] = (),
     boxes: bool = False,
+    hydrants: bool = False,
 ) -> dict[str, int]:  # fmt: skip
     """Replace the plan's poles, wires and lights (module docs), in place; returns counts.
     `covered(xz)`: the survey saw the place; `dense(xz)`: well enough to trust an empty spot;
     `walks`: sidewalks; `keep_off`: driveways and their curb cuts; `junctions` (K, 2);
-    `houses`: buildings, which nothing stands in; `boxes`: also the green hydro boxes and
-    hydrants that no photo or map shows (`geometry.boulevard_items`)."""
+    `houses`: buildings, which nothing stands in; `boxes`, `hydrants`: also the green hydro
+    boxes / the hydrants that no photo or map shows (`geometry.boulevard_items`)."""
     stats: Counter = Counter()
 
     def seen(xz: np.ndarray) -> np.ndarray:
@@ -390,8 +391,9 @@ def plan_street_objects(
               keep_off, junctions, sig_tree)  # fmt: skip
     plan.items = kept + lamps
     plan.wires = wires
-    if boxes:
-        for name, rule in (("boxes_rule", rule_boxes), ("hydrants_rule", rule_hydrants)):
+    for on, name, rule in ((boxes, "boxes_rule", rule_boxes),
+                           (hydrants, "hydrants_rule", rule_hydrants)):  # fmt: skip
+        if on:
             made = rule(streets, surface, ground, plan.items, walks=walks, keep_off=keep_off,
                         junctions=junctions, houses=house_tree)  # fmt: skip
             plan.items += made
