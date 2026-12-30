@@ -1999,13 +1999,15 @@ def build_network(
         stop_paint += [g for k, g in p.paint if k == "paint_white"]
     # One surface for all of it: crosswalks and stop lines of two legs (a divided road's
     # carriageways, a turn lane) can overlap, and two coplanar copies flicker.
-    add("paint_white", _union(stop_paint), lift=PAINT_LIFT_M + 0.004, tile=1.0)
+    raised_all = _union([p for p, _ in raised])
+    stop_paint = _union(stop_paint).difference(raised_all)  # nothing under a curbed median
+    add("paint_white", stop_paint, lift=PAINT_LIFT_M + 0.004, tile=1.0)
     for p in rb_parts:
         for key, g in p.paint:
             if key != "paint_white":
                 add(key, g, lift=PAINT_LIFT_M + 0.004, tile=1.0)
     group = {n: k for k, x in enumerate(net.intersections) for n in x.nodes}
-    turn_lines, raised_all = _union(net.turn_lines), _union([p for p, _ in raised])
+    turn_lines = _union(net.turn_lines)
     shapely.prepare(turn_lines)
     shapely.prepare(raised_all)
     # A driveway or a parking lot's entrance does not interrupt a street's lines.
