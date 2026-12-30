@@ -102,6 +102,8 @@ STOP_REACH_M = 25.0
 ROWS_MIN_M2 = 300.0  # a lot this big with no mapped aisle gets rows of its own
 PLAZA_REACH_M = 22.0  # pavement in the photo this near a built lot is paved too ...
 PLAZA_GAP_M = 12.0  # ... where it lies between lots and buildings no farther apart than twice this
+GAP_FILL_M = 1.2  # scraps of photo up to twice this wide between a plaza's pavement pieces ...
+GAP_FILL_M2 = 90.0  # ... or enclosed by them, up to this large, are paved
 PLAZA_RIM_M = 3.0  # ... or this close around them
 SIGN_BEHIND_M = 0.9
 SHELTER_BEHIND_M = 3.4
@@ -178,6 +180,7 @@ class PlaceContext:
     reachable: frozenset[int] = frozenset()  # lot ids joined to the wall corridor
     plaza: PlazaPlan | None = None  # the lots' lanes, entrances and drivable ground
     stores: Sequence[Store] = ()  # the stores and canopies among the buildings
+    posts: np.ndarray | None = None  # (N, 2) signs, poles and lights that stand already
 
 
 @dataclass
@@ -203,6 +206,7 @@ class PlacesBuild:
     seconds: float = 0.0
     log: list[tuple[int, str, list[str]]] = field(default_factory=list)  # (osm id, kind, what)
     texts: tuple[str, ...] = ()  # on the plazas' signs (`ac.plaza_textures`)
+    no_trees: list[shapely.Geometry] = field(default_factory=list)  # lanes, pylon signs
 
     def stats(self) -> dict:
         return {
@@ -976,7 +980,7 @@ class _Planner:
         white: list[shapely.Geometry] = []
         arrows = [a for ln in self.plaza.lanes for a in plazas.lane_arrows(ln)]
         for g in arrows:
-            if ground.contains(g):
+            if ground.contains(g) and self.blds.distance(g) > 0.8:
                 white.append(g)
                 self.out.built["plaza:arrow"] += 1
         for s in self.plaza.stops:
@@ -1000,16 +1004,19 @@ class _Planner:
                         if ground.contains(b)]  # fmt: skip
                 white += bars
                 self.out.built["plaza:crosswalk"] += bool(bars)
+        mapped = shapely.union_all(white) if white else shapely.Polygon()
+        paint = photo.paint_seen(self.ctx.aerial, ground)
+        seen = [b for b in paint.bars if mapped.distance(b) > 2.5]  # drawn by the map already
+        self.out.built["plaza:bar_in_photo"] += len(seen)
+        white += seen
         if white:
             self.lines(shapely.union_all(white), lift=0.004)
-        yellow = [b for g in self.paving if g.area > 200.0
-                  for b in photo.yellow_bars(self.ctx.aerial, g)]  # fmt: skip
-        yellow += self.bumps()
+        yellow = paint.yellow + self.bumps()
         if yellow:
             self.out.built["plaza:yellow_bar"] += len(yellow)
             self.lines(shapely.union_all(yellow).intersection(ground), lift=0.002,
                        material="paint_yellow")  # fmt: skip
-        self.accessible()
+        self.accessible(paint.accessible)
 
     def bumps(self) -> list[shapely.Geometry]:
         """The mapped speed bumps on the lanes: painted across the lane."""
@@ -1026,12 +1033,12 @@ class _Planner:
             out.append(shapely.buffer(shapely.LineString([p - n, p + n]), 0.3, cap_style="flat"))
         return out
 
-    def accessible(self) -> None:
+    def accessible(self, seen: Sequence[np.ndarray]) -> None:
         """The accessible stalls: the blue symbol on the ground, the sign at their head."""
         stalls = self.out.stall_rects
         fronts = [p for s in self.ctx.stores for p in s.fronts]
         mapped = [p for p, _ in self.plaza.points("accessible")]
-        mapped += [p for g in self.lots for p in photo.accessible_seen(self.ctx.aerial, g)]
+        mapped += seen
         for k in plazas.accessible_stalls(stalls, mapped, fronts, self.lot_stalls):
             q = np.asarray(stalls[k].exterior.coords)[:4]
             d = q[1] - q[0]
@@ -1060,8 +1067,13 @@ class _Planner:
         shapely.prepare(solid)
         placed: list[shapely.Geometry] = []
 
+        posts = shapely.multipoints(self.ctx.posts) if self.ctx.posts is not None and len(
+            self.ctx.posts) else shapely.Point()  # fmt: skip
+
         def clear(g: shapely.Geometry) -> bool:
-            return not solid.intersects(g) and not any(g.distance(o) < 4.0 for o in placed)
+            if solid.intersects(g) or any(g.distance(o) < 4.0 for o in placed):
+                return False
+            return posts.is_empty or g.distance(posts) > 2.0
 
         doors = [*zip(plan.doors, plan.door_rank, strict=True),
                  *zip(plan.road_doors, plan.road_rank, strict=True)]  # fmt: skip
@@ -1083,6 +1095,7 @@ class _Planner:
             placed.append(shapely.Point(p.xz).buffer(2.0))
             self.pylon(p)
             self.out.built["plaza:price_sign"] += 1
+        self.out.no_trees += [*placed, *(ln.area() for ln in plan.lanes)]
         blds = [s.polygon for s in stores if not s.canopy]
         for ln in plazas.joined_drive_throughs(plan.lanes):
             got = plazas.drive_through(ln, blds)
@@ -1229,6 +1242,38 @@ class _Planner:
                         self.out.built["parking:cars_in_photo"] += 1
         if n:
             self.out.built["parking:photo_pavement"] += n
+        self.fill_gaps(zone)
+
+    def fill_gaps(self, near: shapely.Geometry) -> None:
+        """Scraps of photo left between the pieces of a plaza's pavement are pavement too, if
+        they are not planted."""
+        solid = shapely.union_all([*self.taken, self.keep])
+        if not self.blds.is_empty:
+            solid = shapely.union(solid, self.blds)
+        paved = shapely.union_all(self.paving) if self.paving else shapely.Polygon()
+        closed = solid
+        for r in (GAP_FILL_M, -GAP_FILL_M):
+            closed = closed.buffer(r, join_style="mitre")
+        holes = [shapely.Polygon(r) for p in _polys(solid) for r in p.interiors]
+        closed = shapely.union_all([closed, *(h for h in holes if h.area < GAP_FILL_M2)])
+        gaps = self.free(closed.difference(solid).intersection(near.buffer(8.0)))
+        beds = shapely.union_all(self.beds) if self.beds else shapely.Polygon()
+        found = []
+        for g in _polys(gaps):
+            if g.area < 0.05 or g.area > GAP_FILL_M2 or paved.distance(g) > 0.3:
+                continue
+            if g.area > 6.0:
+                green = photo.green_share(self.ctx.aerial, g)
+                if green is None or green > 0.4 or beds.intersection(g).area > 0.3 * g.area:
+                    continue
+            found.append(g.buffer(0.01, join_style="mitre"))
+        if found:
+            for g in _polys(shapely.union_all(found)):
+                self.emit(self.drape.mesh(g, self.o.lift_m, _planar(16.0)), "asphalt",
+                          self.ground_group(g))  # fmt: skip
+                self.taken.append(g)
+                self.paving.append(g)
+            self.out.built["parking:gaps"] += len(found)
 
     def curb(self, ring: np.ndarray) -> None:
         p = np.asarray(ring, float)

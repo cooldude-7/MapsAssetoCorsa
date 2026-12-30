@@ -29,7 +29,7 @@ side the photo shows faintly (shade, wear) is built too, and the field inside it
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import shapely
@@ -466,77 +466,175 @@ def planted(aerial, ground: shapely.Geometry, res: float = 0.25) -> list[tuple]:
     return out
 
 
-def accessible_seen(aerial, ground: shapely.Geometry) -> list[np.ndarray]:
-    """Where the photo shows the blue square of an accessible stall on bare pavement (XZ)."""
-    out: list[np.ndarray] = []
+def green_share(aerial, geom: shapely.Geometry) -> float | None:
+    """Share of `geom` that is lawn or planted (the rule of `planted`)."""
+    p = patch(aerial, geom, 0.0, 0.4)
+    if p is None:
+        return None
+    r, _, b, _, ndvi, _, _ = _bands(p.px)
+    inside = p.inside(geom)
+    if inside.sum() < 10:
+        return None
+    return float(((ndvi > 0.2) | ((ndvi > 0.06) & (r - b > 8.0)))[inside].mean())
+
+
+@dataclass
+class Paint:
+    """What the photo shows painted on a plaza's pavement (`paint_seen`)."""
+
+    accessible: list[np.ndarray] = field(default_factory=list)  # blue squares (XZ)
+    bars: list[shapely.Polygon] = field(default_factory=list)  # of crosswalks, white
+    yellow: list[shapely.Polygon] = field(default_factory=list)  # solid bars
+
+
+def paint_seen(aerial, ground: shapely.Geometry) -> Paint:
+    """The paint the photo shows on the pavement `ground`, which holds no roofs."""
+    out = Paint()
+    if aerial is None or ground.is_empty:
+        return out
     for win in _windows(ground, 90.0):
         p = patch(aerial, win, 0.0, 0.1)
         if p is None:
             continue
-        r, g, b = (p.px[..., k] for k in range(3))
-        lum = (r + g + b) / 3.0
         inside = p.inside(win)
         if inside.sum() < 400:
             continue
-        cool, light = float(np.median((b - r)[inside])), float(np.median(lum[inside]))
-        m = ndimage.binary_opening(((b - r) > cool + 14.0) & (lum > light + 4.0) & inside,
-                                   iterations=2)  # fmt: skip
-        lab, n = ndimage.label(m)
-        for i, sl in enumerate(ndimage.find_objects(lab), start=1):
-            blob = lab[sl] == i
-            area = float(blob.sum()) * p.res**2
-            h, w = blob.shape
-            if not 0.8 <= area <= 3.4 or max(h, w) * p.res > 2.7:
-                continue
-            rows, cols = np.nonzero(blob)
-            e = np.linalg.eigvalsh(np.cov(np.stack([cols, rows]).astype(float)))
-            if e[0] <= 0 or math.sqrt(e[1] / e[0]) > 1.45:
-                continue
-            if area < 0.62 * 12.0 * math.sqrt(e[0] * e[1]) * p.res**2:  # not a filled square
-                continue
-            grow = 9
-            y0, x0 = max(sl[0].start - grow, 0), max(sl[1].start - grow, 0)
-            big = lab[y0 : sl[0].stop + grow, x0 : sl[1].stop + grow] == i
-            ring = ndimage.binary_dilation(big, iterations=8) & ~ndimage.binary_dilation(
-                big, iterations=4)  # fmt: skip
-            around = lum[y0 : sl[0].stop + grow, x0 : sl[1].stop + grow][ring]
-            if len(around) < 20 or float(np.percentile(np.abs(around - light), 80.0)) > 24.0:
-                continue  # part of a car
-            out.append(np.array([p.x0 + (sl[1].start + cols.mean() + 0.5) * p.res,
-                                 p.z0 + (sl[0].start + rows.mean() + 0.5) * p.res]))  # fmt: skip
+        for a in _accessible(p, inside):
+            if all(np.linalg.norm(a - b) > 1.5 for b in out.accessible):
+                out.accessible.append(a)
+        done = shapely.union_all(out.bars)
+        out.bars += [b for b in _zebra(p, inside) if done.is_empty or done.distance(b) > 0.2]
+        done = shapely.union_all(out.yellow)
+        out.yellow += [b for b in _yellow(p, inside) if done.is_empty or not done.intersects(b)]
     return out
 
 
-def yellow_bars(aerial, ground: shapely.Geometry) -> list[shapely.Geometry]:
-    """The solid yellow bars the photo shows painted on the pavement `ground` (speed bumps, the
-    ends of a fire lane): rectangles. Stall lines are too thin, red cars too red."""
-    out: list[shapely.Geometry] = []
-    for win in _windows(ground, 120.0):
-        p = patch(aerial, win, 0.0, 0.15)
-        if p is None:
+def _blobs(p: Patch, mask: np.ndarray, low: float, high: float) -> list[tuple]:
+    """(label slice, pixels, m2) of the connected parts of `mask` between two areas."""
+    lab, _ = ndimage.label(mask)
+    size = np.bincount(lab.ravel()) * p.res**2
+    return [(sl, lab[sl] == i, float(size[i]))
+            for i, sl in enumerate(ndimage.find_objects(lab), start=1) if low <= size[i] <= high]
+
+
+def _accessible(p: Patch, inside: np.ndarray) -> list[np.ndarray]:
+    """The blue squares of accessible stalls on bare pavement."""
+    r, g, b = (p.px[..., k] for k in range(3))
+    lum = (r + g + b) / 3.0
+    cool, light = float(np.median((b - r)[inside])), float(np.median(lum[inside]))
+    m = ((b - r) > cool + 14.0) & (lum > light + 4.0) & inside
+    out = []
+    for sl, blob, area in _blobs(p, ndimage.binary_opening(m, iterations=2), 0.8, 3.4):
+        if max(blob.shape) * p.res > 2.7:
             continue
-        rgb = p.px[..., :3]
-        yel = 0.5 * (rgb[..., 0] + rgb[..., 1]) - rgb[..., 2]
-        inside = p.inside(win)
-        if inside.sum() < 400:
+        rows, cols = np.nonzero(blob)
+        e = np.linalg.eigvalsh(np.cov(np.stack([cols, rows]).astype(float)))
+        if e[0] <= 0 or math.sqrt(e[1] / e[0]) > 1.45:
             continue
-        over = yel - float(np.median(yel[inside]))
-        hue = (rgb[..., 0] - rgb[..., 1] < 34.0) & (rgb[..., 0] >= rgb[..., 1])
-        lum = rgb.mean(axis=2)
-        hue &= lum > float(np.median(lum[inside])) + 4.0  # paint, not mulch
-        m = ndimage.binary_opening((over > 16.0) & hue & inside, iterations=2)
-        lab, _ = ndimage.label(ndimage.binary_closing(m, iterations=2))
-        for i, sl in enumerate(ndimage.find_objects(lab), start=1):
-            blob = lab[sl] == i
-            if not 2.5 <= float(blob.sum()) * p.res**2 <= 40.0:
+        if area < 0.62 * 12.0 * math.sqrt(e[0] * e[1]) * p.res**2:  # not a filled square
+            continue
+        big = np.pad(blob, 9)
+        ring = ndimage.binary_dilation(big, iterations=8) & ~ndimage.binary_dilation(
+            big, iterations=4)  # fmt: skip
+        y, x = np.nonzero(ring)
+        y, x = y + sl[0].start - 9, x + sl[1].start - 9
+        ok = (y >= 0) & (x >= 0) & (y < lum.shape[0]) & (x < lum.shape[1])
+        around = lum[y[ok], x[ok]]
+        if len(around) < 20 or float(np.percentile(np.abs(around - light), 88.0)) > 24.0:
+            continue  # part of a car
+        out.append(np.array([p.x0 + (sl[1].start + cols.mean() + 0.5) * p.res,
+                             p.z0 + (sl[0].start + rows.mean() + 0.5) * p.res]))  # fmt: skip
+    return out
+
+
+def _yellow(p: Patch, inside: np.ndarray) -> list[shapely.Polygon]:
+    """The solid yellow bars (speed bumps, the ends of a fire lane) as rectangles. Stall lines
+    are too thin, red cars too red."""
+    rgb = p.px[..., :3]
+    yel = 0.5 * (rgb[..., 0] + rgb[..., 1]) - rgb[..., 2]
+    lum = rgb.mean(axis=2)
+    m = (yel > float(np.median(yel[inside])) + 16.0) & inside
+    m &= (rgb[..., 0] - rgb[..., 1] < 34.0) & (rgb[..., 0] >= rgb[..., 1])
+    m &= lum > float(np.median(lum[inside])) + 4.0  # paint, not mulch
+    m = ndimage.binary_closing(ndimage.binary_opening(m, iterations=3), iterations=3)
+    out = []
+    for sl, blob, _ in _blobs(p, m, 2.5, 40.0):
+        poly = _largest(band_mask_polygon(blob, p.x0 + sl[1].start * p.res,
+                                          p.z0 + sl[0].start * p.res, p.res))  # fmt: skip
+        box = shapely.minimum_rotated_rectangle(poly)
+        c = shapely.get_coordinates(box)
+        sides = np.linalg.norm(np.diff(c[:3], axis=0), axis=1)
+        if poly.area > 0.7 * box.area and sides.max() > 2.0 * sides.min():
+            out.append(box)
+    return out
+
+
+def _zebra(p: Patch, inside: np.ndarray) -> list[shapely.Polygon]:
+    """The bars of painted crosswalks: four or more white bars alike, side by side at one
+    spacing. (Stall lines are thinner and longer, cars wider.)"""
+    rgb = p.px[..., :3]
+    lum = rgb.mean(axis=2)
+    k = 8  # against the pavement round about (worn paint, shadows)
+    base = ndimage.median_filter(lum[::k, ::k], size=7, mode="nearest")
+    base = np.kron(base, np.ones((k, k), np.float32))[: lum.shape[0], : lum.shape[1]]
+    grey = rgb.max(axis=2) - rgb.min(axis=2) < 40.0
+    out: list[shapely.Polygon] = []
+    for over in (24.0, 16.0, 36.0):  # worn paint; a ladder's bars joined by its rails
+        bars = []
+        for sl, blob, area in _blobs(p, (lum > base + over) & grey & inside, 0.35, 5.0):
+            if not 1.4 <= max(blob.shape) * p.res <= 5.5:
                 continue
-            poly = _largest(band_mask_polygon(blob, p.x0 + sl[1].start * p.res,
-                                              p.z0 + sl[0].start * p.res, p.res))  # fmt: skip
-            box = shapely.minimum_rotated_rectangle(poly)
-            c = shapely.get_coordinates(box)
-            sides = np.linalg.norm(np.diff(c[:3], axis=0), axis=1)
-            if poly.area > 0.7 * box.area and sides.max() > 2.0 * sides.min():
-                out.append(box)
+            rows, cols = np.nonzero(blob)
+            xy = np.stack([cols, rows], 1).astype(float) * p.res
+            c = xy.mean(axis=0)
+            e, v = np.linalg.eigh(np.cov((xy - c).T))
+            wide, long = np.sqrt(12.0 * np.maximum(e, 1e-6))
+            if not (0.25 <= wide <= 1.1 and 1.5 <= long <= 4.6 and long > 2.2 * wide):
+                continue
+            if area < 0.75 * wide * long:
+                continue
+            at = c + (p.x0 + sl[1].start * p.res, p.z0 + sl[0].start * p.res)
+            bars.append((at, v[:, 1], long, wide))
+        done = shapely.union_all(out)
+        for row in _bar_rows(bars):
+            long = float(np.median([bars[j][2] for j in row]))
+            wide = float(np.clip(np.median([bars[j][3] for j in row]), 0.4, 0.65))
+            for j in row:
+                c, u = bars[j][0], bars[j][1] * 0.5 * long
+                q = shapely.buffer(shapely.LineString([c - u, c + u]), 0.5 * wide, cap_style="flat")
+                if done.is_empty or done.distance(q) > 0.2:
+                    out.append(q)
+    return out
+
+
+def _bar_rows(bars: list[tuple[np.ndarray, np.ndarray, float, float]]) -> list[list[int]]:
+    """Groups of at least four parallel bars of one length, each 0.6-1.9 m beside the next."""
+    n = len(bars)
+    link: list[list[int]] = [[] for _ in range(n)]
+    for a in range(n):
+        for b in range(a + 1, n):
+            (pa, ua, la, _), (pb, ub, lb, _) = bars[a], bars[b]
+            d = pb - pa
+            gap = float(np.linalg.norm(d))
+            if gap > 3.2 or abs(float(ua @ ub)) < 0.96 or not 0.6 < la / lb < 1.6:
+                continue
+            across = abs(float(ua[0] * d[1] - ua[1] * d[0]))
+            if 0.6 <= across <= 1.9 and gap < 1.6 * across:
+                link[a].append(b)
+                link[b].append(a)
+    seen, out = set(), []
+    for a in range(n):
+        if a in seen:
+            continue
+        group, todo = [], [a]
+        while todo:
+            k = todo.pop()
+            if k not in seen:
+                seen.add(k)
+                group.append(k)
+                todo += link[k]
+        if len(group) >= 4:
+            out.append(sorted(group))
     return out
 
 

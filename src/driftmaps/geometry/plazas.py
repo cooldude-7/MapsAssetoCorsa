@@ -30,6 +30,7 @@ Sizes are ASSUMED (Ontario plaza practice, checked on aerial photos) where no so
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -37,7 +38,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import shapely
-from shapely.ops import nearest_points
+from scipy.spatial import cKDTree
+from shapely.ops import nearest_points, substring
 
 __all__ = [
     "Entrance",
@@ -47,9 +49,11 @@ __all__ = [
     "Store",
     "accessible_need",
     "accessible_stalls",
+    "bare_sides",
     "crossing_bars",
     "drive_through",
     "drive_zone",
+    "ease_ground",
     "entrances",
     "joined_drive_throughs",
     "lane_arrows",
@@ -76,6 +80,10 @@ PYLON_SHOPS = 4
 PYLON_PANELS = 8
 PYLON_BESIDE_M = 3.2  # from the entrance's edge
 PYLON_BACK_M = 2.5  # behind the sidewalk
+BARE_GREEN = 0.42  # planted share of the strips beside a plaza's own road, at most
+BARE_END_M = 10.0
+RAMP_GRADE = 0.10  # the ground behind an entrance rises or falls no faster ...
+RAMP_M = 18.0  # ... as far as this from the sidewalk
 WINDOW_REACH_M = 6.0  # a drive-through lane runs this close to its building at the window
 MENU_BEFORE_M = 24.0  # the menu board, along the lane before the window
 BAR_BEFORE_M = 10.0  # the clearance bar, before the menu board
@@ -641,3 +649,70 @@ class PlazaPlan:
     def points(self, kind: str) -> list[tuple[np.ndarray, Mapping[str, str]]]:
         return [(xz.mean(axis=0) if len(xz) > 1 else xz[0], t) for k, xz, t in self.things
                 if k == kind]  # fmt: skip
+
+
+def bare_sides(aerial) -> Callable[[np.ndarray, np.ndarray], bool]:
+    """(centre line XZ, half widths) -> does the photo show pavement on both sides of a service
+    road, no lawn or planted strip: a plaza's own road, level with the lots beside it."""
+    from driftmaps.geometry import place_photo as photo
+
+    def bare(xz: np.ndarray, half: np.ndarray) -> bool:
+        line = shapely.LineString(xz)
+        if line.length < 2.0 * BARE_END_M + 6.0:
+            line = shapely.LineString(xz)
+        else:  # not the corners at its ends
+            line = substring(line, BARE_END_M, line.length - BARE_END_M)
+        w = float(np.median(half))
+        for side in (-1.0, 1.0):
+            strip = shapely.buffer(line, side * (w + 3.2), single_sided=True).difference(
+                shapely.buffer(line, w + 0.9))  # fmt: skip
+            share = photo.green_share(aerial, strip)
+            if share is None or share > BARE_GREEN:
+                return False
+        return True
+
+    return bare
+
+
+def ease_ground(terrain, plan: PlazaPlan):
+    """`terrain` with the ground behind each entrance eased to `RAMP_GRADE`: beside a street the
+    ground may fall or rise as steeply as a ditch's side, which a car would hit as a step."""
+    from driftmaps.geometry.terrain import TerrainOptions, _shading
+
+    doors = plan.doors
+    edge = np.flatnonzero(terrain.is_edge)
+    if not doors or not len(edge):
+        return terrain
+    lanes = {ln.id: ln for ln in plan.lanes}
+    pts, heights = terrain.points, terrain.heights.copy()
+    tree, edges = cKDTree(pts), cKDTree(pts[edge])
+    lo = np.full(len(pts), -np.inf)
+    hi = np.full(len(pts), np.inf)
+    for d in doors:
+        start = d.edge + d.out * d.back_m
+        gap, k = edges.query(start, k=3)
+        ok = gap < 2.5
+        if not ok.any():
+            continue
+        y0 = float(np.mean(heights[edge[k[ok]]]))
+        line = shapely.LineString([start, start + d.out * RAMP_M])
+        if d.lane in lanes:  # the way it goes on, also round a bend
+            ln = lanes[d.lane].line
+            near = ln.intersection(shapely.Point(start).buffer(RAMP_M))
+            line = shapely.union(line, near) if not near.is_empty else line
+        i = np.asarray(tree.query_ball_point(start, RAMP_M), int)
+        i = i[~terrain.is_edge[i]] if len(i) else i
+        if not len(i):
+            continue
+        off = np.maximum(shapely.distance(line, shapely.points(pts[i])) - 0.5 * d.width - 1.0, 0.0)
+        room = RAMP_GRADE * np.linalg.norm(pts[i] - start, axis=1) + 0.4 * off
+        lo[i], hi[i] = np.maximum(lo[i], y0 - room), np.minimum(hi[i], y0 + room)
+    both = lo > hi  # between two entrances: halfway
+    mid = 0.5 * (lo + hi)
+    lo[both], hi[both] = mid[both], mid[both]
+    new = np.where(terrain.is_edge, heights, np.clip(heights, lo, hi))
+    if np.array_equal(new, heights):
+        return terrain
+    slope = TerrainOptions().dirt_slope_deg
+    normals, dirt = _shading(pts, new, terrain.triangles, slope)
+    return dataclasses.replace(terrain, heights=new, normals=normals, dirt=dirt)

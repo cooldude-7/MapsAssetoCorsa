@@ -184,7 +184,9 @@ class LotPhoto:
     THINGS = ((shapely.box(10, 10, 13, 22), (120, 108, 92, 150)),
               (shapely.box(30, 10, 32, 14.5), (150, 40, 40, 90)),
               (shapely.box(20, 40, 28, 41.6), (195, 170, 95, 180)),
-              (shapely.box(40, 40, 41.5, 41.5), (150, 165, 185, 160)))  # fmt: skip
+              (shapely.box(40, 40, 41.5, 41.5), (150, 165, 185, 160)),
+              *((shapely.box(10 + 1.1 * k, 50, 10.5 + 1.1 * k, 53), (200, 200, 196, 160))
+                for k in range(6)))  # a zebra crossing  # fmt: skip
 
     def square(self, x0, z0, size, px):
         r = size / px
@@ -200,8 +202,10 @@ def test_the_photo_shows_islands_symbols_and_bars():
     lot = shapely.box(0, 0, 60, 60)
     ((bed, green),) = photo.planted(LotPhoto(), lot)
     assert bed.intersection(LotPhoto.THINGS[0][0]).area > 0.8 * 36.0 and green < 0.35
-    (spot,) = photo.accessible_seen(LotPhoto(), lot)
+    paint = photo.paint_seen(LotPhoto(), lot)
+    assert len(paint.bars) == 6 and all(b.area == pytest.approx(1.5, abs=0.5) for b in paint.bars)
+    (spot,), (bar,) = paint.accessible, paint.yellow
     assert spot == pytest.approx([40.75, 40.75], abs=0.2)
-    (bar,) = photo.yellow_bars(LotPhoto(), lot)
     assert bar.centroid.x == pytest.approx(24.0, abs=0.3) and bar.area < 16.0
-    assert photo.planted(None, lot) == [] and photo.yellow_bars(None, lot) == []
+    assert photo.planted(None, lot) == []
+    assert photo.paint_seen(None, lot).yellow == []

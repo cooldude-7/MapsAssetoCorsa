@@ -1258,6 +1258,7 @@ def build_network(
     route_lanes: object | None = None,
     photo_roads: PhotoRoads | None = None,
     route_paint: Sequence[PaintLine] | None = None,
+    bare: Callable[[np.ndarray, np.ndarray], bool] | None = None,
 ) -> RoadNetwork:
     """Build the network around the route `model` (see the module docstring).
 
@@ -1272,7 +1273,8 @@ def build_network(
     (`geometry.streetscape.UrbanContext`) tells urban side roads from rural ones.
     `width_fix(xz, half_width, shoulder, curbed) -> half_width` corrects a paved side road's
     width from the aerial photo (`geometry.aerial_ground.side_width_fn`). `lights`: signals in
-    the laser scan; `fixes`: what the user said of an intersection. `signs_seen`:
+    the laser scan; `bare(xz, half_width)`: does a service road run through pavement
+    (`geometry.plazas.bare_sides`)? `fixes`: what the user said of an intersection. `signs_seen`:
     photographed stop and yield signs and traffic lights; `route_lanes`: the route's lane
     layout (`geometry.lanes.RoadLanes`), for its stop lines; `route_paint`: its lines, which a
     turn lane's line joins (`RoadNetwork.turn_lines`)."""
@@ -1443,6 +1445,12 @@ def build_network(
         curbed = area_urban  # free roam
         if area_urban is None:
             curbed = _urban_flags(raw, models0, graph, urban, route_xz, route_urban)
+        for k, (r, m0) in enumerate(zip(raw, models0, strict=True) if bare is not None else ()):
+            # a plaza's own road, pavement on both sides in the photo: no curbs, no boulevard
+            t = graph.ways[int(r["ways"][len(r["ways"]) // 2])].tags
+            if t.get("highway") == "service" and curbed[k] is not None and curbed[k].any() and (
+                    bare(m0.centre[:, [0, 2]], m0.half_width)):  # fmt: skip
+                curbed[k] = np.zeros(len(m0), bool)
     for i in order:
         r, m0 = raw[i], models0[i]
         xz = m0.centre[:, [0, 2]]

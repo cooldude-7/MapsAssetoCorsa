@@ -2314,6 +2314,7 @@ def _network(
     seen: Sequence[SignSeen] = (),
     photo_roads: PhotoRoads | None = None,
     lights: SignalArms | None = None,
+    bare: Callable | None = None,
 ) -> RoadNetwork:
     """Side roads, junctions and roundabouts around the route (`geometry.network`)."""
     proj = geo.projection
@@ -2387,6 +2388,7 @@ def _network(
         route_lanes=geo.lane_layout,
         photo_roads=photo_roads,
         route_paint=geo.paint,
+        bare=bare,
     )
 
 
@@ -3178,7 +3180,8 @@ def _plaza_plan(
     plan.fuel = [(p, " ".join((t.get("name") or t.get("brand") or "").split()),
                   t.get("fuel:diesel") == "yes") for p, t in _shops(geo, options)
                  if t.get("amenity") == "fuel"]  # fmt: skip
-    plan.stops = plaza.stop_marks(plan.lanes, plan.points("stop"), plan.doors)
+    out = [d for d, r in zip(plan.doors, plan.door_rank, strict=True) if r > 1]  # to a street
+    plan.stops = plaza.stop_marks(plan.lanes, plan.points("stop"), out)
     return plan
 
 
@@ -3211,6 +3214,8 @@ def _places(
         paved=paved, surface=surface, aerial=aerial, buildings=[b.ring for b in sc.buildings],
         walks=walks, reachable=lot_ids, plaza=lots,
         stores=[plaza.Store.of(b) for b in sc.buildings if b.use or b.shops or b.canopy],
+        posts=np.array([(i.position[0], i.position[2]) for i in sc.furniture.items]).reshape(-1, 2)
+        if sc.furniture is not None else None,
     )  # fmt: skip
     if aerial is None:
         return plan_places(osm, ctx, options.place_options)
@@ -3645,6 +3650,8 @@ def _tree_exclusion(geo: TrackGeometry, sc: _Scenery) -> shapely.Geometry | None
                   if it.kind == POLE_UTILITY]  # fmt: skip
         # ... nor in front of a sign, as its drivers see it.
         polys.append(sign_views(sc.furniture.items))
+    if sc.places is not None:  # ... nor on a plaza's lane or against its signs
+        polys += [g.buffer(1.0 - TREE_BUILDING_BUFFER_M) for g in sc.places.no_trees]
     polys = [p for p in polys if p is not None and not p.is_empty]
     if not polys:
         return None
@@ -4060,6 +4067,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 crossings=_crossing_nodes(feats) if options.furniture else (),
                 seen=signs_seen(mly[0], geo.projection) if mly is not None else (),
                 photo_roads=photo_roads, lights=lights,
+                bare=plaza.bare_sides(aerial) if aerial is not None else None,
             )  # fmt: skip
             geo.model = net.model  # heights moved onto roundabout planes
             _clear_paint(geo, net)
@@ -4109,6 +4117,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             wall_corridor, lot_ids = drivable_corridor(
                 places_osm, geo.projection, corridor, lot_plan.zone
             )
+            terrain = plaza.ease_ground(terrain, lot_plan)
         if area is not None:  # free roam: only ground a car can reach is physical
             area.reach(terrain, wall_corridor)
         lines = wall_lines(wall_corridor, fine_zone=fine_zone)
