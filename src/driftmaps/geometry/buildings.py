@@ -100,6 +100,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import itertools
 import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
@@ -777,6 +778,7 @@ class Building:
     front_edge: int | None = None
     doors: tuple[Door, ...] = ()
     wall_u0: tuple[float, ...] | None = None
+    street_y: tuple[tuple[float, float] | None, ...] = ()  # shop fronts: the ground before it
     wall_tagged: bool = False  # the map says what the wall is: photos don't change it
     # Commercial use ("retail", "industrial", "institutional", "office", "apartments" or ""),
     # the band of the ground storey (storefronts, loading docks) on the ring edges flagged in
@@ -1531,24 +1533,46 @@ def _place_doors(
         b.doors = tuple(doors.get(b.id, ()))
 
 
+def _at_street_level(b: Building, ground: Callable[[np.ndarray], np.ndarray]) -> None:
+    """Shops stand level with the sidewalk before their front, not with the ground under the
+    middle of the building; the roof stays where it is."""
+    if b.ground_style != "storefront" or not b.use:
+        return
+    ring = np.asarray(b.ring, np.float64)
+    d = np.roll(ring, -1, axis=0) - ring
+    length = np.linalg.norm(d, axis=1)
+    flags = b.ground_edges if b.ground_edges is not None else [True] * len(ring)
+    edges = [i for i in range(len(ring)) if flags[i] and length[i] >= 3.0]
+    if not edges:
+        return
+    out = np.stack([-d[:, 1], d[:, 0]], axis=1) / np.maximum(length, 1e-9)[:, None]
+    ends = np.array([ring[i] + t * d[i] + 0.6 * out[i] for i in edges for t in (0.1, 0.9)])
+    y = np.asarray(ground(ends), np.float64).reshape(-1, 2)
+    if not np.all(np.isfinite(y)):
+        return
+    top = b.eave_y
+    new = min(float(np.average(y.mean(axis=1), weights=length[edges])),
+              top - _GROUND_STOREY_M - 0.2)  # fmt: skip
+    b.eave_h, b.ground_y = top - new, new
+    b.base_y = min(b.base_y, float(y.min()) - 0.5)
+    street: list[tuple[float, float] | None] = [None] * len(ring)
+    for i, (p, q) in zip(edges, y, strict=True):
+        street[i] = (float(p - 0.125 * (q - p)), float(q + 0.125 * (q - p)))  # the wall's ends
+    b.street_y = tuple(street)
+
+
 def _wall_starts(b: Building, seed: object) -> tuple[float, ...] | None:
     """Per-edge atlas u start (metres): whole windows centred on house walls, blank walls on
     garages and sheds in a windowed style; None (continuous) for the other bands."""
-    from driftmaps.geometry.facades import own_windows
-
     if b.wall_style not in WINDOWED:
         return None
     windows = b.category in ("house", "townhouse", "commercial")
     ring = b.ring
     seg = np.linalg.norm(np.roll(ring, -1, axis=0) - ring, axis=1)
-    front = [False] * len(ring)
-    if b.ground_style == "storefront" and b.use:  # windows upstairs: geometry.facades
-        front = b.ground_edges if b.ground_edges is not None else [True] * len(ring)
     return tuple(
-        round(wall_u_start(float(L), _u01(seed, b.id, "win", i),
-                           windows and not (front[i] and own_windows(b, float(L)))), 4)
+        round(wall_u_start(float(L), _u01(seed, b.id, "win", i), windows), 4)
         for i, L in enumerate(seg)
-    )  # fmt: skip
+    )
 
 
 def _vary_rows(buildings: Sequence[Building]) -> None:
@@ -2012,7 +2036,12 @@ def place_buildings(
                     b.roof = dataclasses.replace(b.roof, shape=ROOF_HIPPED)
             if b.use and canopy is not None:
                 split_levels(b, canopy)
+                for part in b.levels:
+                    part.wall_u0 = _wall_starts(part, seed)
         rep["shaped"] = sum(b.shape is not None for b in out)
+
+    for b in out:
+        _at_street_level(b, ground)
 
     # Byte budget: the street front always (within `frontage_m` of the drivable edge), then
     # the rest nearest the road relative to size first, within the town or country budget.
@@ -2160,7 +2189,7 @@ def _wall_rows(b: Building, storey_m: float, sink_m: float = 0.5) -> np.ndarray:
     floors = _floors(b, storey_m)
     n = len(floors) - 1
     rows = [(floors[k], floors[k + 1], 1.0, 0.0) for k in range(n)]
-    if b.ground_y - b.base_y > sink_m + _FOUNDATION_MIN_M:
+    if b.ground_y - b.base_y > sink_m + _FOUNDATION_MIN_M or (b.ground_style and b.use):
         rows.insert(0, (b.base_y, b.ground_y, 1.0, 0.9))
     else:
         rows[0] = (b.base_y, floors[1], 1.0, 0.0)
@@ -2227,6 +2256,10 @@ def _walls(b: Building, ring: np.ndarray, rows: np.ndarray, size: int) -> MeshDa
         if b.ground_edges is None or len(b.ground_edges) != len(b.ring)
         else np.asarray(b.ground_edges, bool)
     )
+    # A shop front's windows upstairs are real panes (geometry.facades): its wall repeats the
+    # band's end without windows.
+    blank = ATLAS_U_M - WINDOW_ZONE_M - 0.4
+    fronts = ground & (b.ground_style == "storefront" and bool(b.use) and b.wall_style in WINDOWED)
     pos, nrm, uvs, idx = [], [], [], []
     count = 0
     for i in range(n):
@@ -2235,12 +2268,19 @@ def _walls(b: Building, ring: np.ndarray, rows: np.ndarray, size: int) -> MeshDa
         d = (c - a) / length
         normal = np.array([-d[1], 0.0, d[0]])  # left of the edge = outside (clockwise ring)
         ya, yb = top[i], top[(i + 1) % n]
-        for lo, hi, f_lo, f_hi in rows:
-            low = bool(b.ground_style) and hi <= first + 1e-6 and bool(ground[edge[i]])
+        cuts = [0.0, length]
+        if fronts[edge[i]]:
+            k0, k1 = int(dist[i] // blank) + 1, int(math.ceil((dist[i] + length) / blank))
+            cuts[1:1] = [k * blank - dist[i] for k in range(k0, k1)
+                         if 0.01 < k * blank - dist[i] < length - 0.01]  # fmt: skip
+        for (lo, hi, f_lo, f_hi), (x0, x1) in itertools.product(rows, itertools.pairwise(cuts)):
+            low = (bool(b.ground_style) and b.ground_y + 1e-6 < hi <= first + 1e-6
+                   and bool(ground[edge[i]]))  # fmt: skip
             vt, vb = (g_top, g_bot) if low else (v_top, v_bot)
             if lo >= max(ya, yb) - 1e-9:
                 break
-            poly = [(0.0, lo), (length, lo), (length, min(hi, yb)), (0.0, min(hi, ya))]
+            y0, y1 = ya + (yb - ya) * x0 / length, ya + (yb - ya) * x1 / length
+            poly = [(x0, lo), (x1, lo), (x1, min(hi, y1)), (x0, min(hi, y0))]
             poly = _dedupe_loop(poly)
             if len(poly) < 3:
                 continue
@@ -2250,6 +2290,9 @@ def _walls(b: Building, ring: np.ndarray, rows: np.ndarray, size: int) -> MeshDa
             xyz[:, 2] = a[1] + uv_[:, 0] * d[1]
             xyz[:, 1] = uv_[:, 1]
             u = (s0[i] + uv_[:, 0]) / ATLAS_U_M
+            if fronts[edge[i]] and not low:
+                u = (WINDOW_ZONE_M + 0.2 + uv_[:, 0] - x0
+                     + (dist[i] + x0 + 1e-6) % blank) / ATLAS_U_M  # fmt: skip
             if full and lo >= b.eave_y - 1e-6 and e_len[i] <= _GABLE_BLANK_M:
                 u = (g0[i] + uv_[:, 0]) / ATLAS_U_M
                 f_lo, f_hi = 1.0, g_hi

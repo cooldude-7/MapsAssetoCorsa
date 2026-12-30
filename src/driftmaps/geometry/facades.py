@@ -30,9 +30,7 @@ import numpy as np
 import shapely
 
 from driftmaps.ac.building_textures import (
-    ATLAS_U_M,
     WINDOW_PERIOD_M,
-    WINDOW_ZONE_M,
     WINDOWED,
 )
 from driftmaps.ac.facade_textures import AWNINGS, DETAILS, FACADE_ATLAS, FRONTS, cell_uv
@@ -43,7 +41,7 @@ if TYPE_CHECKING:
     from driftmaps.ac.scene import Scene
     from driftmaps.geometry.buildings import Building
 
-__all__ = ["add_facades", "bare_walls", "facade_mesh", "own_windows"]
+__all__ = ["add_facades", "bare_walls", "facade_mesh"]
 
 LOD_M = 420.0
 CELL_M = 250.0
@@ -109,12 +107,6 @@ class _Quads:
                         idx)  # fmt: skip
 
 
-def own_windows(b: Building, length_m: float) -> bool:
-    """Whether a shop front's wall gets its windows upstairs from here: one that fits on the
-    windowless end of its painted band."""
-    return b.eave_h >= MAIN_STREET_M and length_m <= ATLAS_U_M - WINDOW_ZONE_M - 0.4
-
-
 def _main_street(b: Building) -> bool:
     return b.eave_h >= MAIN_STREET_M or b.use != "retail"
 
@@ -127,7 +119,7 @@ def _fronts(b: Building, q: _Quads) -> None:
     pool = [*_HERITAGE, *_PLAIN[:3]] if main and b.town else list(_PLAIN)
     one = len({s[1].get("name") for s in b.shops}) <= 1 and len(units) > 1 and b.area_m2 > 600.0
     last = ""
-    for k, (_, start, along, n, w) in enumerate(units):
+    for k, (i, start, along, n, w) in enumerate(units):
         right = along  # left to right for who stands in front of the wall
         name = pool[int(_u01(b.id, 0 if one else k, "front") * len(pool))]
         if name == last and not one:
@@ -136,14 +128,22 @@ def _fronts(b: Building, q: _Quads) -> None:
         c = start + 0.5 * w * along
         room = b.eave_h - 0.05
         top = b.ground_y + min(GROUND_STOREY_M, room)
-        q.wall(c, right, n, w - 0.04, b.ground_y - 0.04, top, name, FRONT_OFF_M)
+        low = b.ground_y
+        if len(b.street_y) == len(b.ring) and b.street_y[i] is not None:
+            t = float((c - b.ring[i]) @ along) / np.linalg.norm(
+                b.ring[(i + 1) % len(b.ring)] - b.ring[i])  # fmt: skip
+            low = b.street_y[i][0] + t * (b.street_y[i][1] - b.street_y[i][0])
+        bottom = min(max(low, top - 1.25 * GROUND_STOREY_M), top - 2.4) - 0.04
+        q.wall(c, right, n, w - 0.04, bottom, top, name, FRONT_OFF_M)
+        if low < bottom - 0.05:  # the sidewalk falls away: a stone base
+            q.wall(c, right, n, w - 0.04, low - 0.1, bottom, "trim_stone", FRONT_OFF_M)
         if main and not one and room >= 4.4 and _u01(b.id, k, "awning") < AWNING_SHARE:
             cloths = list(AWNINGS)
             cloth = cloths[int(_u01(b.id, k, "cloth") * len(cloths))]
-            _awning(q, c, right, n, 0.88 * w, b.ground_y, f"awning_{cloth}")
+            _awning(q, c, right, n, 0.88 * w, top - GROUND_STOREY_M, f"awning_{cloth}")
     if main and b.roof.rise <= 0.0:
         _cornices(b, q)
-    # The storeys above: `buildings._wall_starts` leaves these walls' painted band blank.
+    # The storeys above: `buildings._walls` leaves the painted band of these walls blank.
     if b.wall_style not in WINDOWED and not b.wall_style.startswith("eifs"):
         return
     ring = np.asarray(b.ring, np.float64)
@@ -153,10 +153,23 @@ def _fronts(b: Building, q: _Quads) -> None:
         length = float(np.linalg.norm(d))
         right = d / length
         n = np.array([-right[1], right[0]])
-        if b.wall_style not in WINDOWED or own_windows(b, length):
+        if b.eave_h >= MAIN_STREET_M:
             _upstairs(b, ring[i], right, n, length, q, kind)
-        elif b.wall_u0 is not None and len(b.wall_u0) == len(ring):
-            _over_windows(b, i, right, n, length, q, "wide" if kind == "sash" else "wide_dark")
+        for part in b.levels:  # higher parts whose wall stands on this one
+            _part_windows(b, part, ring[i], right, n, length, q)
+
+
+def _part_windows(b: Building, part: Building, a, right, n, length: float, q: _Quads) -> None:
+    if part.wall_style not in WINDOWED or part.wall_u0 is None:
+        return
+    r = np.asarray(part.ring, np.float64)
+    for i in range(len(r)):
+        d = r[(i + 1) % len(r)] - r[i]
+        L = float(np.linalg.norm(d))
+        mid = r[i] + 0.5 * d - a
+        if L >= 3.0 and d @ right > 0.98 * L and abs(mid @ n) < 0.6 and 0 < mid @ right < length:
+            _over_windows(part, i, right, n, L, q,
+                          "wide" if _u01(b.id, "sash") < 0.34 else "wide_dark")  # fmt: skip
 
 
 def _awning(q: _Quads, c, right, n, w: float, y: float, cell: str) -> None:
@@ -348,7 +361,7 @@ def _over_windows(b: Building, i: int, right, n, length: float, q: _Quads, cell:
         if s < 1.15:
             continue
         for lo, hi in zip(ys[:-1], ys[1:], strict=True):
-            if lo >= b.ground_y + GROUND_STOREY_M - 0.1:
+            if hi - lo >= 2.4:
                 q.wall(b.ring[i] + s * right, right, n, 2.2, lo + 0.25 * (hi - lo),
                        lo + 0.79 * (hi - lo), cell, 0.04)  # fmt: skip
 

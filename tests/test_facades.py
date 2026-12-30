@@ -5,14 +5,14 @@ from __future__ import annotations
 import numpy as np
 import shapely
 
-from driftmaps.ac.building_textures import WINDOW_PERIOD_M, WINDOW_ZONE_M
+from driftmaps.ac.building_textures import WINDOW_PERIOD_M, WINDOW_ZONE_M, band_v
 from driftmaps.ac.facade_textures import FACADE_ATLAS, FRONTS, SIZE, cell_uv, facade_atlas
 from driftmaps.ac.model import Texture
 from driftmaps.ac.scene import Scene
 from driftmaps.geo.buildings import Footprint
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geometry import facades as fa
-from driftmaps.geometry.buildings import place_buildings
+from driftmaps.geometry.buildings import extrude_building, place_buildings
 from driftmaps.geometry.primitives import face_normals
 from driftmaps.geometry.road import RoadModel
 
@@ -25,10 +25,10 @@ def _fp(fid, x0, z0, w, d, tags=None, **kw) -> Footprint:
     return Footprint(fid, "townsville", np.stack([lon, lat], 1), tags or {}, **kw)
 
 
-def _place(fps, **kw):
+def _place(fps, ground=lambda xz: np.full(len(xz), 100.0), **kw):
     x = np.arange(-400.0, 400.1, 2.0)
     road = RoadModel(x - x[0], np.stack([x, 0 * x, 0 * x], 1), 3.0, 1.0, True, False)
-    got = place_buildings(fps, PROJ, road, lambda xz: np.full(len(xz), 100.0), seed="t", **kw)
+    got = place_buildings(fps, PROJ, road, ground, seed="t", **kw)
     return {b.id: b for b in got}
 
 
@@ -79,13 +79,32 @@ def test_quads_face_out_of_the_wall_and_read_the_right_way_round():
 
 def test_windows_upstairs_replace_the_painted_ones():
     b = _row(1)["t:0"]
-    i = next(k for k, f in enumerate(b.ground_edges) if f)
-    if b.wall_u0 is not None:
-        assert b.wall_u0[i] >= WINDOW_ZONE_M  # the band's windowless end
+    b.wall_style, b.mesh = "brick_red", None
+    wall = extrude_building(b)
+    v0, v1 = band_v("brick_red")
+    q = wall.positions[wall.indices.reshape(-1, 3)].mean(axis=1)
+    uv = wall.uvs[wall.indices.reshape(-1, 3)].mean(axis=1)
+    up = (np.abs(q[:, 2] - 12.0) < 0.01) & (q[:, 1] > 103.4) & (uv[:, 1] > v0) & (uv[:, 1] < v1)
+    assert up.any() and np.all(uv[up, 0] % 1.0 >= WINDOW_ZONE_M / 48.0)  # the windowless end
     mesh = fa.facade_mesh([b])
     panes = np.concatenate([_cells(mesh, n) for n in ("sash", "sash_dark", "arched")])
     assert len(panes) >= 3 and panes[..., 1].min() > 103.3 and panes[..., 1].max() < 108.4
-    assert fa.own_windows(b, 9.0) and not fa.own_windows(b, 30.0)
+
+
+def test_a_shop_on_a_slope_stands_level_with_its_sidewalk():
+    def hill(xz):  # falls towards the road, and along it
+        return 100.0 + 0.1 * (xz[:, 1] - 12.0) + 0.02 * xz[:, 0]
+
+    fps = [_fp("t:1", 0, 12, 24, 20, peak_m=9.0)]
+    shops = [(np.array([4.0 + 8 * i, 14.0]), {"shop": "books", "name": f"Shop {i}"})
+             for i in range(3)]  # fmt: skip
+    b = _place(fps, ground=hill, shops=shops)["t:1"]
+    assert abs(b.ground_y - 100.2) < 0.1  # the ground under the middle is a metre higher
+    assert abs(b.eave_y - 110.2) < 0.3  # where the roof was
+    mesh = fa.facade_mesh([b])
+    lows = sorted(float(q[:, 1].min()) for n in FRONTS for q in _cells(mesh, n))
+    assert len(lows) == 3 and np.allclose(np.diff(lows), 0.16, atol=0.02)
+    assert b.base_y < 99.6
 
 
 def test_walls_that_touch_stay_bare_and_free_ones_get_doors_and_downspouts():
