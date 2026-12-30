@@ -564,3 +564,20 @@ def test_the_front_of_a_row_of_units_is_known_by_its_driveways():
     lawn = lambda p: np.tile([80.0, 90.0, 60.0, 160.0], (len(p), 1))  # noqa: E731
     assert front_yards([row], drives, lawn).bounds == pytest.approx((-1.0, 4.0, 31.0, 13.5))
     assert front_yards([row], drives[:1], lawn).is_empty
+
+
+def test_a_short_fence_stays_where_others_end_at_it():
+    short = Fence(np.array([(0.0, 20.0), (15.0, 20.0)]), "wood", 1.8, "lidar")
+    assert finish_yards([short], shapely.Polygon(), site()) == []
+    long = Fence(np.array([(7.0, 20.0), (7.0, 60.0)]), "wood", 1.8, "lidar")
+    out = finish_yards([short, long], shapely.Polygon(), site())
+    assert sorted(f.length for f in out) == pytest.approx([15.0, 40.0], abs=0.4)
+
+
+def test_points_as_dense_beside_the_line_as_on_it_do_not_join_two_fences():
+    ends = [((0.0, 20.0), (35.0, 20.0)), ((53.0, 20.5), (88.0, 20.5))]
+    pieces = [Fence(np.array(q), "wood", 1.8, "lidar") for q in ends]
+    rows = [few_points((35.0, 20.0 + dz), (53.0, 20.5 + dz), 9) for dz in (-0.9, -0.6, 0, 0.6, 0.9)]
+    shrubs = tuple(np.concatenate(v) for v in zip(*rows, strict=True))
+    out = finish_yards(pieces, shapely.Polygon(), site(), shrubs)
+    assert ends_joined(out) == 0

@@ -619,7 +619,7 @@ class _Yards:
         one = int((beside & (y > turn * x)).sum())
         if n < 4 or len(np.unique(np.floor(x[on] / 1.2))) < 3 or (
             np.mean(np.abs(self.cloud_h[k][on] - top) < 0.45) < 0.5
-        ) or min(one, int(beside.sum()) - one) > 0.6 * n:  # fmt: skip
+        ) or min(one, int(beside.sum()) - one) > 0.35 * n or beside.sum() > 1.5 * n:  # fmt: skip
             return None
         way = d + turn * np.array([-d[1], d[0]])
         return p + min(float(x[on].max()), 3.0) * way / float(np.hypot(*way))
@@ -660,7 +660,8 @@ class _Yards:
                 self.index()
 
     def shown(self, p: np.ndarray, q: np.ndarray, top: float) -> float:
-        """The share of the way from `p` to `q` where the cloud has a point of a fence."""
+        """The share of the way from `p` to `q` where the cloud has a point of a fence, and not
+        as many on both sides of it: shrubs."""
         if self.cloud is None:
             return 0.0
         n = max(1, round(math.dist(p, q) / 2.0))
@@ -668,9 +669,11 @@ class _Yards:
         d = (q - p) / max(math.dist(p, q), 1e-9)
         hits = 0
         for c, k in zip(at, self.cloud.query_ball_point(at, 1.1), strict=True):
-            v = self.cloud.data[k] - c
-            hits += bool(np.any((np.abs(v @ np.array([-d[1], d[0]])) < 0.4)
-                                & (np.abs(self.cloud_h[k] - top) < 0.45)))  # fmt: skip
+            k = np.array(k, np.int64)
+            k = k[np.abs(self.cloud_h[k] - top) < 0.45]
+            y = (self.cloud.data[k] - c) @ np.array([-d[1], d[0]])
+            on = int((np.abs(y) < 0.4).sum())
+            hits += on > 0 and on >= min((y >= 0.4).sum(), (y <= -0.4).sum())
         return hits / n
 
     def ahead(self, i: int, p: np.ndarray, d: np.ndarray, most: float) -> np.ndarray | None:
@@ -911,6 +914,8 @@ class _Yards:
                 if len(ends) == 2:
                     cut = shapely.dwithin(self.block, shapely.points(self.f[i].xz[ends]), 0.5)
                     least = ALONE_CUT_M if cut.any() else ALONE_M
+                    if len(self.tree.query(self.lines[i], "dwithin", TOUCH_M)) > 1:
+                        least = STRAY_M  # others end at it
                 if self.f[i].source != "osm" and self.lines[i].length < least:
                     gone.add(i)
             if not gone:
@@ -957,8 +962,8 @@ def finish_yards(
     of a row of yards and the gate beside a house added (source "yard"), and the short pieces
     that then still touch nothing left out. Nothing is drawn across `block`. `low`: the cloud."""
     y = _Yards(fences, block, site, low)
-    steps = (y.gaps, y.follow, y.gaps, y.straight_on, y.corners, y.round_corners, y.gates,
-             y.backs, y.straight_on, y.gates, y.untangle, y.fronts, y.drop)  # fmt: skip
+    steps = (y.gaps, y.follow, y.gaps, y.straight_on, y.corners, y.backs, y.round_corners,
+             y.gates, y.backs, y.straight_on, y.gates, y.untangle, y.fronts, y.drop)  # fmt: skip
     for step in steps:
         step()
     return y.f
