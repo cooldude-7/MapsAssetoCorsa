@@ -45,17 +45,18 @@ HYDRANT_SEEN_M = 90.0
 SHIFTS = (0.0, 3.0, -3.0, 6.0, -6.0, 9.0, -9.0)  # along the street, to a lot line
 CORNER_M = 18.0
 HYDRANT_CORNER_M = 10.0  # hydrants do stand near corners
+BEHIND_M = (2.0, 4.0, 6.0, 8.0)  # pavement again this far behind a spot: a median, an island
 POST_M = 2.5  # off lamps, signs and each other
 _STREETS = ("residential", "living_street", "tertiary")
 
 
 def _place(
     streets: Sequence, ground, kind: str, every: float, lats: Sequence[float],
-    free: Callable[[np.ndarray], bool], usable: Callable[[np.ndarray], bool], alternate: bool,
-    taken: list[np.ndarray],
+    free: Callable[[np.ndarray, np.ndarray], bool], usable: Callable[[np.ndarray], bool],
+    alternate: bool, taken: list[np.ndarray],
 ) -> list[StreetItem]:  # fmt: skip
     """One item every `every` m along each street, at the first free spot near its station
-    (`usable(centre point)`, `free(spot)`); made spots are appended to `taken`."""
+    (`usable(centre point)`, `free(spot, away from the road)`); made spots go into `taken`."""
     out: list[StreetItem] = []
     for st in streets:
         seg = np.hypot(*np.diff(st.xz, axis=0).T)
@@ -76,7 +77,8 @@ def _place(
                 if not ok[i] or not usable(st.xz[i]):
                     continue
                 spot = next((p for lat in lats if free(
-                    p := st.xz[i] + side * left[i] * (float(st.edge[i]) + lat))), None)  # fmt: skip
+                    p := st.xz[i] + side * left[i] * (float(st.edge[i]) + lat),
+                    side * left[i])), None)  # fmt: skip
                 if spot is None:
                     continue
                 y = float(np.asarray(ground(spot[None]), float).reshape(-1)[0])
@@ -94,7 +96,7 @@ def _place(
 
 def _checks(surface, items, walks, keep_off, junctions, houses, kinds, room, walk_m, drive_m,
             corner_m, seen_m):  # fmt: skip
-    """(`free(spot)`, the spots of `kinds` already there) for one kind of item."""
+    """(`free(spot, away)`, the spots of `kinds` already there) for one kind of item."""
     xz = np.array([(it.position[0], it.position[2]) for it in items]).reshape(-1, 2)
     kind = np.array([it.kind for it in items])
     same = np.isin(kind, kinds)
@@ -102,9 +104,12 @@ def _checks(surface, items, walks, keep_off, junctions, houses, kinds, room, wal
     posts = cKDTree(xz[~same]) if (~same).any() else None
     corners = cKDTree(junctions) if junctions is not None and len(junctions) else None
 
-    def free(p: np.ndarray) -> bool:
+    def free(p: np.ndarray, away: np.ndarray) -> bool:
         pt = shapely.Point(p)
         if float(surface.distance(p[None])[0]) < room:
+            return False
+        # Pavement again behind the spot: the median of a divided street or an island.
+        if float(surface.distance(p[None] + np.outer(BEHIND_M, away)).min()) < 0.5:
             return False
         if walks is not None and shapely.dwithin(walks, pt, walk_m):
             return False
@@ -144,7 +149,7 @@ def rule_boxes(
             poles is None or poles.query(p)[0] >= LINE_M)  # fmt: skip
 
     return _place(streets, ground, BOX_GREEN, BOX_EVERY_M, BOX_LATS,
-                  lambda p: free(p) and fronted(p), fronted, True, taken)  # fmt: skip
+                  lambda p, away: free(p, away) and fronted(p), fronted, True, taken)  # fmt: skip
 
 
 def rule_hydrants(

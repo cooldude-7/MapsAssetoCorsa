@@ -100,3 +100,14 @@ def test_hydrants_follow_one_side_and_keep_off_real_ones():
             for x in range(0, 401, 80)]  # fmt: skip
     assert rule_hydrants([st], surface(st), flat, seen, keep_off=DRIVES) == []
     assert rule_hydrants([street("primary")], surface(st), flat, []) == []
+
+
+def test_nothing_stands_on_the_median_of_a_divided_street():
+    st = street()
+    # The other carriageway 3 m beyond each edge: grass strips with pavement behind them.
+    both = shapely.union_all([shapely.LineString(ROAD + (0.0, dy)).buffer(4.0, cap_style="flat")
+                              for dy in (-11.0, 0.0, 11.0)])  # fmt: skip
+    divided = DrivableSurface(both, both, [], [_Road(st.xz, np.zeros(len(st.xz), int), True)])
+    assert rule_hydrants([st], divided, flat, []) == []
+    assert rule_boxes([st], divided, flat, [], keep_off=DRIVES.difference(both)) == []
+    assert rule_hydrants([st], surface(st), flat, [])  # the same street with boulevards
