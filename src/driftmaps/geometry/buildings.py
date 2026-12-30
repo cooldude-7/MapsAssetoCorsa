@@ -1892,17 +1892,19 @@ def place_buildings(
 
     budget = o.town_budget_bytes if 2 * rep["town"] > len(cand) else o.budget_bytes
     kept: list[Building] = []
-    used = 0
+    used = spent = 0  # `spent`: without the stores, which take no house's place
     for b in sorted(out, key=priority):
         m = extrude_building(b, storey_m=o.storey_m, sink_m=o.sink_m, atlas_size=o.atlas_size)
         cost = mesh_bytes(m)
         front = b.road_distance_m <= o.frontage_m
-        if not (front or b.landmark) and used + cost > budget:
+        if not (front or b.landmark) and spent + cost > budget:
             log.info("building budget: %d of %d buildings (%.1f MB)", len(kept), len(out),
                      used / 1e6)  # fmt: skip
             break
         b.mesh = m
         used += cost
+        if not (b.use == "retail" or b.shops or b.canopy is not None):
+            spent += cost
         kept.append(b)
         rep["street_front"] += front
         rep["landmarks"] += b.landmark

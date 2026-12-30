@@ -287,3 +287,16 @@ def test_a_two_storey_shop_has_brick_and_windows_upstairs():
     low = {_place([_fp(f"t:l{k}", _rect(-8, 30, 16, 20), tags, peak_m=5.0)])[f"t:l{k}"].wall_style
            for k in range(30)}  # fmt: skip
     assert low & {"eifs_light", "eifs_tan"}  # single-storey plazas keep their plain fronts
+
+
+def test_stores_take_no_house_out_of_the_budget():
+    houses = [_fp(f"t:h{k}", _rect(-150 + 20 * k, 100, 12, 9), {"building": "house"}, peak_m=7.0)
+              for k in range(12)]  # fmt: skip
+    store = _fp("t:s", _rect(-30, 150, 60, 40), {"building": "retail"}, peak_m=6.0)
+    probe = place_buildings(houses, PROJ, _road(), _flat, seed="t")
+    o = BuildingOptions(budget_bytes=sum(b.mesh.vertex_count * 44 + b.mesh.triangle_count * 6
+                                         for b in probe[:6]) + 200)  # fmt: skip
+    alone = _place(houses, options=o)
+    both = _place([*houses, store], options=o)
+    assert "t:s" in both and 0 < len(alone) < 12
+    assert set(alone) == set(both) - {"t:s"}
