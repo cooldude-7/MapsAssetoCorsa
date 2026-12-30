@@ -412,7 +412,8 @@ from driftmaps.geometry.warrants import (
     warrant_inputs,
     warrant_spans,
 )
-from driftmaps.geometry.water import WaterPlan, plan_water
+from driftmaps.geometry.water import WaterPlan, plan_water, water_photo_jobs
+from driftmaps.geometry.water_bridges import WaterDeck, open_ground, water_decks
 from driftmaps.graphics import csp
 from driftmaps.graphics.csp import summary as graphics_summary
 from driftmaps.parallel import on_threads
@@ -1957,12 +1958,17 @@ class _Scenery:
     roadside: RoadsideStage | None = field(default=None, repr=False)  # geometry.roadside
 
 
-def _ground_fn(terrain: Terrain, road_height: Callable[[np.ndarray], np.ndarray]):
-    """The visible terrain height under XZ points; the road height where there is none."""
+def _ground_fn(terrain: Terrain, road_height: Callable[[np.ndarray], np.ndarray],
+               decks: Sequence[WaterDeck] = ()):  # fmt: skip
+    """The visible terrain height under XZ points; the road height where there is none, and on
+    the streets' bridges over water (`decks`)."""
+    over = _union_all([d.polygon.buffer(0.5) for d in decks]) if decks else None
 
     def ground(xz: np.ndarray) -> np.ndarray:
         h = terrain.height_at(xz)
         bad = ~np.isfinite(h)
+        if over is not None:
+            bad |= shapely.intersects_xy(over, np.asarray(xz, np.float64).reshape(-1, 2))
         if bad.any():
             h[bad] = road_height(np.asarray(xz, np.float64).reshape(-1, 2)[bad])
         return h
@@ -1984,6 +1990,8 @@ def _route_lonlat(geo: TrackGeometry, step: int = 5, wide: bool = False) -> np.n
 # --------------------------------------------------------------------------------------------
 
 
+WATER_PHOTOS_S = 90.0  # longest wait for the photos of creeks and shores
+WATER_FINE_M = 600.0  # water levels this near the route are read from the fine elevation data
 NETWORK_MISSING_WARNING = (
     "No side roads, junctions, roundabouts or cul-de-sacs: the road data around the route "
     "could not be downloaded ({reason}). Check the internet connection (or download the "
@@ -3140,13 +3148,25 @@ def _water_plan(geo: TrackGeometry, options: BuildOptions, height_fn, aerial,
 
     def height(xz: np.ndarray) -> np.ndarray:
         out = np.full(len(xz), np.nan)
-        far = tree.query(xz)[0] > options.terrain.near_m
+        far = tree.query(xz)[0] > WATER_FINE_M
         for sel in (~far, far):
             if sel.any():
                 out[sel] = height_fn(xz[sel], bool(far[sel][0]))
         return out
 
-    return plan_water(osm, geo.projection, height, route, aerial)
+    hold = aerial.src.hold if aerial is not None else None
+    if aerial is not None and aerial.prefetch_within(
+            water_photo_jobs(osm, geo.projection, route), WATER_PHOTOS_S):  # fmt: skip
+        aerial.src.hold = hold or "the aerial photo server is slow"  # go by the map and lidar
+    try:
+        water = plan_water(osm, geo.projection, height, route, aerial)
+        if len(water):
+            line = shapely.LineString(route).simplify(0.5)
+            water.ground = WaterGround(water, line, aerial)
+        return water
+    finally:
+        if aerial is not None:
+            aerial.src.hold = hold
 
 
 def _places(
@@ -4080,10 +4100,11 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             ground_args = area.terrain(net, roads.left_outer, roads.right_outer, terrain_fn)
         # Hook: water (geometry.water): where it is and how high, before anything is placed.
         places_osm = _places_osm(geo, options)
-        water = _water_plan(geo, options, ground_args[3], aerial, places_osm)
-        if len(water):
-            water.ground = WaterGround(water, shapely.LineString(
-                near_model.centre[:, [0, 2]]).simplify(0.5), aerial)  # fmt: skip
+        water = _water_plan(geo, options, terrain_fn, aerial, places_osm)
+        over_water: list[WaterDeck] = []
+        if area is not None and len(water):  # free roam: bridges open underneath
+            over_water = water_decks(net, water, area.network.low_bridges)
+            ground_args = open_ground(ground_args, over_water)
         terrain = build_terrain(*ground_args, water=water.ground)
         corridor = corridor_polygon(m, m.outer + options.verge_m)
         fine_zone = None
@@ -4120,8 +4141,9 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         sc.water = water
         sc.attributions += walk_credits
         terrain = _bridges(geo, terrain, options, road_height, sc,
-                           net.decks if net is not None else ())  # fmt: skip
-        ground = _ground_fn(terrain, road_height)
+                           [*(net.decks if net is not None else ()),
+                            *(d for d in over_water if not d.spine)])  # fmt: skip
+        ground = _ground_fn(terrain, road_height, over_water)
         sc.ground = ground
         if aerial is not None:
             progress("Draping the aerial photo", 0.5)

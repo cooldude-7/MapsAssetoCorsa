@@ -194,7 +194,7 @@ def _rock(size: int = 256, stones: int = 42) -> Image.Image:
     return _to_image(np.array([142.0, 139.0, 132.0], np.float32) * lum[..., None])
 
 
-def _water(size: int = 256, colour=(58.0, 77.0, 74.0), seed: int = 25) -> Image.Image:
+def _water(size: int = 256, colour=(62.0, 83.0, 84.0), seed: int = 25) -> Image.Image:
     rng = _rng(seed)
     ripple = _spectral_noise((size, size), rng, beta=1.6, min_cycles=5.0)
     base = np.array(colour, np.float32)

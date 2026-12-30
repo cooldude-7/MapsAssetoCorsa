@@ -31,7 +31,7 @@ from scipy.spatial import cKDTree
 
 from driftmaps.geometry import place_photo as photo
 from driftmaps.geometry.primitives import MeshData
-from driftmaps.geometry.water import SEEN_M, WaterPlan
+from driftmaps.geometry.water import SEEN_M, SHORE_PHOTO_M, SHORE_RES_M, WaterPlan
 
 __all__ = ["Shore", "WaterGround", "boulders", "shore_strip", "wall_mesh", "water_surface"]
 
@@ -46,7 +46,6 @@ FREEBOARD_M = 0.12  # land beside water is at least this far above it
 LAND_M = 40.0  # ... within this distance (everywhere beside a lake)
 CAUSEWAY_M = 12.0  # the road's own fill keeps water this far away
 STEPS = ((60.0, 2.0), (250.0, 3.5), (600.0, 9.0), (SEEN_M, 24.0))  # (route distance, spacing)
-PHOTO_M = 300.0  # shores this near the route are looked up in the photo
 MOUTH_CLEAR_M = 1.0
 OVERLAP_M = 0.6  # the surface goes on this far into the shore
 
@@ -174,13 +173,13 @@ def _photo_kind(s: Shore, aerial) -> np.ndarray:
     """What the photo shows 1 to 6 m behind each shore point (-1: no answer)."""
     bank, rock, sand, wall = range(4)
     out = np.full(len(s), -1)
-    near = np.flatnonzero(s.route < PHOTO_M)
+    near = np.flatnonzero(s.route < SHORE_PHOTO_M)
     if not len(near):
         return out
     cell = np.floor(s.xz[near] / 100.0).astype(int)
     for c in np.unique(cell, axis=0):
         k = near[(cell == c).all(axis=1)]
-        p = photo.patch(aerial, shapely.box(*(c * 100.0), *(c * 100.0 + 100.0)), 8.0, 0.4)
+        p = photo.patch(aerial, shapely.box(*(c * 100.0), *(c * 100.0 + 100.0)), 8.0, SHORE_RES_M)
         if p is None:
             continue
         q = s.xz[k][:, None, :] - np.arange(1.0, 6.01, 0.5)[None, :, None] * s.into[k][:, None, :]
@@ -191,7 +190,7 @@ def _photo_kind(s: Shore, aerial) -> np.ndarray:
         lum = px[..., :3].mean(axis=2)
         veg = cls["veg"].mean(axis=1)
         pave = (cls["pave"] & (lum > 90)).mean(axis=1)
-        warm = ((px[..., 0] > px[..., 2] * 1.12) & (lum > 125) & ~cls["veg"]).mean(axis=1)
+        warm = ((px[..., 0] > px[..., 2] * 1.25) & (lum > 125) & ~cls["veg"]).mean(axis=1)
         rough = px[..., :3].mean(axis=2).std(axis=1)
         got = np.full(len(k), -1)
         got[pave > 0.4] = rock
@@ -510,7 +509,7 @@ def boulders(ground: WaterGround, height, reach: float, seed: int = 7) -> list[M
         p = np.stack([x, v[..., 1], z], axis=2) * r[m][:, None, None]
         nrm = p / np.linalg.norm(p, axis=2, keepdims=True)
         p = p + np.stack([c[m, 0], y[m] + 0.12 * r[m], c[m, 1]], axis=1)[:, None, :]
-        uv = np.stack([(x + v[..., 1]) * 0.35, (z - v[..., 1]) * 0.35], axis=2)
+        uv = np.stack([(x + v[..., 1]) * 0.07, (z - v[..., 1]) * 0.07], axis=2)  # one stone's
         uv = uv + rng.uniform(0, 1, (n, 1, 2))
         idx = (_ICO_F[None] + 12 * np.arange(n)[:, None, None]).reshape(-1)
         out.append(MeshData(p.reshape(-1, 3), nrm.reshape(-1, 3), uv.reshape(-1, 2),
