@@ -369,3 +369,16 @@ def test_a_large_nameless_block_four_storeys_high_is_no_house():
     assert _by_roof(fp, 200.0, True, flat, o) is fp
     club = _fp("t:2", _rect(0, 40, 30, 20), {"name": "Old Mill Club"})
     assert _by_roof(club, 600.0, True, flat, o) is club
+
+
+def test_shops_side_by_side_wear_different_walls():
+    fps = [_fp(f"t:{i}", _rect(-60 + 9 * i, 12, 9, 15), peak_m=8.0) for i in range(12)]
+    shops = [(np.array([-55.5 + 9 * i, 14.0]), {"shop": "books", "name": f"Shop {i}"})
+             for i in range(12)]  # fmt: skip
+    got = _place(fps, shops=shops)
+    walls = [got[f"t:{i}"].wall_style for i in range(12)]
+    assert all(a != b for a, b in zip(walls[:-1], walls[1:], strict=True)) and len(set(walls)) >= 4
+    fps[3].tags.update({"building": "retail", "building:colour": "red"})
+    fps[4].tags.update({"building": "retail", "building:colour": "red"})
+    got = _place(fps, shops=shops)
+    assert got["t:3"].wall_style == got["t:4"].wall_style  # as mapped

@@ -435,8 +435,10 @@ _USE_WALLS: dict[str, tuple[tuple[str, float], ...]] = {
 }  # fmt: skip
 # A shop of two storeys or more that is no big box (a main street's row, a plaza's two-storey
 # block): offices or flats upstairs, so brick with windows over the storefront. ASSUMED mix.
-_SHOP_ROW_WALLS = (("brick_red", 28), ("brick_buff", 20), ("brick_brown", 16), ("brick_tan", 16),
-                   ("brick_grey", 10), ("brick_pale_red", 10))  # fmt: skip
+# On real main streets about a third of the fronts are painted (street photos of two of them).
+_SHOP_ROW_WALLS = (("brick_red", 24), ("brick_buff", 12), ("brick_brown", 14), ("brick_tan", 8),
+                   ("brick_grey", 4), ("brick_pale_red", 6), ("render_white", 12),
+                   ("render_grey", 7), ("render_charcoal", 7), ("stucco", 6))  # fmt: skip
 _SHOP_ROW_EAVE_M = 6.5
 _SHOP_ROW_MAX_M2 = 1500.0
 _USE_GROUND = {"retail": "storefront", "industrial": "loading_docks"}
@@ -774,6 +776,7 @@ class Building:
     front_edge: int | None = None
     doors: tuple[Door, ...] = ()
     wall_u0: tuple[float, ...] | None = None
+    wall_tagged: bool = False  # the map says what the wall is: photos don't change it
     # Commercial use ("retail", "industrial", "institutional", "office", "apartments" or ""),
     # the band of the ground storey (storefronts, loading docks) on the ring edges flagged in
     # `ground_edges` (None: every edge), and a parapet: a flat roof this far below the wall top.
@@ -1544,6 +1547,28 @@ def _wall_starts(b: Building, seed: object) -> tuple[float, ...] | None:
     )  # fmt: skip
 
 
+def _vary_rows(buildings: Sequence[Building]) -> None:
+    """No two shops side by side in the same wall (unless the map says so): each was built, or
+    painted, by somebody else."""
+    rows = [b for b in sorted(buildings, key=lambda b: b.id)
+            if b.use == "retail" and b.wall_style in dict(_SHOP_ROW_WALLS)]  # fmt: skip
+    if len(rows) < 2:
+        return
+    polys = [b.polygon for b in rows]
+    near = shapely.STRtree(polys).query(polys, predicate="dwithin", distance=1.5)
+    beside: dict[int, list[int]] = {}
+    for i, j in near.T:
+        if i != j:
+            beside.setdefault(int(i), []).append(int(j))
+    for i, b in enumerate(rows):
+        taken = {rows[j].wall_style for j in beside.get(i, ()) if j < i or rows[j].wall_tagged}
+        if b.wall_tagged or b.wall_style not in taken:
+            continue
+        free = [(n, w) for n, w in _SHOP_ROW_WALLS if n not in taken]
+        if free:
+            b.wall_style = _pick(free, _u01(b.id, "row"))
+
+
 def _match_outbuildings(buildings: Sequence[Building], seed: object) -> None:
     """Garages within 35 m of a house wear the house's colours; sheds usually do."""
     houses = [b for b in buildings if b.category == "house"]
@@ -1944,6 +1969,8 @@ def place_buildings(
                 ground_edges=ground_edges,
                 parapet_m=_USE_PARAPET_M.get(flat_use, 0.0),
                 landmark=lm,
+                wall_tagged=bool(use and (fp.tags.get("building:colour")
+                                          or fp.tags.get("building:material"))),  # fmt: skip
                 # Its shops; a named store mapped as the building itself is its own.
                 shops=held.get(fp.id) or (((np.array([cpt.x, cpt.y]), fp.tags),)
                                           if use == "retail" and fp.tags.get("name") else ()),
@@ -1957,6 +1984,7 @@ def place_buildings(
             rep["canopies"] += 1
     if streets is not None:  # a street is one family (geometry.building_colours)
         colour_houses(out, streets)
+    _vary_rows(out)
     _match_outbuildings(out, seed)
     for i, found in (drives(out) if drives is not None else {}).items():
         out[i].drives = found

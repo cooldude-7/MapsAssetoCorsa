@@ -17,7 +17,7 @@ wall is sampled on a grid of points above the storefront and below the eave. Of 
 A colour counts when two photos agree on it (`AGREE`), or a single one is very clear.
 `wall_colours` returns the colours, `paint_walls` gives each building the nearest wall style of
 its kind (brick tones, painted walls; siding on houses). Buildings no photo
-shows keep what they had.
+shows, and those whose wall the map describes, keep what they had.
 """
 
 from __future__ import annotations
@@ -383,7 +383,7 @@ _GLASS = frozenset({"curtain_wall", "panel_glass", "parking_deck", "ribbon_brown
 
 
 def _choices(b: Building) -> tuple[str, ...]:
-    if b.wall_style in _GLASS or b.category in ("barn", "garage", "shed"):
+    if b.wall_tagged or b.wall_style in _GLASS or b.category in ("barn", "garage", "shed"):
         return ()
     for family in _FAMILIES:
         if b.wall_style in family and b.wall_style not in _BRICKS:

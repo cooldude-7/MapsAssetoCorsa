@@ -10,6 +10,7 @@ import shapely
 from driftmaps.geo.street_photos import StreetPhoto, project
 from driftmaps.geometry.buildings import ROOF_FLAT, Building, Roof
 from driftmaps.geometry.wall_photos import (
+    WallColour,
     nearest_style,
     paint_walls,
     pick_points,
@@ -70,6 +71,13 @@ def test_walls_take_the_colour_two_photos_agree_on():
     assert shops[0].wall_style == "brick_red" and shops[1].wall_style == "render_white"
     assert stats == {"measured": 2, "changed": 2}
     assert shops[1].mesh is None and len(shops[1].wall_u0) == 4  # its windows fit the new wall
+
+
+def test_a_wall_the_map_describes_keeps_its_style():
+    shop = _shop("t:l", -9.0, 9.0)
+    shop.wall_tagged = True
+    got = {0: WallColour(to_lab(RED), 3, 0.6)}
+    assert paint_walls([shop], got, RGB)["changed"] == 0 and shop.wall_style == "brick_buff"
 
 
 def test_no_picture_and_a_wall_behind_another_building_tell_nothing():
