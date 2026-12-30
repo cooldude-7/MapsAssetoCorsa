@@ -123,3 +123,41 @@ def test_photos_asked_for_stand_near_buildings():
 def test_a_dark_neutral_wall_is_charcoal_not_brick():
     assert nearest_style(to_lab((60, 62, 66)), list(RGB), RGB) == "render_charcoal"
     assert nearest_style(to_lab((150, 78, 62)), list(RGB), RGB) == "brick_red"
+
+
+def test_the_build_paints_the_walls_and_credits_the_photos(monkeypatch):
+    from types import SimpleNamespace
+
+    import driftmaps.build as build
+    from driftmaps.geo.mapillary import MAPILLARY_ATTRIBUTION, MapillaryError
+    from driftmaps.geo.project import LocalProjection
+
+    proj = LocalProjection(43.0, -79.0)
+    geo = SimpleNamespace(projection=proj)
+    photos = [_photo("a", "one"), _photo("b", "two")]
+    photos = [StreetPhoto(p.id, -79.0, 43.0, *list(vars(p).values())[3:]) for p in photos]
+
+    def scenery():
+        return SimpleNamespace(buildings=[_shop("t:l", -9.0, 9.0)], building_report={},
+                               attributions=[])  # fmt: skip
+
+    options = build.BuildOptions(mapillary_token="made-up")
+    monkeypatch.setattr(build, "_route_lonlat", lambda g: np.zeros((2, 2)))
+    monkeypatch.setattr(build, "_roof_palette", lambda s: RGB)
+    monkeypatch.setattr(build, "photo_points", lambda ll, **k: [(p.id, p.lon, p.lat, 0.0)
+                                                                for p in photos])  # fmt: skip
+    monkeypatch.setattr(build, "fetch_cameras", lambda ids, **k: photos)
+    monkeypatch.setattr(build, "fetch_images", lambda ps, **k: {p.id: _picture(RED, RED)
+                                                                for p in ps})  # fmt: skip
+    sc = scenery()
+    build._wall_colours(geo, options, sc)
+    assert sc.buildings[0].wall_style == "brick_red" and sc.building_report["wall_photos"] == 1
+    assert sc.attributions == [MAPILLARY_ATTRIBUTION]
+
+    def broken(*a, **k):
+        raise MapillaryError("no network")
+
+    monkeypatch.setattr(build, "photo_points", broken)
+    sc = scenery()
+    build._wall_colours(geo, options, sc)  # the build goes on with the colours it had
+    assert sc.buildings[0].wall_style == "brick_buff" and not sc.attributions
