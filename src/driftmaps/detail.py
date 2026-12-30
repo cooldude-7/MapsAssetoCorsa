@@ -2,7 +2,7 @@
 
 | | normal | high | max |
 |---|---|---|---|
-| Houses | nearest first, 14 MB | to 400 m, 40 MB | to 500 m, 80 MB |
+| Houses, per 3 km of road | nearest first, 14 MB | to 400 m, 40 MB | to 500 m, 80 MB |
 | Wall and roof texture | 1024 px | 2048 px | 2048 px |
 | Aerial photo on the ground | as chosen | "high" | "high" |
 

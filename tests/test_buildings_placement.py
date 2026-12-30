@@ -150,6 +150,19 @@ def test_budget_lod_batches_and_distance():
     assert math.isclose(sum(m.building_count for m in meshes if not m.collision), len(allb))
 
 
+def test_a_longer_route_gets_more_buildings_in_proportion():
+    fps = [_fp(f"osm:w{i:03d}", _rect(-400 + 9 * (i % 80), 40 + 30 * (i // 80), 7, 6))
+           for i in range(240)]  # fmt: skip
+    counts = []
+    for km in (1.2, 0.4, math.inf):  # the same 1.2 km road against a budget for ...
+        o = BuildingOptions(budget_bytes=60_000, town_budget_bytes=60_000, frontage_m=0.0,
+                            budget_km=km)  # fmt: skip
+        counts.append(len(place_buildings(fps, PROJ, _road(1200.0), _flat, seed="t", options=o)))
+    assert 0 < counts[0] == counts[2] < 0.5 * counts[1] < len(fps)
+    few = BuildingOptions(max_buildings=50, budget_km=0.6)
+    assert 80 < len(place_buildings(fps, PROJ, _road(1200.0), _flat, seed="t", options=few)) <= 100
+
+
 def _subdivision(n_rows=2) -> list:
     """Rows of 13 detached houses (12 x 9 m, 15 m apart) at z = 20 and z = 90: 26 within
     100 m of the lot at z = 50-70 between them."""

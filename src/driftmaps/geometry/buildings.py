@@ -73,7 +73,7 @@ builders' buildings.md (2026-10-16: sources, conflation, heights, typical Ontari
    relative to their size (a big barn 200 m away comes before a shed at 100 m), until
    `budget_bytes` of mesh (44 B a vertex + 6 B a triangle in the KN5), `town_budget_bytes`
    (14 MB) when most candidates stand in a town, where the outlines of buildings beyond the
-   street front are also simplified to 0.5 m (fewer wall quads).
+   street front are also simplified to 0.5 m (fewer wall quads). Both are per 3 km of road.
 
 **Meshes** (`building_meshes`, `building_scene`): the roof is a piecewise-planar height field
 over the minimum rotated rectangle (gable: 2 planes split by the ridge; hip: 2 trapezoids + 2
@@ -461,6 +461,7 @@ _USE_DEFAULT_PEAK_M = {"retail": 6.0, "industrial": 8.5, "institutional": 8.0, "
 _HOSPITAL_PEAK_M = 18.0  # an untyped-height hospital: five or six storeys (ASSUMED)
 _LOT_REACH_M = 45.0  # how far in front of a store its lot is looked for
 _SHOP_STREET_M = 18.0  # a shop nearer than this to a street's centre stands on its sidewalk
+_SHOP_FLOORS = ("retail", "apartments", "office", "parking")  # may have shops at street level
 _GROUND_STOREY_M = 3.3  # a storefront's / dock wall's ground storey
 # Storey heights of commercial uses (the wall bands stretch to them; houses keep 3 m), and the
 # tallest storey an OSM `building:levels` allows (eave <= levels x this + a parapet).
@@ -541,6 +542,9 @@ class BuildingOptions:
     row_min_area_m2: float = 180.0
     row_unit_m: float = 6.5  # one unit (front door, garage door) per this much frontage
     budget_bytes: int = 5_000_000  # mesh bytes in the KN5 (44 B / vertex + 6 B / triangle)
+    # Both budgets (and `max_buildings`) are for this many km of road; a longer route gets more in
+    # proportion, or its far streets would stand empty (the user's Lakeshore drive, 11 km).
+    budget_km: float = 3.0
     # Towns (most candidates in a town): a bigger budget, and buildings farther than
     # `frontage_m` from the drivable edge get outlines simplified to `far_simplify_m`.
     town_budget_bytes: int = 14_000_000
@@ -1148,6 +1152,11 @@ def _styles(
     return wall_style, roof_style
 
 
+def _is_church(fp: Footprint) -> bool:
+    return (fp.kind in ("church", "chapel", "cathedral")
+            or fp.tags.get("amenity") == "place_of_worship")  # fmt: skip
+
+
 def _heights(
     fp: Footprint, cat: str, area: float, perimeter: float, half_width: float, aspect: float,
     lid: tuple[float, float] | None, eroded: float, o: BuildingOptions, seed: object,
@@ -1155,6 +1164,8 @@ def _heights(
 ) -> tuple[str, float, float, str, str]:  # fmt: skip
     """(height source, eave, rise, roof shape, category) by the module docstring's steps 4-5."""
     peak, eave_m, msrc = _measured(fp)
+    if peak is not None and lid is not None and _is_church(fp) and peak > lid[1] + 4.0:
+        peak, eave_m = lid[1] + 0.5, None  # the peak is the steeple's (geometry.landmarks)
     spread = (lid[1] - lid[0]) if lid is not None else None
     if peak is not None and spread is not None and area < 400.0:
         # A house with a measured peak: only a clearly flat DSM makes its roof flat (a low
@@ -1306,6 +1317,21 @@ def _road_frame(model: RoadModel) -> tuple[shapely.Geometry, cKDTree, np.ndarray
 # --------------------------------------------------------------------------------------------
 # Front walls, doors, window layout
 # --------------------------------------------------------------------------------------------
+
+
+def _at_street(
+    ring: np.ndarray, normals: np.ndarray, streets: list, tree: shapely.STRtree
+) -> np.ndarray:
+    """(N,) the walls that stand on a street's sidewalk and look at that street."""
+    ends = np.roll(ring, -1, axis=0)
+    out = np.zeros(len(ring), bool)
+    for i in np.flatnonzero(np.linalg.norm(ends - ring, axis=1) >= 4.0):
+        mid = shapely.Point(0.5 * (ring[i] + ends[i]))
+        for k in tree.query(mid, predicate="dwithin", distance=_SHOP_STREET_M):
+            a, b = np.asarray(shapely.shortest_line(mid, streets[k]).coords)
+            away = float(np.linalg.norm(b - a))
+            out[i] |= away > 0.5 and float((b - a) @ normals[i]) > 0.8 * away
+    return out
 
 
 def _lot_front(
@@ -1699,9 +1725,11 @@ def place_buildings(
     cand.sort(key=lambda t: (not t[4], t[0], t[1].id))  # landmarks first, then the nearest
     rep["candidates"] = len(cand)
     rep["town"] = sum(1 for c in cand if c[3] >= 1)
-    if len(cand) > o.max_buildings:
-        log.info("building cap: keeping the %d nearest of %d", o.max_buildings, len(cand))
-        cand = cand[: o.max_buildings]
+    longer = max(1.0, float(model.s[-1] - model.s[0]) / 1000.0 / o.budget_km)
+    most = int(o.max_buildings * longer)
+    if len(cand) > most:
+        log.info("building cap: keeping the %d nearest of %d", most, len(cand))
+        cand = cand[:most]
     if not cand:
         return []
 
@@ -1843,21 +1871,26 @@ def place_buildings(
         front = _front_edge(ring, towards / nt) if nt > 1e-6 else None
         flat_use = use if shape == ROOF_FLAT else ""
         ground_style = _USE_GROUND.get(flat_use)
+        if use in _SHOP_FLOORS and held.get(fp.id) and eave >= _GROUND_STOREY_M + 1.0:
+            ground_style = "storefront"  # shops under flats, offices, a garage, a gabled roof
         ground_edges = None
         if ground_style and front is not None:
             d_ = np.roll(ring, -1, axis=0) - ring
             n_ = np.stack([-d_[:, 1], d_[:, 0]], axis=1) / np.maximum(
                 np.linalg.norm(d_, axis=1), 1e-12)[:, None]  # fmt: skip
             facing = n_ @ n_[front] >= 0.34  # within 70 degrees of the front wall
+            far = any_lines[int(any_tree.nearest(poly))].distance(poly) > _SHOP_STREET_M
+            if ground_style == "storefront" and not far:  # a corner shop: both of its streets
+                facing |= _at_street(ring, n_, any_lines, any_tree)
             if use == "retail" and lot_tree is not None:
                 # A shop on a street's sidewalk opens on the street, whatever lot is behind it.
-                far = any_lines[int(any_tree.nearest(poly))].distance(poly) > _SHOP_STREET_M
                 found_ = _lot_front(ring, n_, lot_list, lot_tree) if far else None
                 if found_ is not None:
                     front, at_lot = found_
                     facing = at_lot & (n_ @ n_[front] >= 0.34)
             # Storefronts face the street; loading docks the side and back walls.
-            ground_edges = tuple(bool(f) for f in (facing if use == "retail" else ~facing))
+            ground_edges = tuple(
+                bool(f) for f in (facing if ground_style == "storefront" else ~facing))  # fmt: skip
         out.append(
             Building(
                 id=fp.id,
@@ -1928,6 +1961,7 @@ def place_buildings(
         return not must, b.road_distance_m / size, b.id
 
     budget = o.town_budget_bytes if 2 * rep["town"] > len(cand) else o.budget_bytes
+    budget = int(budget * longer)
     kept: list[Building] = []
     used = spent = 0  # `spent`: without the stores, which take no house's place
     for b in sorted(out, key=priority):

@@ -24,6 +24,7 @@ from driftmaps.geometry.storefronts import (
     DECK_M,
     add_storefronts,
     canopy_collision,
+    pilasters,
     rooftop_units,
     shop_name,
     sign_names,
@@ -237,8 +238,6 @@ def test_inside_a_free_roam_box_nothing_is_too_far():
 
 
 def test_a_strip_plaza_front_is_cut_into_units_by_piers():
-    from driftmaps.geometry.storefronts import pilasters
-
     s = _place([_fp("t:1", _rect(-30, 40, 60, 9), peak_m=5.6)], shops=SHOPS)["t:1"]
     piers = pilasters(s)
     assert piers is not None and piers.vertex_count // 24 == 7  # 60 m: eight units
@@ -326,3 +325,22 @@ def test_a_small_nameless_building_inside_a_parking_lot_is_an_open_shelter():
     assert _place([corral], lots=[lot], shops=kiosk)["t:c"].canopy is None
     edge = _fp("t:e", _rect(-6, 122, 12, 5), peak_m=2.8)  # beside the lot, not in it
     assert _place([edge], lots=[lot])["t:e"].canopy is None
+
+
+def test_shops_under_flats_have_a_storefront_with_their_names():
+    fps = [_fp("t:flats", _rect(-30, 10, 60, 14), peak_m=24.0)]
+    bare = _place(fps, areas=[(shapely.box(-200, 5, 200, 60), {"landuse": "retail"})])["t:flats"]
+    assert bare.use == "apartments" and bare.ground_style is None  # no shop known: none invented
+    shops = [(p - [0.0, 28.0], t) for p, t in SHOPS]
+    b = _place(fps, shops=shops)["t:flats"]
+    assert b.use == "apartments" and b.ground_style == "storefront" and sum(b.ground_edges) == 1
+    assert sign_names([b]) == ("Cuts", "Maple Bakery", "Pho Ninety Nine")
+    assert pilasters(b) is None
+
+
+def test_a_corner_shop_opens_on_both_streets():
+    tags = {"building": "retail", "shop": "books", "name": "Second Story"}
+    shop = _fp("t:c", _rect(-8, 9, 16, 14), tags, peak_m=7.0)  # the road is at z = 0
+    assert sum(_place([shop])["t:c"].ground_edges) == 1
+    side = np.array([[18.0, 0.0], [18.0, 120.0]])
+    assert sum(_place([shop], roads=[side])["t:c"].ground_edges) == 2
