@@ -43,6 +43,12 @@ Binds 127.0.0.1 only. Endpoints (all JSON; errors are `{"error": "<plain English
   `GET /api/jobs/<job_id>`: one build at a time, the rest queued (see `jobs.py`);
   `POST /api/jobs/<job_id>/cancel` stops it (409 once its files are being written). A loop route
   builds a circuit; `loop` is optional and, if sent, must match the route.
+  A job's `eta` is the time left in plain words (`eta.py`).
+- `GET /api/builds`: `{active: {job_id, name, track_id} | null, unfinished: [{track_id, name,
+  percent, step, why: "stopped"|"failed"|"closed", error, updated, restarts}]}`: the build
+  under way and the builds that were stopped or cut off (`unfinished.py`);
+  `POST /api/builds/<track_id>/continue` builds that map again as it was asked for
+  (`{job_id, name}`; downloads are reused), `DELETE /api/builds/<track_id>` forgets it.
 - `POST /api/roads {tiles: ["14/x/y", ...]}` (at most 16): the drivable roads crossing those
   z14 map tiles, for the turn-by-turn builder: `{tiles: {"14/x/y": "ok"|"error"},
   nodes: {"<id>": [lon, lat]}, ways: [{id, name, ref, highway, oneway, nodes}], error}`.
@@ -129,6 +135,7 @@ from driftmaps.app.jobs import (
     is_network_error,
 )
 from driftmaps.app.settings import APP_NAME, Settings, SettingsError
+from driftmaps.app.unfinished import Unfinished
 from driftmaps.app.updates import UpdateError, Updater
 
 if TYPE_CHECKING:
@@ -179,6 +186,12 @@ STALE_MAP_WARNING = (
 COARSE_WARNING = (
     "No detailed elevation data here - elevation will be coarse (30 m), so small bumps and "
     "dips won't be in the road."
+)
+MAX_UNFINISHED_SHOWN = 3
+RESTARTS_NOTE = (
+    "Everything it downloaded is kept (roads, aerial photos, laser scans, heights, street "
+    "photos), so there is no second wait for those. The building steps themselves start "
+    "again from the first one."
 )
 ROUTE_GONE = "That route isn't available any more - draw it again."
 ROADS_GONE = (
@@ -678,7 +691,9 @@ class App:
         self.settings = settings or Settings()
         self.route_fn = route_fn
         self.routes = RouteStore(self.settings.routes_dir)
-        self.jobs = JobQueue(BuildRunner(self.settings, build_fn))
+        self.unfinished = Unfinished(self.settings.data_dir / "unfinished")
+        self.jobs = JobQueue(BuildRunner(self.settings, build_fn, self.unfinished))
+        self.jobs.on_end = self._job_ended
         self._by_pins: OrderedDict[tuple, Route] = OrderedDict()
         self._route_waits: dict[tuple, _RouteWait] = {}  # route downloads under way, by pins
         self.route_limit_s = ROUTE_LIMIT_S
@@ -1016,7 +1031,28 @@ class App:
         except ValueError as exc:
             raise ApiError(400, str(exc)) from None
         stats: dict = {}
-        found, error = self.tiles.get(tiles, stats=stats)
+        box: dict = {}
+
+        def work() -> None:
+            try:
+                box["got"] = self.tiles.get(tiles, stats=stats)
+            except Exception as exc:  # raised below, in the request
+                box["error"] = exc
+
+        # The same time limit as for routes: a download that drags on goes on by itself and
+        # fills the cache; the page gets what is there and asks for the rest again.
+        store = self.tiles
+        worker = threading.Thread(target=work, name="drift-maps-roads", daemon=True)
+        worker.start()
+        worker.join(self.route_limit_s)
+        if "error" in box:
+            raise box["error"]
+        if "got" in box:
+            found, error = box["got"]
+        else:
+            found = {t: d for t in tiles if (d := store.cached(t)) is not None}
+            error = "slow"
+            stats.setdefault("download_s", self.route_limit_s)
         nodes, ways = self.tiles.api_payload(found[t] for t in tiles if t in found)
         hint = None
         if stats.get("download_s", 0.0) >= SLOW_ROADS_S:
@@ -1287,9 +1323,82 @@ class App:
                 models=models,
                 parked_cars=bool(opts.get("parked_cars", True)),
                 traffic_cars=bool(opts.get("traffic_cars", False)),
+                body={**body, "name": name, "track_id": track_id},
             )
         )
         return {"job_id": job.id}
+
+    # -- builds that didn't finish (app.unfinished) ----------------------------------------------
+
+    def _job_ended(self, job) -> None:
+        """Note why a build ended without a track, for "Continue"."""
+        track_id = getattr(job.request, "track_id", None)
+        snap = job.snapshot()
+        if track_id and snap["state"] == "cancelled":
+            self.unfinished.end(track_id, "stopped")
+        elif track_id and snap["state"] == "error":
+            self.unfinished.end(track_id, "failed", snap["error"])
+
+    def builds(self) -> dict:
+        """The build under way (so a page opened later can show it) and the builds that were
+        cut off: which map, how far it was, why it ended and what continuing means."""
+        from driftmaps.app import eta
+
+        active = [j for j in self.jobs.active() if hasattr(j.request, "track_id")]
+        busy = {j.request.track_id for j in active}
+        history = eta.load_history(self.settings.data_dir / eta.HISTORY_FILE)
+        out = []
+        for note in self.unfinished.all():
+            if note["track_id"] in busy:
+                continue
+            body = note["body"]
+            kind = "area" if body.get("area") is not None else "route"
+            typical = eta.typical_total_s(history, kind)
+            state = note.get("state")
+            out.append({
+                "track_id": note["track_id"],
+                "name": note.get("name") or note["track_id"],
+                "percent": int(round(100 * float(note.get("progress") or 0.0))),
+                "step": note.get("step") or "",
+                # "stopped" by the user, "failed", or "closed": the app went away under it
+                "why": state if state in ("stopped", "failed") else "closed",
+                "error": note.get("error"),
+                "updated": note.get("updated"),
+                "restarts": RESTARTS_NOTE
+                + (f" A map like this took {eta.say_span(typical)} here." if typical else ""),
+            })  # fmt: skip
+        first = active[0] if active else None
+        return {
+            "active": None
+            if first is None
+            else {"job_id": first.id, "name": first.request.name,
+                  "track_id": first.request.track_id},
+            "unfinished": out[:MAX_UNFINISHED_SHOWN],
+        }  # fmt: skip
+
+    def continue_build(self, track_id: str) -> dict:
+        """Build an unfinished map again, exactly as it was asked for."""
+        note = self.unfinished.get(track_id)
+        if note is None:
+            raise ApiError(404, "That map isn't waiting to be continued any more.")
+        if any(getattr(j.request, "track_id", None) == track_id for j in self.jobs.active()):
+            raise ApiError(409, "That map is already being built.")
+        try:
+            started = self.build(dict(note["body"]))
+        except ApiError as exc:
+            if exc.status == 404:  # its route was cleared away: nothing to continue from
+                self.unfinished.done(track_id)
+                raise ApiError(
+                    410, "That map's road isn't saved any more - draw it again and create it."
+                ) from None
+            raise
+        return {**started, "name": note.get("name") or track_id}
+
+    def forget_build(self, track_id: str) -> dict:
+        if any(getattr(j.request, "track_id", None) == track_id for j in self.jobs.active()):
+            raise ApiError(409, "That map is being built right now - stop it first.")
+        self.unfinished.done(track_id)
+        return self.builds()
 
     def job(self, job_id: str) -> dict:
         job = self.jobs.get(job_id)
@@ -1687,6 +1796,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, app.job(segs[1]))
         elif key == ("POST", "jobs", 3) and segs[2] == "cancel":
             self._json(200, app.cancel_job(segs[1]))
+        elif key == ("GET", "builds", 1):
+            self._json(200, app.builds())
+        elif key == ("POST", "builds", 3) and segs[2] == "continue":
+            self._body()
+            self._json(200, app.continue_build(segs[1]))
+        elif key == ("DELETE", "builds", 2):
+            self._json(200, app.forget_build(segs[1]))
         elif key == ("GET", "tracks", 1):
             self._json(200, app.tracks())
         elif key == ("DELETE", "tracks", 2):
@@ -1729,6 +1845,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "profile",
                 "build",
                 "jobs",
+                "builds",
                 "tracks",
                 "open-folder",
                 "install-touge",

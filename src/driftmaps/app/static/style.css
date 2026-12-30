@@ -675,6 +675,11 @@ kbd {
 .job[data-state="cancelled"] .progress-bar { background: var(--muted); }
 #btn-job-cancel { margin-top: 10px; }
 
+.unfinished-item { margin-top: 12px; padding: 12px; border: 1px solid var(--warn); border-radius: var(--radius); background: var(--panel-2); font-size: 13px; }
+.unfinished-item p { margin: 4px 0; }
+.unfinished-item .big { font-size: 14px; font-weight: 650; }
+.unfinished-item .muted { color: var(--muted); }
+.unfinished-actions { display: flex; gap: 8px; margin-top: 10px; }
 .job-result { margin-top: 10px; font-size: 13px; }
 .job-result p { margin: 4px 0; }
 .job-result .big { font-size: 15px; font-weight: 650; }

@@ -218,6 +218,7 @@ class JobQueue:
 
     def __init__(self, runner: Callable[[Job], dict]) -> None:
         self.runner = runner
+        self.on_end: Callable[[Job], None] | None = None  # called with every ended job
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
         self._queue: queue.Queue[Job | None] = queue.Queue()
@@ -278,6 +279,13 @@ class JobQueue:
                 self._run(job)
             except BuildCancelled:  # it came just as the job ended with an error
                 self._cancelled(job)
+            try:
+                if self.on_end is not None:
+                    self.on_end(job)
+            except BuildCancelled:
+                pass
+            except Exception:  # the hook only keeps notes
+                log.warning("the job's end hook failed", exc_info=True)
 
     @staticmethod
     def _cancelled(job: Job) -> None:
@@ -349,6 +357,7 @@ class BuildRequest:
     models: str = "simple"  # "simple" | "detailed": houses, poles (geometry.detail)
     parked_cars: bool = True  # plain parked cars (geometry.parked_cars)
     traffic_cars: bool = False  # test version: the player's own traffic cars (traffic_cars)
+    body: dict | None = None  # the /api/build body, kept so a stopped build can continue
 
 
 BUILD_START, BUILD_END = 0.02, 0.94  # build_track's 0..1 maps onto this part of the bar
@@ -381,9 +390,15 @@ class BuildRunner:
     at call time (so tests can patch it).
     """
 
-    def __init__(self, settings: Settings, build_fn: Callable[..., Any] | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        build_fn: Callable[..., Any] | None = None,
+        unfinished: Any = None,
+    ) -> None:
         self.settings = settings
         self.build_fn = build_fn
+        self.unfinished = unfinished  # app.unfinished.Unfinished: what a stopped build needs
 
     def __call__(self, job: Job) -> dict:
         from driftmaps import build as build_mod
@@ -408,11 +423,17 @@ class BuildRunner:
         if conflict:
             raise JobError(conflict)
         out_dir.mkdir(parents=True, exist_ok=True)
+        notes = self.unfinished if req.body is not None else None
+        if notes is not None:  # from here on the build can be continued if it is cut off
+            notes.begin(req.track_id, req.name, req.body)
 
         def progress(step: str, fraction: float) -> None:
             if _num(fraction) >= WRITING:
                 job.commit()
-            job.update(step, BUILD_START + (BUILD_END - BUILD_START) * _num(fraction))
+            at = BUILD_START + (BUILD_END - BUILD_START) * _num(fraction)
+            job.update(step, at)
+            if notes is not None:
+                notes.progress(req.track_id, at, step)
 
         options = build_mod.BuildOptions(
             name=req.name,
@@ -485,6 +506,8 @@ class BuildRunner:
                     log.warning("could not install the parked cars app: %s", exc)
                     job.add_log(f"The app Parked Cars (ACMG) could not be installed ({exc}).")
         eta_mod.save_record(times, job.eta.record())  # the next build knows how long it takes
+        if notes is not None:
+            notes.done(req.track_id)
         return self._result(req, result, installed_to)
 
     @staticmethod

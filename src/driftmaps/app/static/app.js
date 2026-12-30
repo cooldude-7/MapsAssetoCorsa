@@ -20,6 +20,7 @@ const API = {
   profile: "/api/profile",
   build: "/api/build",
   jobs: "/api/jobs/",
+  builds: "/api/builds",
   tracks: "/api/tracks",
   openFolder: "/api/open-folder",
   installTouge: "/api/install-touge",
@@ -1121,6 +1122,7 @@ const state = {
   routeCum: null,
   routeStale: false,
   routeError: "",
+  unfinished: [], // maps that were stopped or cut off (GET /api/builds), for "Continue this map"
   routeRetry: false, // the route error can go away by asking again: show "Try again"
   busyTimer: 0,
   routeSeq: 0,
@@ -4269,6 +4271,7 @@ function buildOptions() {
 }
 
 function updateBuildPanel() {
+  if ($("unfinished") && state.jobId != null) $("unfinished").hidden = true;
   const btn = $("btn-build");
   const area = state.mode === "area"; // free roam
   const ready = area ? state.area.ready() : !!state.route && !state.routeStale;
@@ -4355,7 +4358,7 @@ async function pollJob() {
         step: "Build lost",
         progress: 0,
         log: [],
-        error: "The app was restarted, so this map wasn't finished. Press Create map to start it again.",
+        error: "The app was restarted, so this map wasn't finished. Press Continue this map below: what it downloaded is kept.",
       });
       return;
     }
@@ -4386,6 +4389,7 @@ function finishJob(job) {
     toast(job.result && job.result.installed_to ? "Track installed!" : "Track built!", "ok");
     loadTracks();
   }
+  loadBuilds(); // a stopped or failed map can be continued; a finished one clears its card
   if (job) revealJob();
 }
 
@@ -4523,12 +4527,109 @@ function renderJobResult(job) {
     el.classList.add("bad");
     el.append(h("p", {}, job.error || "The build failed. Open the log below for details."));
   } else if (job.state === "cancelled") {
-    el.append(h("p", {}, "Stopped. What it downloaded is kept, so the same map gets here faster next time."));
+    el.append(h("p", {}, "Stopped. What it downloaded is kept: Continue this map (above) picks it up again without downloading twice."));
   }
   el.hidden = el.childNodes.length === 0;
 }
 
+/** "5 minutes ago" for a time in seconds since 1970 (`now` in ms, for tests). */
+function timeAgo(seconds, now) {
+  const s = Math.max(0, ((now === undefined ? Date.now() : now) / 1000) - Number(seconds));
+  if (!Number.isFinite(s)) return "";
+  if (s < 90) return "a moment ago";
+  if (s < 3600) return `${Math.round(s / 60)} minutes ago`;
+  if (s < 5400) return "an hour ago";
+  if (s < 86400) return `${Math.round(s / 3600)} hours ago`;
+  return s < 172800 ? "yesterday" : `${Math.round(s / 86400)} days ago`;
+}
+
+/** Why a map isn't finished, in a sentence. */
+function unfinishedReason(u, now) {
+  const when = timeAgo(u.updated, now);
+  const at = `at ${Number(u.percent) || 0}%`;
+  if (u.why === "stopped") return `You stopped it ${at}${when ? `, ${when}` : ""}.`;
+  if (u.why === "failed") return `It failed ${at}${when ? `, ${when}` : ""}${u.error ? `: ${u.error}` : "."}`;
+  return `The app was closed while it was being made (${at}${when ? `, ${when}` : ""}).`;
+}
+
+/** The maps that were stopped or cut off, each with Continue (one click) and Forget. */
+function renderUnfinished(list) {
+  const box = $("unfinished");
+  const items = (Array.isArray(list) ? list : []).filter((u) => u && u.track_id);
+  box.hidden = items.length === 0 || state.jobId != null;
+  box.replaceChildren(
+    ...items.map((u, i) =>
+      h(
+        "div",
+        { class: "unfinished-item" },
+        h("p", { class: "big" }, h("strong", {}, u.name || u.track_id), " isn't finished"),
+        h("p", {}, unfinishedReason(u)),
+        // What continuing means, said once (the first card), not on every card.
+        i === 0 && h("p", { class: "muted" }, u.restarts || ""),
+        h(
+          "div",
+          { class: "unfinished-actions" },
+          h("button", { class: "btn small primary", type: "button", onclick: () => continueBuild(u) }, "Continue this map"),
+          h("button", { class: "btn small ghost", type: "button", onclick: () => forgetBuild(u) }, "Forget it"),
+        ),
+      ),
+    ),
+  );
+}
+
+/** Ask the app what is being built and what was cut off: a page opened later joins the build
+ * under way; unfinished maps get their card. */
+async function loadBuilds() {
+  try {
+    const res = await api(API.builds);
+    state.unfinished = Array.isArray(res.unfinished) ? res.unfinished : [];
+    if (state.jobId == null && res.active && res.active.job_id) {
+      state.jobId = String(res.active.job_id);
+      state.jobResumed = true;
+      state.jobName = res.active.name || "";
+      state.jobLogCount = -1;
+      store.set(STORE_KEYS.job, { id: state.jobId, name: state.jobName });
+      updateBuildPanel();
+      pollJob();
+    }
+  } catch {
+    state.unfinished = state.unfinished || [];
+  }
+  renderUnfinished(state.unfinished);
+}
+
+async function continueBuild(u) {
+  if (state.jobId != null) return;
+  try {
+    const res = await api(`${API.builds}/${encodeURIComponent(u.track_id)}/continue`, { method: "POST", body: {} });
+    state.jobId = String(res.job_id);
+    state.jobResumed = false;
+    state.jobName = res.name || u.name || "";
+    state.jobFailures = 0;
+    state.jobLogCount = -1;
+    store.set(STORE_KEYS.job, { id: state.jobId, name: state.jobName });
+    renderUnfinished([]);
+    renderJob({ state: "queued", step: "Continuing your map…", progress: 0, log: [] });
+    updateBuildPanel();
+    pollJob();
+  } catch (err) {
+    toast(err.message, "error");
+    loadBuilds();
+  }
+}
+
+async function forgetBuild(u) {
+  try {
+    const res = await api(`${API.builds}/${encodeURIComponent(u.track_id)}`, { method: "DELETE" });
+    state.unfinished = Array.isArray(res.unfinished) ? res.unfinished : [];
+    renderUnfinished(state.unfinished);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
 function resumeJob() {
+  loadBuilds();
   const saved = store.get(STORE_KEYS.job);
   if (!saved || typeof saved.id !== "string" || !saved.id) return;
   state.jobId = saved.id;
