@@ -145,6 +145,7 @@ def lay_track(xz: np.ndarray, bridge: np.ndarray, ground: Heights, road_y: Heigh
             a, b = sorted(line.project(shapely.Point(c)) for c in (part.coords[0], part.coords[-1]))
             bounds.append((a, b))
             at += [max(a - 0.05, 0), a + 0.05, 0.5 * (a + b), b - 0.05, min(b + 0.05, line.length)]
+            at += [max(a - 2.1, 0), min(b + 2.1, line.length)]
     s = np.unique(np.round(at, 3))
     s = s[np.concatenate([[True], np.diff(s) > 0.04])]
     p = np.stack([np.interp(s, cum, xz[:, k]) for k in (0, 1)], 1)

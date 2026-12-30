@@ -3446,6 +3446,8 @@ def _street_trees(geo: TrackGeometry, ground, options, track_id: str, sc: _Scene
         houses += sc.details.obstacles
     if sc.footprints is not None:
         houses += [_footprint_polygon(fp, geo.projection) for fp in sc.footprints.footprints]
+    if sc.landmarks is not None:  # railways, towers (geometry.landmarks)
+        houses.append(sc.landmarks.keep_clear)
     low_leaves = None
     if sc.roadside is not None:  # no tree in a fence (geometry.roadside)
         houses += sc.roadside.plan.fence_area()
