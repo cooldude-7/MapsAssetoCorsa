@@ -4,6 +4,7 @@ network."""
 from __future__ import annotations
 
 import gzip
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -14,8 +15,9 @@ from driftmaps.geo.overpass import _cache_path, query_cache_key
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geometry import shores
 from driftmaps.geometry.road import RoadModel, build_road_meshes
-from driftmaps.geometry.terrain import TerrainOptions, build_terrain
+from driftmaps.geometry.terrain import TerrainExtra, TerrainOptions, build_terrain
 from driftmaps.geometry.water import HORIZON_M, _falling, plan_water
+from driftmaps.geometry.water_bridges import open_ground, water_decks
 
 PROJ = LocalProjection(45.0, -80.0)
 LAKE_Z = 120.0  # the shore runs along Z = 120, the lake south of it
@@ -212,3 +214,40 @@ def test_no_water_changes_nothing():
     assert len(empty) == 0 and np.isnan(empty.level_at([[0.0, 0.0]])).all()
     t, ground = _terrain(empty)
     assert len(ground.shore) == 0 and shores.water_surface(ground, 32.0, 16.0) == []
+
+
+def test_a_free_roam_bridge_over_the_river_is_open_underneath(plan):
+    n = 121
+    xz = np.stack([np.linspace(140, 260, n), np.full(n, -60.0)], axis=1)
+    kw = dict(half_width=3.5, shoulder=0.0, centre_line=True, bridge=False)
+    street = RoadModel(s=np.linspace(0, 120, n),
+                       centre=np.stack([xz[:, 0], np.full(n, 6.0), xz[:, 1]], axis=1), **kw)
+    ways = np.where(np.abs(xz[:, 0] - RIVER_X) < 18, 7, 1)
+    foot = shapely.box(140, -66.0, 260, -54.0)  # 6 m to the sidewalk's back, either side
+    route = RoadModel(s=np.linspace(0, 120, n), centre=street.centre + [0, 0, 400.0], **kw)
+    net = SimpleNamespace(model=route, footprint=foot,
+                          side_roads=[SimpleNamespace(model=street, way_ids=ways)])
+    assert water_decks(net, plan, set()) == []  # not a bridge
+    decks = water_decks(net, plan, {7})
+    assert len(decks) == 1 and not decks[0].spine
+    m = decks[0].model
+    assert np.array_equal(m.bridge, ways == 7)
+    assert np.allclose(m.outer[m.bridge], 6.0, atol=0.3)
+    low = SimpleNamespace(model=RoadModel(s=street.s, centre=street.centre - [0, 3.5, 0], **kw),
+                          way_ids=ways)  # fmt: skip
+    assert water_decks(SimpleNamespace(**{**vars(net), "side_roads": [low]}), plan, {7}) == []
+
+    edge = np.concatenate([np.stack([xz[:, 0], np.full(n, 6.0), np.full(n, z)], axis=1)
+                           for z in (-66.0, -54.0)])
+    extra = TerrainExtra(foot, edge, edge, np.zeros(len(edge)))
+    stations = SimpleNamespace(centre=street.centre, bridge=np.zeros(n, bool))
+    wide = np.tile([0.0, 0.0, 3.5], (n, 1))
+    args = (stations, street.centre - wide, street.centre + wide, None, None, extra)
+    _, left, right, _, _, got = open_ground(args, decks)
+    assert np.allclose(np.abs(left - right)[n // 2], [0.0, 0.0, 12.0], atol=0.6)
+    assert np.allclose(np.abs(left - right)[0], [0.0, 0.0, 7.0])
+    assert not got.footprint.contains(shapely.Point(RIVER_X, -60.0))
+    assert got.footprint.contains(shapely.Point(150.0, -60.0))
+    assert np.abs(got.edge_points[:, 0] - RIVER_X).min() > 16.0
+    assert stations.bridge[n // 2] and not stations.bridge[0]
+    assert open_ground(args, []) is args

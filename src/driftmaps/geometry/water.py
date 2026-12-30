@@ -28,7 +28,7 @@ from scipy.spatial import cKDTree
 from driftmaps.geo.water import OsmWater, line_kind, water_kind
 from driftmaps.geometry import place_photo as photo
 
-__all__ = ["WaterBody", "WaterPlan", "plan_water"]
+__all__ = ["WaterBody", "WaterPlan", "plan_water", "water_photo_jobs"]
 
 HORIZON_M = 8000.0  # a lake's surface reaches this far from the route
 SEEN_M = 1500.0  # smaller water this near is built, and levels are read this near
@@ -43,7 +43,10 @@ LEVEL_NEAR_M = (200.0, 500.0)  # a lake's level: read this near the route, where
 MOUTH_M = 6.0  # a river this near a lake or harbour flows into it
 LINE_WIDTH_M = {"river": 8.0, "canal": 8.0, "stream": 2.4, "ditch": 1.2, "drain": 1.6}
 CHANNEL_M = 0.4  # a creek bed lies this far below its banks
-PHOTO_REACH_M = 260.0  # creeks this near the route are looked up in the photo
+PHOTO_REACH_M = 160.0  # creeks this near the route are looked up in the photo
+SHORE_PHOTO_M = 300.0  # ... and shores and ponds this near
+CREEK_RES_M = 0.4  # metres per pixel
+SHORE_RES_M = 0.8
 STILL = ("lake", "harbour", "pond")
 
 HeightFn = Callable[[np.ndarray], np.ndarray]
@@ -312,7 +315,7 @@ def _photo_width(st: np.ndarray, nrm: np.ndarray, aerial, near) -> np.ndarray:
         k = np.arange(i0, min(i0 + 24, len(st)))
         if shapely.MultiPoint(st[k]).distance(near) > PHOTO_REACH_M:
             continue
-        p = photo.patch(aerial, shapely.MultiPoint(st[k]), 12.0, 0.4)
+        p = photo.patch(aerial, shapely.MultiPoint(st[k]), 12.0, CREEK_RES_M)
         if p is None:
             continue
         water = photo.classes(p.px)["water"]
@@ -331,6 +334,29 @@ def _width_tag(tags) -> float | None:
     except (ValueError, IndexError):
         return None
     return w if 0.5 <= w <= 200.0 else None
+
+
+def water_photo_jobs(
+    osm: OsmWater, projection, route_xz: np.ndarray
+) -> list[tuple[np.ndarray, float]]:
+    """The photos `plan_water` and `shores` will look at, to download them side by side
+    beforehand: (XZ points, metres per pixel) for `AerialGround.prefetch_within`."""
+    tree = cKDTree(route_xz)
+    lines = [(p.lonlat, PHOTO_REACH_M, CREEK_RES_M) for p in osm.lines]
+    lines += [(r, SHORE_PHOTO_M, SHORE_RES_M) for a in osm.areas for r in (a.outer, *a.inners)]
+    out = []
+    for lonlat, reach, res in lines:
+        xz = _xz(projection, lonlat)
+        d = np.linalg.norm(np.diff(xz, axis=0), axis=1)
+        far = tree.query(xz)[0]
+        # (a great lake's outline: only the pieces that can come near)
+        for i in np.flatnonzero(np.minimum(far[:-1], far[1:]) < reach + d):
+            n = max(2, math.ceil(d[i] / 40.0) + 1)
+            p = xz[i] + np.linspace(0.0, 1.0, min(n, 5000))[:, None] * (xz[i + 1] - xz[i])
+            p = p[tree.query(p)[0] < reach + 20.0]
+            if len(p):
+                out.append((p, res))
+    return out
 
 
 def _kind(a, poly: shapely.Geometry) -> str:
