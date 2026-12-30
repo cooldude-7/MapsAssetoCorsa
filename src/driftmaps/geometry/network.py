@@ -2007,17 +2007,20 @@ def build_network(
     for sr in sides:
         others = carriage if sr.highway == "service" else streets
         ends = {group.get(sr.start[1], -1), group.get(sr.end[1], -2)}
+        cuts = side_cut
         if len(ends) == 1 and sr.length <= INSIDE_INTERSECTION_M:
-            continue  # between the two carriageways of a divided road: inside the intersection
+            if net.intersections[min(ends)].kind != "none" or not _runs_on(sr, sides):
+                continue  # between a divided road's two carriageways: inside the intersection
+            cuts = {}
         parts = [(part, clear_of_islands(
             clear_of_lines(lines, part.xz, _left_xz(part.model), turn_lines),
             part.model.s, part.xz, _left_xz(part.model), raised_all))
             for part, lines in side_paint[sr.index]]  # fmt: skip
         if options.area is not None:  # free roam
-            options.area.side_lines(sr, parts, others, others_for_lines, side_cut, height, batch)
+            options.area.side_lines(sr, parts, others, others_for_lines, cuts, height, batch)
             continue
         for part, lines in parts:
-            _side_lines(part, lines, others, others_for_lines, side_cut, height, batch)
+            _side_lines(part, lines, others, others_for_lines, cuts, height, batch)
 
     if hard:
         batch.drape(("paint_white", "paint_yellow", "paint_green"), np.concatenate(hard))
@@ -3391,6 +3394,26 @@ def _corner_fill(
             break
         where = _union(again)
     return _union(out)
+
+
+def _runs_on(sr: SideRoad, sides: Sequence[SideRoad]) -> bool:
+    """Whether a short one-way piece between two side streets is its carriageway running on,
+    not a link inside a junction: the same street goes straight on at both ends."""
+    from driftmaps.geometry import divided
+
+    key = divided.carriageway_key(sr.tags)
+    if sr.oneway == 0 or not key:
+        return False
+    found = [False, False]
+    for o in sides:
+        if o is sr or o.oneway == 0 or not key & divided.carriageway_key(o.tags):
+            continue
+        for k, (node, away) in enumerate(((sr.start, sr.xz[1] - sr.xz[0]),
+                                          (sr.end, sr.xz[-2] - sr.xz[-1]))):  # fmt: skip
+            for mine, on in ((o.start, o.xz[1] - o.xz[0]), (o.end, o.xz[-2] - o.xz[-1])):
+                length = float(np.linalg.norm(on) * np.linalg.norm(away))
+                found[k] |= mine[1] == node[1] and float(on @ away) < -0.9 * length
+    return all(found)
 
 
 def _connectors(

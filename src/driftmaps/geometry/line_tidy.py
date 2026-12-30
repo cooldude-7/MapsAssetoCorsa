@@ -325,6 +325,8 @@ def _no_stubs(lines: list[PaintLine], s: np.ndarray) -> None:
             # (two "dashes" on their own are arrows)
             if s[b] - s[a] >= STUB_M and np.diff(s)[a:b][p.keep[a:b]].sum() >= STUB_M - 1.0:
                 continue
+            if min(s[a] - s[0], s[-1] - s[b]) < DASH_JOIN_M:
+                continue  # it may go on along the next road
             c = slice(max(a - 12, 0), b + 12)
             joins = any(
                 q is not p and q.colour == p.colour
