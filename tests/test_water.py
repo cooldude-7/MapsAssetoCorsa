@@ -3,6 +3,7 @@ network."""
 
 from __future__ import annotations
 
+import dataclasses
 import gzip
 from types import SimpleNamespace
 
@@ -292,3 +293,33 @@ def test_a_free_roam_bridge_over_the_river_is_open_underneath(plan):
     assert np.abs(got.edge_points[:, 0] - RIVER_X).min() > 16.0
     assert stations.bridge[n // 2] and not stations.bridge[0]
     assert open_ground(args, []) is args
+
+
+def test_the_bank_stays_under_the_street_where_its_bridge_begins(plan):
+    """The sidewalk's back is 0.25 m above the road: the ground cut off across the street took
+    that height there, and came up through the lanes."""
+    n = 121
+    xz = np.stack([np.linspace(140, 260, n), np.full(n, -60.0)], axis=1)
+    street = RoadModel(s=np.linspace(0, 120, n), half_width=3.5, shoulder=0.0, centre_line=True,
+                       centre=np.stack([xz[:, 0], np.full(n, 6.0), xz[:, 1]], axis=1),
+                       bridge=False)  # fmt: skip
+    ways = np.where(np.abs(xz[:, 0] - RIVER_X) < 18, 7, 1)
+    foot = shapely.box(140, -66.0, 260, -54.0)
+    route = np.stack([np.linspace(100, 300, 201), np.full(201, 4.2), np.zeros(201)], axis=1)
+    m = RoadModel(s=np.linspace(0, 200, 201), centre=route, half_width=3.5, shoulder=1.0,
+                  centre_line=True, bridge=np.abs(route[:, 0] - RIVER_X) < 25)  # fmt: skip
+    net = SimpleNamespace(model=dataclasses.replace(m, bridge=np.zeros(201, bool)), footprint=foot,
+                          side_roads=[SimpleNamespace(model=street, way_ids=ways)])  # fmt: skip
+    decks = water_decks(net, plan, {7})
+    edge = np.concatenate([np.stack([xz[:, 0], np.full(n, 6.25), np.full(n, z)], axis=1)
+                           for z in (-66.0, -54.0)])  # fmt: skip
+    extra = TerrainExtra(foot, edge, street.centre, np.full(n, 6.0))
+    rm = build_road_meshes(m)
+    opts = TerrainOptions(rings=((15.0, 2.0), (60.0, 6.0), (200.0, 20.0)), near_m=60.0)
+    args = (m, rm.left_outer, rm.right_outer, lambda p, far: _ground(p), opts, extra)
+    ground = shores.WaterGround(plan, shapely.LineString(route[:, [0, 2]]))
+    t = build_terrain(*open_ground(args, decks), water=ground)
+    # (Further out the build clamps the ground under the deck.)
+    x, z = np.meshgrid([182.71, 182.75, 182.8, 217.2, 217.25, 217.29], np.arange(-65, -54.9, 0.25))
+    h = t.height_at(np.stack([x.ravel(), z.ravel()], axis=1))
+    assert np.isfinite(h).sum() > 100 and np.nanmax(h) < 5.95
