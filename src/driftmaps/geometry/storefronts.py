@@ -141,7 +141,7 @@ def _units_of(b: Building) -> tuple[list, list]:
         normal = np.array([-d[i][1], d[i][0]]) / length[i]
         along = d[i] / length[i]
         slot_m = length[i] / units
-        if slot_m >= 3.5:
+        if slot_m >= 3.5 and b.use == "retail":  # (no piers up a block of flats)
             pilasters += [(ring[i] + along * slot_m * k, normal) for k in range(1, units)]
         last = -1
         for k, (t, name) in enumerate(here):

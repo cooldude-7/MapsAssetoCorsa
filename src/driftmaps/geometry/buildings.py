@@ -461,6 +461,7 @@ _USE_DEFAULT_PEAK_M = {"retail": 6.0, "industrial": 8.5, "institutional": 8.0, "
 _HOSPITAL_PEAK_M = 18.0  # an untyped-height hospital: five or six storeys (ASSUMED)
 _LOT_REACH_M = 45.0  # how far in front of a store its lot is looked for
 _SHOP_STREET_M = 18.0  # a shop nearer than this to a street's centre stands on its sidewalk
+_SHOP_FLOORS = ("retail", "apartments", "office", "parking")  # may have shops at street level
 _GROUND_STOREY_M = 3.3  # a storefront's / dock wall's ground storey
 # Storey heights of commercial uses (the wall bands stretch to them; houses keep 3 m), and the
 # tallest storey an OSM `building:levels` allows (eave <= levels x this + a parapet).
@@ -1311,6 +1312,21 @@ def _road_frame(model: RoadModel) -> tuple[shapely.Geometry, cKDTree, np.ndarray
 # --------------------------------------------------------------------------------------------
 
 
+def _at_street(
+    ring: np.ndarray, normals: np.ndarray, streets: list, tree: shapely.STRtree
+) -> np.ndarray:
+    """(N,) the walls that stand on a street's sidewalk and look at that street."""
+    ends = np.roll(ring, -1, axis=0)
+    out = np.zeros(len(ring), bool)
+    for i in np.flatnonzero(np.linalg.norm(ends - ring, axis=1) >= 4.0):
+        mid = shapely.Point(0.5 * (ring[i] + ends[i]))
+        for k in tree.query(mid, predicate="dwithin", distance=_SHOP_STREET_M):
+            a, b = np.asarray(shapely.shortest_line(mid, streets[k]).coords)
+            away = float(np.linalg.norm(b - a))
+            out[i] |= away > 0.5 and float((b - a) @ normals[i]) > 0.8 * away
+    return out
+
+
 def _lot_front(
     ring: np.ndarray, normals: np.ndarray, lots: list, tree: shapely.STRtree
 ) -> tuple[int, np.ndarray] | None:
@@ -1848,21 +1864,26 @@ def place_buildings(
         front = _front_edge(ring, towards / nt) if nt > 1e-6 else None
         flat_use = use if shape == ROOF_FLAT else ""
         ground_style = _USE_GROUND.get(flat_use)
+        if use in _SHOP_FLOORS and held.get(fp.id) and eave >= _GROUND_STOREY_M + 1.0:
+            ground_style = "storefront"  # shops under flats, offices, a garage, a gabled roof
         ground_edges = None
         if ground_style and front is not None:
             d_ = np.roll(ring, -1, axis=0) - ring
             n_ = np.stack([-d_[:, 1], d_[:, 0]], axis=1) / np.maximum(
                 np.linalg.norm(d_, axis=1), 1e-12)[:, None]  # fmt: skip
             facing = n_ @ n_[front] >= 0.34  # within 70 degrees of the front wall
+            far = any_lines[int(any_tree.nearest(poly))].distance(poly) > _SHOP_STREET_M
+            if ground_style == "storefront" and not far:  # a corner shop: both of its streets
+                facing |= _at_street(ring, n_, any_lines, any_tree)
             if use == "retail" and lot_tree is not None:
                 # A shop on a street's sidewalk opens on the street, whatever lot is behind it.
-                far = any_lines[int(any_tree.nearest(poly))].distance(poly) > _SHOP_STREET_M
                 found_ = _lot_front(ring, n_, lot_list, lot_tree) if far else None
                 if found_ is not None:
                     front, at_lot = found_
                     facing = at_lot & (n_ @ n_[front] >= 0.34)
             # Storefronts face the street; loading docks the side and back walls.
-            ground_edges = tuple(bool(f) for f in (facing if use == "retail" else ~facing))
+            ground_edges = tuple(
+                bool(f) for f in (facing if ground_style == "storefront" else ~facing))  # fmt: skip
         out.append(
             Building(
                 id=fp.id,
