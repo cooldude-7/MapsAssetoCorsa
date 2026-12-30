@@ -1971,6 +1971,7 @@ def _route_lonlat(geo: TrackGeometry, step: int = 5, wide: bool = False) -> np.n
 # --------------------------------------------------------------------------------------------
 
 
+WATER_FINE_M = 600.0  # water levels this near the route are read from the fine elevation data
 NETWORK_MISSING_WARNING = (
     "No side roads, junctions, roundabouts or cul-de-sacs: the road data around the route "
     "could not be downloaded ({reason}). Check the internet connection (or download the "
@@ -3127,7 +3128,7 @@ def _water_plan(geo: TrackGeometry, options: BuildOptions, height_fn, aerial,
 
     def height(xz: np.ndarray) -> np.ndarray:
         out = np.full(len(xz), np.nan)
-        far = tree.query(xz)[0] > options.terrain.near_m
+        far = tree.query(xz)[0] > WATER_FINE_M
         for sel in (~far, far):
             if sel.any():
                 out[sel] = height_fn(xz[sel], bool(far[sel][0]))
@@ -4037,7 +4038,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             ground_args = area.terrain(net, roads.left_outer, roads.right_outer, terrain_fn)
         # Hook: water (geometry.water): where it is and how high, before anything is placed.
         places_osm = _places_osm(geo, options)
-        water = _water_plan(geo, options, ground_args[3], aerial, places_osm)
+        water = _water_plan(geo, options, terrain_fn, aerial, places_osm)
         if len(water):
             water.ground = WaterGround(water, shapely.LineString(
                 near_model.centre[:, [0, 2]]).simplify(0.5), aerial)  # fmt: skip

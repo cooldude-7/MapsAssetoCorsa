@@ -191,7 +191,7 @@ def _photo_kind(s: Shore, aerial) -> np.ndarray:
         lum = px[..., :3].mean(axis=2)
         veg = cls["veg"].mean(axis=1)
         pave = (cls["pave"] & (lum > 90)).mean(axis=1)
-        warm = ((px[..., 0] > px[..., 2] * 1.12) & (lum > 125) & ~cls["veg"]).mean(axis=1)
+        warm = ((px[..., 0] > px[..., 2] * 1.25) & (lum > 125) & ~cls["veg"]).mean(axis=1)
         rough = px[..., :3].mean(axis=2).std(axis=1)
         got = np.full(len(k), -1)
         got[pave > 0.4] = rock

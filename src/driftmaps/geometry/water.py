@@ -34,6 +34,7 @@ HORIZON_M = 8000.0  # a lake's surface reaches this far from the route
 SEEN_M = 1500.0  # smaller water this near is built, and levels are read this near
 MIN_AREA_M2 = 30.0
 SEAM_M = 0.05
+LOW_PCT = 8  # a river's level among the heights across it: docks, boats and banks are higher
 LAKE_M2 = 100_000.0  # an unnamed kind of water this big is a lake
 STATION_M = 10.0  # along a river or creek
 SAMPLES = 4000  # heights read per still body
@@ -231,7 +232,7 @@ def _river_levels(poly, lines: list[np.ndarray], height: HeightFn,
         kk, yy = k[mine][order], y[mine][order]
         for i, part in zip(*(np.unique(kk), np.split(yy, np.unique(kk, return_index=True)[1][1:])),
                            strict=True) if len(kk) else ():  # fmt: skip
-            got[i], n[i] = np.percentile(part, 20), len(part)
+            got[i], n[i] = np.percentile(part, LOW_PCT), len(part)
         ok = np.isfinite(got)
         if not ok.any():
             continue
