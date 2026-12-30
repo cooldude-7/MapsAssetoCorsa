@@ -10,19 +10,19 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 
 ## What's new in this version
 
-- **Download Oakville and Burlington once, ahead of time.** Most of the wait for a new map is downloading aerial
-  photos and laser scans. Click **Assetto Corsa found** at the top right, then **Download both towns (about 30 GB)**,
-  for example before you go to bed. New maps there then skip that wait.
-  - You can stop it, or close the app, and click **Continue** later. Nothing is downloaded twice.
-  - Keep the laptop plugged in with its lid open; the app keeps Windows from going to sleep meanwhile.
-  - How long it takes depends on Ontario's photo server, which can be slow: count on a whole night.
-  - If you build a map meanwhile, the download waits until the map is done.
+- **Intersections follow Ontario's rules.** Each type of intersection gets its full set: two traffic lights facing every
+  direction, a stop line, crosswalks at the corner and the right signs. Where the map or a photo shows how it really is, that wins.
+- **Road lines are whole.** No doubled lines, no odd gaps, and no paint running across another road.
+- **Fences make sense.** They join a house or another fence, and loose bits are left out.
+- **Street lights stand beside driveways**, not in them. Trees keep off the sidewalk.
+- **Free roam: missing houses are back.** Some rows of houses showed only as a flat photo on the ground.
+- **The settings panel scrolls**, so "Oakville and Burlington, ready ahead" is always within reach.
 
-Your maps stay as they are; you don't need to build them again for this version.
+**Build your maps again** to get these fixes; maps you already have stay as they are. Files from the big Oakville and
+Burlington download are kept and used.
 
-**From 0.9.1:** driveways and garages where the photo shows them, no fences in front yards, a fix for the crash while
-loading some maps, a fix for roads near Lake Ontario, and GPS teleport with a braking line (click **Install GPS** again).
-Maps built before 0.9.1 need building again to get the fixes.
+**New in 0.9.2:** download Oakville and Burlington once, ahead of time (about 30 GB, best overnight): click
+**Assetto Corsa found** at the top right, then **Download both towns**. New maps there then skip most of the wait.
 
 ---
 
