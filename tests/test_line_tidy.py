@@ -103,6 +103,22 @@ def test_an_edge_line_is_solid():
     assert np.array_equal(p.keep, dashes())
 
 
+def test_an_edge_line_carried_on_by_another_is_solid_too():
+    first, then = dashes(0, 120), dashes(120, 150, phase=3.0)
+    out = tidy([white(-5.5, first), white(-5.4, then), white(-5.5, dashes(150, 200))])
+    keep = np.any([p.keep for p in out], axis=0)
+    assert keep[:195].all()
+
+
+def test_a_double_yellow_line_meets_a_single_one():
+    pair = [white(at, solid(0, 145), "yellow") for at in (-0.12, 0.12)]
+    out = tidy([*pair, white(-2.0, solid(150, 300), "yellow")], oneway=0)
+    ends = [p.offset[145] for p in out if p.keep[100]]
+    start = next(p.offset[150] for p in out if p.keep[200])
+    assert abs(np.mean(ends) - start) < 0.1 and abs(abs(ends[0] - ends[1]) - 0.24) < 0.02
+    assert all(np.abs(np.diff(p.offset))[p.keep].max() < 0.1 for p in out)
+
+
 def test_no_white_line_right_beside_the_yellow_one():
     yellow = white(1.7, solid(0, 300), "yellow")
     lane = white(2.4, solid(200, 215))  # 0.7 m: no lane fits between the two

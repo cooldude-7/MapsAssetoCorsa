@@ -46,6 +46,7 @@ BROKEN_EDGE_M = 40.0
 WORN_M = 60.0  # a passing zone on a country road is longer
 EDGE_M, OUT_M = 0.1, 0.6  # asphalt left beside a line; a line farther out than this is none
 STEP_M = 1.5  # a line that jumps this far aside is still the same one
+TWIN_M = 0.5  # the two halves of a double yellow line
 CENTRE_STEP_M = 2.5  # ... and there is only one centre line
 
 
@@ -96,6 +97,8 @@ def tidy_lines(
     _one_rhythm(out, s)
     _inside(out, half)
     _no_stubs(out, s)
+    _meet(out, s)  # where a stub lay between the two
+    _inside(out, half)
     return [p for p in out if p.keep.any()]
 
 
@@ -201,15 +204,32 @@ def _stay_broken(lines: list[PaintLine], s: np.ndarray, half: np.ndarray, one: n
 
 
 def _solid_edge(lines: list[PaintLine], s: np.ndarray, half: np.ndarray) -> None:
+    dashed = []  # the stretches of dashes, of all lines
     for p in _whites(lines):
         beside = (half - np.abs(p.offset))[:-1] < NARROW_M
         for a, b in painted_runs(p.keep & beside, s):
             pieces = [(a + i, a + j) for i, j in painted_runs(p.keep[a:b], s[a : b + 1], 0.1)]
             solid = [(i, j) for i, j in pieces if s[j] - s[i] > 2 * DASH_M]
             edges = [a, *(k for piece in solid for k in piece), b]
-            for i, j in zip(edges[::2], edges[1::2], strict=True):
-                if s[j] - s[i] > BROKEN_EDGE_M:
-                    p.keep[i:j] = True
+            dashed += [(p, i, j) for i, j in zip(edges[::2], edges[1::2], strict=True) if j > i]
+    chain: list[tuple[PaintLine, int, int]] = []
+
+    def close() -> None:
+        if chain and s[chain[-1][2]] - s[chain[0][1]] > BROKEN_EDGE_M:
+            for (p, i, _), nxt in zip(chain, [*chain[1:], None], strict=True):
+                p.keep[i : nxt[1] if nxt else chain[-1][2]] = True
+        chain.clear()
+
+    for side in (1.0, -1.0):  # one line can carry on another's dashes
+        for p, i, j in sorted((d for d in dashed if d[0].offset[d[1]] * side > 0),
+                              key=lambda d: d[1]):  # fmt: skip
+            if chain:
+                q, _, end = chain[-1]
+                aside = abs(q.offset[min(end, i)] - p.offset[i])
+                if not (-1.0 < s[i] - s[end] <= DASH_JOIN_M and aside < MEET_M):
+                    close()
+            chain.append((p, i, j))
+        close()
 
 
 def _solid_centre(lines: list[PaintLine], s: np.ndarray) -> None:
@@ -284,23 +304,38 @@ def _go_on(lines: list[PaintLine], s: np.ndarray, nodes: np.ndarray) -> list[Pai
 
 
 def _meet(lines: list[PaintLine], s: np.ndarray) -> None:
-    """One line's end and the next one's start, a step aside, both led half way."""
+    """One line's end and the next one's start, a step aside, both led half way. A double
+    yellow line goes as one."""
     runs = [(p, a, b) for p in lines if p.colour != "green" for a, b in painted_runs(p.keep, s)]
-    moves = []
+
+    def twin(p: PaintLine, k: int) -> PaintLine | None:
+        near = slice(max(k - 3, 0), k + 3)
+        return next((r for r in lines if r is not p and p.colour == r.colour == "yellow"
+                     and abs(r.offset[k] - p.offset[k]) < TWIN_M and r.keep[near].any()
+                     and p.keep[near].any()), None)  # fmt: skip
+
+    moves: dict[tuple, tuple] = {}  # an end and the shifts asked of it
     for p, a, b in runs:
         for q, c, d in runs:
             if p is q or q.colour != p.colour or abs(s[c] - s[b]) > DASH_JOIN_M:
                 continue
+            p2, q2 = twin(p, b), twin(q, c)
             step = q.offset[c] - p.offset[b]
+            step += 0.0 if q2 is None else 0.5 * (q2.offset[c] - q.offset[c])
+            step -= 0.0 if p2 is None else 0.5 * (p2.offset[b] - p.offset[b])
             most = CENTRE_STEP_M if p.colour == "yellow" else STEP_M
             if not 0.05 < abs(step) <= most or d <= b:
                 continue
-            taken = any(r is not p and r is not q and r.keep[max(b - 3, 0) : c + 3].any()
-                        and abs(r.offset[b] - p.offset[b]) < abs(step) for r in lines)  # fmt: skip
+            between = [r for r in lines if all(r is not x for x in (p, q, p2, q2))]
+            near = slice(max(b - 3, 0), c + 3)
+            taken = any(
+                r.keep[near].any() and abs(r.offset[b] - p.offset[b]) < abs(step) for r in between
+            )
             if not taken:
-                moves.append((p, a, b, 0.5 * step))
-                moves.append((q, d, c, -0.5 * step))
-    for p, far, at, by in moves:
+                for x, far, at, by in ((p, a, b, 0.5 * step), (q, d, c, -0.5 * step)):
+                    moves.setdefault((id(x), far, at), (x, []))[1].append(by)
+    for (_, far, at), (p, shifts) in moves.items():
+        by = float(np.mean(shifts))
         reach = min(max(EASE_M, 30.0 * abs(by)), max(abs(s[far] - s[at]), 1.0))
         behind = (s - s[at]) * np.sign(s[far] - s[at])
         t = np.clip(1.0 - behind / reach, 0.0, 1.0)
