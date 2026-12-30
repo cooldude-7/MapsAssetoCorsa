@@ -29,7 +29,7 @@ BUILT, PART, DROP, NONE = "built", "partly", "dropped", "ignored"
 # (class, key, values or None = any, what the builder does, how visible 1-3, tall, note).
 # The first rule that matches an element counts.
 RULES: tuple[tuple, ...] = (
-    ("water tower", "man_made", "water_tower|storage_tank|reservoir_covered", NONE, 3, True, ""),
+    ("water tower, tank", "man_made", "water_tower|storage_tank|reservoir_covered", NONE, 3, True, ""),
     ("silo", "man_made", "silo|bunker_silo", NONE, 3, True, ""),
     ("floodlight mast", "tower:type", "lighting", NONE, 2, True, ""),
     ("mast / telecom tower", "man_made", "mast|tower|communications_tower", NONE, 3, True, ""),
