@@ -56,7 +56,8 @@ ZONE_M = {"marina": 170.0, "boatyard": 80.0, "pier": 45.0, "slipway": 70.0, "qua
 AREA_ZONE_M = 40.0  # round a marina or yard mapped as an area
 EDGE_M = 3.0
 YARD_M = 190.0  # boats ashore stand this near a dock, a ramp or a marina
-MAX_TILES = 40  # photo squares of 160 m read per map
+MAX_TILES = 40  # photo squares of 160 m read per map ...
+OPEN_TILES = 14  # ... and along shores where nothing is mapped
 
 FLOAT_WIDE_M = 3.3
 FLOAT_M, FIXED_M = 0.45, 1.5  # a deck above the water
@@ -236,8 +237,10 @@ def _docks(lev: _Levels, shapes, zone, route, aerial, seen_boats, st: Counter) -
     if aerial is not None:
         mapped = water.intersection(zone)
         edge = water.boundary.intersection(route.buffer(OPEN_SHORE_M)).buffer(OPEN_OUT_M)
-        open_shore = water.intersection(edge).difference(zone)
-        look = _nearest_tiles(shapely.union(mapped, open_shore), route, MAX_TILES)
+        big = shapely.union_all([g for b, g in lev.bodies if b.kind != "pond"])  # basins have none
+        open_shore = big.intersection(edge).difference(zone)
+        look = shapely.union(_nearest_tiles(mapped, route, MAX_TILES),
+                             _nearest_tiles(open_shore, route, OPEN_TILES))  # fmt: skip
         found = docks_seen(aerial, look, keep_off)
         land = shapely.box(*look.buffer(60.0).bounds).difference(water).buffer(2.0)
         shapely.prepare(land)
