@@ -644,7 +644,9 @@ def _doubled_stubs(ways: Sequence[Way], proj) -> set[int]:
     line = {w.id: shapely.LineString(proj.to_xy(w.lonlat)) for w in ways if len(w.lonlat) >= 2}
     out: set[int] = set()
     for w in ways:
-        if w.tags.get("highway") != "service" or w.id not in line or {"name", "service"} & {*w.tags}:
+        if w.tags.get("highway") != "service" or {"name", "service"} & {*w.tags}:
+            continue
+        if w.id not in line:
             continue
         lone = [uses[w.nodes[0]] == 1, uses[w.nodes[-1]] == 1]
         own = line[w.id]
