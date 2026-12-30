@@ -2903,8 +2903,9 @@ def _plan_intersections(
     crossings = [
         (nd.id, np.asarray(nd.xz, float), _crossing_paint(nd.tags), _crossing_pattern(nd.tags))
         for nd in nodes
-        if nd.tags.get("highway") == "crossing" and _crossing_paint(nd.tags)
-    ]
+        if nd.tags.get("highway") == "crossing"
+        and (_crossing_paint(nd.tags) or not nd.tags.keys() & {"crossing", "crossing:markings"})
+    ]  # (one mapped without a word on its paint tells only where people cross)
     own = _own_crossings([x.centre for x, _ in groups], crossings)
     fixed = _fixed(groups, fixes)
     scanned = np.zeros(len(groups), bool)

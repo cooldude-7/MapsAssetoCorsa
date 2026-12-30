@@ -70,7 +70,8 @@ def _along(leg, ds):
 def _probe(leg, paint, straight=None, reach=REACH):
     """White paint on the leg, on a lattice: (distances, lateral positions, hits, arriving
     lanes). `straight`: along the straight line through the leg this far out instead (the
-    route's line cuts the corner where the route turns; the street does not)."""
+    route's line cuts the corner where the route turns, and a carriageway bends round a
+    median's nose; the street does not)."""
     ds = np.arange(0.0, min(reach, leg.length), STEP)
     p, t, n, half = _along(leg, ds)
     if straight is not None:
@@ -133,7 +134,8 @@ def measure(leg, paint, clear, reach=REACH):
     if min(reach, leg.length) <= STEP:
         return out
     out = _read(leg, _probe(leg, paint, reach=reach), clear)
-    if leg.kind == "side" or out["crosswalk"] and (out["bar"] or not leg.approach):
+    if (leg.kind == "side" and not leg.oneway
+            or out["crosswalk"] and (out["bar"] or not leg.approach)):  # fmt: skip
         return out
     for far in (clear + 6.0, clear + 14.0):
         more = _read(leg, _probe(leg, paint, far, reach), clear)

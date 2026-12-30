@@ -611,7 +611,7 @@ def lay_out(
 ) -> None:
     """Place every arm's crosswalk and stop line. `obstacles[k]`: the roads arm k crosses;
     `crossings`: mapped crosswalks (node id, XZ, "zebra" / "lines", and the pattern where the
-    map names it: it wins over the photo): one on an arm near the
+    map names it: it wins over the photo; None: paint unknown): one on an arm near the
     intersection is painted at the arm's standard place, or where it is mapped when that is
     farther out (a big corner radius). At signals every arm has one, in the pattern known of the
     others where nothing shows its own. `seen(arm)`: the crosswalk
@@ -648,7 +648,7 @@ def lay_out(
                 v = p - lg.at(d)[0]
                 along = float(v @ axis)
                 if -2.0 <= along <= near and abs(float(v @ side)) < lg.half(d) + 1.0:
-                    mapped = how
+                    mapped = how or mapped
                     sure = marks[0] if marks and marks[0] else sure
                     at.append(float((p - o) @ axis))
                     x.crossings.add(nid)

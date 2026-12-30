@@ -435,3 +435,13 @@ def test_a_road_that_divides_well_before_the_crossing_is_not_part_of_it():
     kind = {n: x.kind for x in net.intersections for n in x.nodes}
     assert kind[HERE] == "signal" and kind.get(60, "none") == "none"
     assert not _stops(net)
+
+
+def test_a_crossing_mapped_without_its_paint_adds_no_lines_at_a_stop():
+    """`highway=crossing` alone: the intersection claims it (the furniture would paint it, over
+    the stop line) and paints nothing; with its paint known, it is a crosswalk."""
+    for tags, want in (({}, None), ({"crossing": "uncontrolled"}, "lines")):
+        node = NetNode(700, (0.0, 7.0), {"highway": "crossing", **tags})
+        x = _only(_build([_road(2, 90, 100.0, NORTH, mid=91)], nodes=[node]))
+        stem = next(a for a in x.arms if a.ctrl == "stop")
+        assert 700 in x.crossings and stem.crosswalk == want and stem.stop_t is not None
