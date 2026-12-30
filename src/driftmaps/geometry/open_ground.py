@@ -119,7 +119,7 @@ class OpenGroundBuild:
     built: Counter = field(default_factory=Counter)
     skipped: Counter = field(default_factory=Counter)
     solid: shapely.Geometry = field(default_factory=shapely.Polygon, repr=False)  # no plants here
-    covered: shapely.Geometry = field(default_factory=shapely.Polygon, repr=False)  # all of it
+    covered: list = field(default_factory=list, repr=False)  # all of it
     walked: shapely.Geometry = field(default_factory=shapely.Polygon, repr=False)  # + roads
     path_m: float = 0.0
     moved: list[float] = field(default_factory=list, repr=False)
@@ -325,7 +325,7 @@ def reach_ends(ln: np.ndarray, built, reach_m: float = END_REACH_M) -> np.ndarra
 # --------------------------------------------------------------------------------------------
 
 POOL_M2 = (14.0, 130.0)
-POOL_RES_M = 0.4
+POOL_RES_M = 0.5
 
 
 def pool_pixels(px: np.ndarray) -> np.ndarray:
@@ -386,14 +386,14 @@ class _Planner:
         self.route = shapely.LineString(ctx.route_xz)
         self.near = self.route.buffer(MAX_DISTANCE_M, quad_segs=4)
         shapely.prepare(self.near)
-        self.houses = _union(ctx.buildings)
+        self.house_tree = shapely.STRtree(list(ctx.buildings))
         self.built = ctx.paved
         off = [ctx.paved, *(b.buffer(0.02) for b in ctx.buildings), *ctx.taken]
         self.off = [g for g in off if g is not None and not g.is_empty]
         self.tree = shapely.STRtree(self.off)
         self.laid: list[shapely.Geometry] = []
         self.solid: list[shapely.Geometry] = []
-        for g in (ctx.paved, ctx.corridor, self.houses):
+        for g in (ctx.paved, ctx.corridor):
             if g is not None:
                 shapely.prepare(g)
         self.edge = None
@@ -499,6 +499,8 @@ class _Planner:
             parts = [xz]
             if p.kind == "walk":
                 parts = [q for a in parts for q in without_twins(a, walks, WALK_TWIN_M)]
+            elif p.tags.get("highway") == "footway":  # most likely the sidewalk, untagged
+                parts = [q for a in parts for q in without_twins(a, walks, 5.0, 14.0)]
             parts = [q for a in parts for q in without_twins(a, self.built, TWIN_M)]
             if not parts:
                 self.out.skipped[f"{p.kind}:beside_a_road"] += 1
@@ -544,7 +546,13 @@ class _Planner:
         if strips is None or strips.is_empty:
             return
         # From the strip across the walk (up to 3 m wide) and FRONT_M on.
-        zone = strips.buffer(3.0 + FRONT_M, quad_segs=2).difference(self.ctx.paved)
+        zone = strips.buffer(3.0 + FRONT_M, quad_segs=2)
+        walls = [self.ctx.buildings[i] for i in self.house_tree.query(zone, "dwithin", FRONT_M)]
+        if not walls:
+            return
+        walls = shapely.union_all(walls)
+        zone = zone.intersection(walls.buffer(FRONT_M, quad_segs=2)).difference(self.ctx.paved)
+        shapely.prepare(walls)
         shapely.prepare(self.ctx.paved)
         touch = self.ctx.paved.boundary
         for part in _polys(self.free(zone), 1.0):
@@ -559,10 +567,13 @@ class _Planner:
                     lawn = photo.band_mask_polygon(green & p.inside(part), p.x0, p.z0, p.res)
                     # Real lawns only: a hedge, a planter or a tree is no gap in the pavement.
                     lawn = lawn.buffer(-0.7, quad_segs=2).buffer(1.1, quad_segs=2).simplify(0.3)
-                    g = part.difference(_union([q for q in _polys(lawn) if q.area > 8.0]))
+                    lawn = _union([q for q in _polys(lawn) if q.area > 8.0])
+                    if not lawn.is_empty:  # and no scraps round it
+                        g = part.difference(lawn).buffer(-0.35, quad_segs=1)
+                        g = g.buffer(0.4, quad_segs=1).intersection(part)
             for q in _polys(g, 1.5):
-                if not touch.dwithin(q, 0.6):
-                    continue
+                if not (touch.dwithin(q, 0.6) and walls.dwithin(q, 0.6)):
+                    continue  # it leads from the walk to a wall
                 box = shapely.minimum_rotated_rectangle(q)
                 self.lay(q, "concrete", uv=_square_to(box, MATERIALS["concrete"][2]))
                 self.out.built["shop_front"] += 1
@@ -641,25 +652,27 @@ class _Planner:
         self.out.built["flower_bed"] += 1
 
     def seen_pools(self, mapped: Sequence[shapely.Geometry]) -> None:
-        """Back yard pools the map does not have (`photo_pools`), within 120 m of the road."""
-        if self.ctx.aerial is None or self.houses.is_empty:
+        """Back yard pools the map does not have (`photo_pools`), within 110 m of the road."""
+        if self.ctx.aerial is None or not len(self.ctx.buildings):
             return
-        reach = self.route.buffer(120.0, quad_segs=2)
+        reach = self.route.buffer(110.0, quad_segs=2)
         shapely.prepare(reach)
-        off = _union([*self.off, *(m.buffer(2.0) for m in mapped)])
-        shapely.prepare(off)
+        blocks = [*self.off, *(m.buffer(2.0) for m in mapped)]
+        tree = shapely.STRtree(blocks)
         size, step = 120.0, 112.0  # squares that overlap by more than a pool's half
         x0, z0, x1, z1 = reach.bounds
         cells = [shapely.box(x, z, x + size, z + size) for x in np.arange(x0, x1, step)
                  for z in np.arange(z0, z1, step)]  # fmt: skip
-        cells = [c for c in cells if reach.intersects(c)
-                 and self.houses.intersects(c)]  # fmt: skip
+        cells = [c for c in cells if reach.intersects(c)]
         found: list[shapely.Polygon] = []
         for c in cells:
-            p = photo.patch(self.ctx.aerial, c, 0.0, POOL_RES_M)
+            houses = [self.ctx.buildings[i] for i in self.house_tree.query(c, "dwithin", 30.0)]
+            p = photo.patch(self.ctx.aerial, c, 0.0, POOL_RES_M) if houses else None
             if p is None:
                 continue
-            for g in photo_pools(p.px, p.x0, p.z0, p.res, off, self.houses):
+            off = shapely.GeometryCollection([blocks[i] for i in tree.query(c)])
+            for g in photo_pools(p.px, p.x0, p.z0, p.res, off, shapely.MultiPolygon(
+                    [q for h in houses for q in _polys(h)])):  # fmt: skip
                 if reach.contains(g) and not any(g.intersects(f) for f in found):
                     found.append(g)
         for g in found:
@@ -674,7 +687,7 @@ class _Planner:
             self.out.meshes.append(GroundMesh(name, key, m, {"cast_shadows": False,
                                                              "lod_out": LOD_M}))  # fmt: skip
         self.out.solid = _union(self.solid)
-        self.out.covered = _union(self.laid)
+        self.out.covered = list(self.laid)
         roads = self.ctx.paved
         if self.ctx.fronts is not None:
             roads = roads.difference(self.ctx.fronts)

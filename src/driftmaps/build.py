@@ -4294,7 +4294,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if sc.roadside is not None:  # geometry.roadside
             progress("Growing the verges", 0.78)
             if sc.open_ground is not None:
-                sc.roadside.no_grass.append(sc.open_ground.covered)
+                sc.roadside.no_grass.extend(sc.open_ground.covered)
             _roadside_dress(geo, terrain, aerial, options, track_id, sc)
         for line in getattr(canopy, "attributions", None) or []:
             if line not in sc.attributions:  # lidar used for building heights only
