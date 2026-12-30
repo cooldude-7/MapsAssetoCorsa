@@ -14,6 +14,7 @@ LOT_CORNER_DEG = 60.0  # fences that cross at more than this are the corner of f
 FENCE_CROSS_M = 1.5  # both fences stick out this far past the crossing: no corner post
 FENCE_TOUCH_M = 1.0
 WALL_TOUCH_M = 1.5
+PIECE_M = 30.0  # a longer one is no piece: school fields and building sites have such fences
 DRIVEWAY_END_M = 3.0
 
 
@@ -70,7 +71,8 @@ def _angle_at(a: shapely.LineString, b: shapely.LineString, p: shapely.Point) ->
 
 def fences(ctx: Ctx) -> dict[str, list[dict]]:
     """Fences that run through each other, and pieces that touch no fence and no building. Four
-    back yards meet in one point: there two fences cross rightly, at about a right angle."""
+    back yards meet in one point: there two fences cross rightly, at about a right angle. A hedge
+    or a long fence (`PIECE_M`) may stand alone: along a lawn, a field, a site."""
     plan = ctx.sc.roadside.plan if ctx.sc.roadside is not None else None
     built = [f for f in plan.fences if len(f.xz) > 1] if plan is not None else []
     if not built:
@@ -96,7 +98,8 @@ def fences(ctx: Ctx) -> dict[str, list[dict]]:
         walls = STRtree([b.polygon for b in ctx.sc.buildings])
         ends = shapely.points(np.array([f.xz[k, :2] for f in built for k in (0, -1)], np.float64))
         joined[walls.query(ends, predicate="dwithin", distance=WALL_TOUCH_M)[0] // 2] = True
-    for i in np.flatnonzero(~joined):
+    piece = np.array([f.kind != "hedge" for f in built]) & (shapely.length(lines) < PIECE_M)
+    for i in np.flatnonzero(~joined & piece):
         hits["fence_alone"].append(
             {**ctx.where(lines[i].interpolate(0.5, normalized=True).coords[0]),
              "m": round(float(lines[i].length), 1), "src": built[i].source}

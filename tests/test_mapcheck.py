@@ -297,6 +297,9 @@ def test_a_fence_belongs_to_something():
     # It may end anywhere along the other fence, not only at its end.
     t = [alone, fence((60.5, 0), (60.5, 30)), fence((60.5, 30), (70, 30))]
     assert kinds(placement.fences(scene(fences=t))) == {}
+    # A school field's fence and a hedge along a lawn stand alone in the real town too.
+    hedge = SimpleNamespace(xz=alone.xz, kind="hedge", source="lidar")
+    assert kinds(placement.fences(scene(fences=[fence((50, 10), (105, 10)), hedge]))) == {}
 
 
 def test_no_driveway_to_a_shed():
