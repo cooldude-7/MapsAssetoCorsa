@@ -88,7 +88,7 @@ from driftmaps.ac.furniture_textures import (
 from driftmaps.geo.barriers import _project
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geometry import street_lamps, street_plan
-from driftmaps.geometry.clearance import CLEARANCE_M, DrivableSurface, clear_items
+from driftmaps.geometry.clearance import BOULEVARD, CLEARANCE_M, DrivableSurface, clear_items
 from driftmaps.geometry.intersections import (
     ARROW_LEN_M,
     ARROW_REPEAT_M,
@@ -1593,11 +1593,12 @@ def _signals(
     lit: set[tuple] = set()
     for pole in plan.poles:
         facing = pole.axis if pole.axis is not None else np.array([1.0, 0.0])
-        keep.append(_item(SIGNAL_TRAFFIC, pole.xz, -facing, pl.ground, "rule", ref=pole.ref))
+        place = BOULEVARD if pole.boulevard else ""
+        keep.append(_item(SIGNAL_TRAFFIC, pole.xz, -facing, pl.ground, "rule", place, pole.ref))
         at = tuple(np.round(pole.xz, 1))
         if pole.heads and at not in lit:  # the corner poles carry the junction's luminaires
             lit.add(at)
-            keep.append(_item(LIGHT_STREET, pole.xz, -facing, pl.ground, "rule"))
+            keep.append(_item(LIGHT_STREET, pole.xz, -facing, pl.ground, "rule", place))
     pl.items = keep
 
 
@@ -1610,7 +1611,10 @@ def _fit_poles(plan: SignalPlan, surface: DrivableSurface | None) -> None:
             where = "median" if pole.median else "right"
             if not pole.heads and not pole.median and pole.corner is not None:
                 where = "left"  # a far-left corner's own pole
-            pole.xz = _off_surface(pole.xz, pole.origin, surface, pole.axis, where)
+            planned = pole.xz
+            pole.xz = _off_surface(planned, pole.origin, surface, pole.axis, where)
+            if pole.heads and pole.edge is not None:
+                _to_boulevard(pole, planned, surface)
             if pole.median and (surface.distance(pole.xz[None, :])[0] < CLEARANCE_M
                                 or _beside_primary(pole, plan.poles)):  # fmt: skip
                 pole.median = False
@@ -1628,6 +1632,20 @@ def _fit_poles(plan: SignalPlan, surface: DrivableSurface | None) -> None:
             continue
         _take(host, pole)
     plan.poles = kept
+
+
+def _to_boulevard(pole: SignalPole, planned: np.ndarray, surface: DrivableSurface) -> None:
+    """A pole behind everything paved whose arm ends beside the lanes (the only free ground lies
+    beyond a sidewalk and a service road along the street) stands on the grass between the curb
+    and the sidewalk instead, as the real ones do there."""
+    r = np.array([-pole.axis[1], pole.axis[0]])
+    beside = float((pole.xz - pole.origin) @ r) - pole.edge
+    if surface.signs is surface or beside <= MAX_ARM_M + 2.0:  # (`edge` lies 1 m inside the lane)
+        return
+    at = _off_surface(planned, pole.origin, surface.signs, pole.axis, "right")
+    clear = float(surface.signs.distance(at[None, :])[0]) >= CLEARANCE_M
+    if clear and float((at - pole.origin) @ r) - pole.edge < min(beside - 1.0, MAX_ARM_M):
+        pole.xz, pole.boulevard = at, True
 
 
 _ON_POLE = ("side", "side_go", "side_lat", "turn", "ped", "buttons")
@@ -1664,7 +1682,9 @@ def _rehang(plan: SignalPlan, surface: DrivableSurface) -> None:
     arms = [p for p in plan.poles if not p.post]
     if not arms:
         return
-    free = surface.distance(np.array([p.xz for p in arms])) >= CLEARANCE_M
+    at = np.array([p.xz for p in arms])
+    free = surface.distance(at) >= CLEARANCE_M
+    free |= np.array([p.boulevard for p in arms])
     free &= ~np.array([_far_left(p, arms) for p in arms])
     lost = [p for p, ok in zip(arms, free, strict=True) if not ok]
     left = [p for p, ok in zip(arms, free, strict=True) if ok]
@@ -1687,6 +1707,8 @@ def _rehang(plan: SignalPlan, surface: DrivableSurface) -> None:
                 k = next(k for k, g in enumerate(home.side) if float(g @ f) > 0.999)
                 home.median = False
                 home.side_lat[k] = -math.inf
+            if lat is None and _second_on_arm(home):
+                continue
             home.side.append(f)
             home.side_go.append(go)
             home.side_lat.append(-math.inf if lat is None else lat)
@@ -1695,6 +1717,18 @@ def _rehang(plan: SignalPlan, surface: DrivableSurface) -> None:
             near.ped.extend(pole.ped)
             near.buttons.extend(pole.buttons)
         plan.poles = [q for q in plan.poles if q is not pole]
+
+
+def _second_on_arm(pole: SignalPole) -> bool:
+    """Hangs the second head of a far-right pole's approach on its arm too, `HEADS_APART_M` from the
+    first, where the pole itself stands well beside the lanes (a very wide corner)."""
+    r = np.array([-pole.axis[1], pole.axis[0]])
+    lat = float((pole.xz - pole.origin) @ r)
+    along = max(a for a, _ in pole.arm_heads(pole.xz)) - HEADS_APART_M
+    if pole.edge is None or len(pole.heads) > 1 or along < 1.5 or lat - pole.edge < BESIDE_M:
+        return False
+    pole.heads.append((lat - along, "through"))
+    return True
 
 
 def _far_left(pole: SignalPole, poles: Sequence[SignalPole]) -> bool:
@@ -1712,6 +1746,7 @@ def _far_left(pole: SignalPole, poles: Sequence[SignalPole]) -> bool:
     return False
 
 
+BESIDE_M = 6.0  # a head on a pole this far beside the lanes looks like another road's
 OUT_OF_SIGHT_M = 12.0  # a head this far left of the lanes, at the end of its arm
 PED_MOVE_M = 8.0  # a crosswalk's signal goes to another pole at most this far away
 MEDIAN_SHIFT_M = 9.0  # a median pole looks this far right for the far side's median
@@ -1777,8 +1812,8 @@ def _on_surface(items: Sequence[StreetItem], surf: DrivableSurface) -> dict[str,
     if not its:
         return {"on_surface": 0, "near_surface": 0}
     xz = np.array([(it.position[0], it.position[2]) for it in its])
-    sign = np.array([_is_sign(it.kind) for it in its])
-    d = np.where(sign, surf.signs.distance(xz), surf.distance(xz))
+    grass = np.array([_is_sign(it.kind) or it.text == BOULEVARD for it in its])
+    d = np.where(grass, surf.signs.distance(xz), surf.distance(xz))
     near = int((d < CLEARANCE_M - 0.02).sum())  # 0.02: the distance queries' tolerance
     return {"on_surface": int((d <= 0.0).sum()), "near_surface": near}
 

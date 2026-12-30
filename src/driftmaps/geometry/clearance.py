@@ -56,6 +56,7 @@ from driftmaps.geometry.street_items import (
 from driftmaps.geometry.streetscape import walk_area
 
 __all__ = [
+    "BOULEVARD",
     "CLEARANCE_M",
     "MLY_FAR_M",
     "SIGN_FAR_M",
@@ -64,6 +65,7 @@ __all__ = [
     "clear_items",
 ]
 
+BOULEVARD = "boulevard"  # `StreetItem.text` of a signal pole planned on one, and of its light
 # Nothing stands closer than this to the drivable surface (the user's report: "a power pole
 # in the middle of the road"); 0.5 m keeps a post's base and a sign plate's edge off the
 # shoulder.
@@ -548,7 +550,7 @@ def clear_items(
                     moved[key] = None
                 continue
         new = it
-        srf = surface.of(it.kind)
+        srf = surface.signs if it.text == BOULEVARD else surface.of(it.kind)
         pl = placers[id(srf)]
         route_pole = (
             first
