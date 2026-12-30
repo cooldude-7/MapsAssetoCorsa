@@ -60,6 +60,8 @@ WALK_CLEAR_M = 0.15
 HOUSE_CLEAR_M = 0.5
 POLE_MOVE_M = 3.0  # and move at most this far for it, else they are dropped
 LAMP_MOVE_M = 5.5
+DRIVE_CLEAR_M = 0.5  # and this off a driveway and its curb cut ...
+DRIVE_MOVE_M = 7.0  # ... a lamp moving at most this far along the road for it
 HOLE = (1.6, 7.0)  # a gap in a measured row, in lamp spacings, that is filled
 SPACING_M = {"motorway": 60.0, "trunk": 55.0, "primary": 50.0, "secondary": 50.0,
              "tertiary": 45.0}  # fmt: skip
@@ -169,6 +171,22 @@ def _off_road(p: np.ndarray, room, most: float) -> np.ndarray | None:
     return None
 
 
+def _off_drive(p: np.ndarray, room, drives, most: float) -> np.ndarray:
+    """`p`, or the nearest spot beside the driveway it stands in, about as far from the road; `p`
+    where there is none (driveway beside driveway)."""
+    if drives is None or not shapely.dwithin(drives, shapely.Point(p), DRIVE_CLEAR_M):
+        return p
+    a = np.linspace(0.0, 2.0 * np.pi, 48, endpoint=False)
+    r = np.arange(0.4, most + 0.01, 0.4)[:, None, None]
+    q = (p + r * np.stack([np.cos(a), np.sin(a)], 1)).reshape(-1, 2)
+    d, was = room(q), float(room(p[None, :])[0])
+    ok = (d >= POLE_CLEAR_M) & ~shapely.dwithin(drives, shapely.points(q), DRIVE_CLEAR_M)
+    if not ok.any():
+        return p
+    q, d = q[ok], d[ok]
+    return q[int(np.argmin(np.hypot(*(q - p).T) + 2.0 * np.abs(d - was)))]
+
+
 def _style(lamp: Lamp, highway: str) -> str:
     if lamp.double:
         return "double"
@@ -191,8 +209,8 @@ def plan_street_objects(
 ) -> dict[str, int]:  # fmt: skip
     """Replace the plan's poles, wires and lights (module docs), in place; returns counts.
     `covered(xz)`: the survey saw the place; `dense(xz)`: well enough to trust an empty spot;
-    `walks`: sidewalks; `keep_off`: driveways; `junctions` (K, 2); `houses`: buildings, which
-    nothing stands in."""
+    `walks`: sidewalks; `keep_off`: driveways and their curb cuts; `junctions` (K, 2);
+    `houses`: buildings, which nothing stands in."""
     stats: Counter = Counter()
 
     def seen(xz: np.ndarray) -> np.ndarray:
@@ -202,6 +220,8 @@ def plan_street_objects(
 
     if walks is not None:
         shapely.prepare(walks)
+    if keep_off is not None:
+        shapely.prepare(keep_off)
     house_tree = shapely.STRtree(list(houses)) if len(houses) else None
 
     def room(q: np.ndarray) -> np.ndarray:
@@ -269,6 +289,7 @@ def plan_street_objects(
             if q is None or (sig_tree is not None and sig_tree.query(q)[0] < 1.5):
                 stats["poles_on_road_dropped"] += 1
                 continue
+            q = _off_drive(q, room, keep_off, POLE_MOVE_M)
             t = near_line[i]
             n = np.array([-t[1], t[0]])
             placed[i] = StreetItem(
@@ -332,6 +353,7 @@ def plan_street_objects(
         if q is None:
             stats["lamps_on_road_dropped"] += 1
             continue
+        q = _off_drive(q, room, keep_off, DRIVE_MOVE_M)
         add(q, t, _style(m, str(st.highway[i])), m.height, max(reach, 1.0 if off < 9 else 0.5),
             "lidar")  # fmt: skip
 

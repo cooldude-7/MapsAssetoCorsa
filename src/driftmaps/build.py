@@ -3161,7 +3161,8 @@ def _street_objects(geo: TrackGeometry, plan: FurniturePlan, surface: DrivableSu
         dense=lidar.dense if lidar is not None else None,
         medians=net.medians if net is not None else (),
         walks=walk_area(net.urban_bands) if net is not None else None,
-        keep_off=_driveway_area(net), junctions=net.junction_xz if net is not None else None,
+        keep_off=net.driveway_area if net is not None else None,
+        junctions=net.junction_xz if net is not None else None,
         houses=[p for p in (_footprint_polygon(fp, geo.projection) for fp in (
             sc.footprints.footprints if sc.footprints is not None else ()))
             if p is not None and not p.is_empty],

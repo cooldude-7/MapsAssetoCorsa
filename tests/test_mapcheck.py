@@ -146,6 +146,11 @@ def test_nothing_stands_on_the_road_or_hides_a_sign():
                 buildings=[house(20, 1, 30, 20)])  # fmt: skip
     assert kinds(standing.standing(bad)) == {
         "tree_on_road": 1, "post_on_road": 1, "building_on_road": 1}  # fmt: skip
+    # A lamp on a median stands above the asphalt the median was laid on.
+    net = SimpleNamespace(medians=[shapely.box(60, -1, 100, 1)], islands=[], side_roads=[])
+    lamps = [item("light:street", 80, 0), item("light:street", 80, 0.9)]
+    assert kinds(standing.standing(scene(items=lamps[:1], net=net))) == {}
+    assert kinds(standing.standing(scene(items=lamps[1:], net=net))) == {"post_on_road": 1}
     hidden = scene(items=[sign], trees=planted(55, 6.2))
     assert kinds(standing.standing(hidden)) == {"tree_hides_sign": 1}
 
@@ -165,6 +170,11 @@ def test_a_sign_stands_beside_the_road_on_the_ground_and_faces_its_drivers():
     assert kinds(signs.signs(scene(items=[good, good]))) == {"sign_duplicate": 1}
     named = item("sign:street_name", 50, 6, text="MAIN STREET")
     assert kinds(signs.signs(scene(items=[named]))) == {}
+    # On the stop sign of a side street, well back from the street it names.
+    back = item("sign:street_name", 50, 21, text="Main Street")
+    assert kinds(signs.signs(scene(items=[back]))) == {}
+    far = item("sign:street_name", 50, 36, text="Main Street")
+    assert kinds(signs.signs(scene(items=[far]))) == {"sign_name_wrong": 1}
 
 
 # -- junctions -----------------------------------------------------------------------------

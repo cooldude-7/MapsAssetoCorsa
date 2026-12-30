@@ -75,6 +75,7 @@ def _foot(xz, p):
     return float(d[i]), i, seg[i] / np.sqrt(ll[i]), f[i]
 
 
+NAME_M = 30.0  # a street name sign stands this near the street it names
 MEDIAN_ROOM_M = 0.3  # a post on a median this far from its curb stands well
 
 
@@ -184,7 +185,9 @@ def signs(ctx: Ctx) -> dict[str, list[dict]]:
         if it.kind == "sign:street_name":
             def norm(s):
                 return "".join(ch for ch in s.lower() if ch.isalnum())
-            names = {norm(c[1]) for c in cands if c[0] < 30}
+            # On the stop sign, that may stand well back from the road it names: not `cands`.
+            names = {norm(r[0]) for r in roads
+                     if len(r[1]) > 1 and _foot(r[1], xz[i][None])[0] < NAME_M}  # fmt: skip
             if norm(it.text) not in names:
                 res["name_wrong"].append(dict(h, near=sorted(names)[:4]))
             if ctx.net is not None:
