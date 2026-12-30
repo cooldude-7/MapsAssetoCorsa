@@ -43,7 +43,16 @@ from driftmaps.geo.waterfront import ShoreFeature
 from driftmaps.geometry import boats as B
 from driftmaps.geometry.buildings import _u01
 from driftmaps.geometry.detail.kit import PARTS, Frame, Kit
-from driftmaps.geometry.harbour_photo import Bar, SeenBoat, boats_seen, docks_seen
+from driftmaps.geometry.harbour_photo import (
+    BOAT_RES_M,
+    RES_M,
+    Bar,
+    Clock,
+    SeenBoat,
+    boats_seen,
+    docks_seen,
+    photo_points,
+)
 from driftmaps.geometry.primitives import MeshData, box, merge
 
 __all__ = ["Harbour", "Moored", "plan_harbour"]
@@ -58,6 +67,9 @@ EDGE_M = 3.0
 YARD_M = 190.0  # boats ashore stand this near a dock, a ramp or a marina
 MAX_TILES = 40  # photo squares of 160 m read per map ...
 OPEN_TILES = 14  # ... and along shores where nothing is mapped
+LIMIT_S = 90.0  # for reading boats and docks from the photo; what is found by then is built ...
+SHARES = (0.25, 0.6, 1.0)  # ... with the boats afloat, the docks and the yard done by this
+DOWNLOAD_S = 120.0  # before that, for photos that are not in the cache yet
 
 FLOAT_WIDE_M = 3.3
 FLOAT_M, FIXED_M = 0.45, 1.5  # a deck above the water
@@ -107,6 +119,7 @@ class Harbour:
     boats: list[Moored] = field(default_factory=list)
     meshes: list[tuple[str, str, MeshData, dict]] = field(default_factory=list, repr=False)
     stats: Counter = field(default_factory=Counter)
+    cut_short: list[str] = field(default_factory=list)  # what the time limit left unfinished
 
     def __bool__(self) -> bool:
         return bool(self.docks or self.boats or self.meshes or self.piers)
@@ -145,6 +158,7 @@ class Harbour:
                 "places": dict(sorted(by.items())),
                 "kinds": dict(Counter(b.boat.kind for b in self.boats).most_common()),
                 "triangles": tri, "meshes": len(self.meshes),
+                **({"cut_short": self.cut_short} if self.cut_short else {}),
                 **{k: int(v) for k, v in sorted(self.stats.items())}}  # fmt: skip
 
 
@@ -155,7 +169,9 @@ def summary_line(st: dict) -> str:
             f"the photo, {pl.get('slip', 0) + pl.get('side', 0)} more in the slips; "
             f"{st.get('ramps', 0)} boat ramps, {st.get('lighthouses', 0)} lighthouses, "
             f"{st.get('breakwaters', 0)} breakwaters; {st['triangles']:,} triangles, "
-            f"{st.get('seconds', 0)} s")  # fmt: skip
+            f"{st.get('seconds', 0)} s"
+            + (f"; time limit reached, not all found: {', '.join(st['cut_short'])}"
+               if st.get("cut_short") else ""))  # fmt: skip
 
 
 # --------------------------------------------------------------------------------------------
@@ -229,19 +245,14 @@ def _near_shore(bar: Bar, land: shapely.Geometry) -> float:
     return shapely.intersection(p, land).area / max(p.area, 1e-6)
 
 
-def _docks(lev: _Levels, shapes, zone, route, aerial, seen_boats, st: Counter) -> list[Bar]:
+def _docks(lev: _Levels, shapes, look, zone, route, aerial, seen_boats, late, st: Counter
+           ) -> list[Bar]:  # fmt: skip
     """The docks, from the photo and from the mapped pier lines it does not show."""
     water = lev.water
     keep_off = shapely.union_all([b.footprint(0.37) for b in seen_boats]) if seen_boats else None
     bars: list[Bar] = []
     if aerial is not None:
-        mapped = water.intersection(zone)
-        edge = water.boundary.intersection(route.buffer(OPEN_SHORE_M)).buffer(OPEN_OUT_M)
-        big = shapely.union_all([g for b, g in lev.bodies if b.kind != "pond"])  # basins have none
-        open_shore = big.intersection(edge).difference(zone)
-        look = shapely.union(_nearest_tiles(mapped, route, MAX_TILES),
-                             _nearest_tiles(open_shore, route, OPEN_TILES))  # fmt: skip
-        found = docks_seen(aerial, look, keep_off)
+        found = docks_seen(aerial, look, keep_off, near=route, late=late)
         land = shapely.box(*look.buffer(60.0).bounds).difference(water).buffer(2.0)
         shapely.prepare(land)
         for b in found:
@@ -277,6 +288,15 @@ def _docks(lev: _Levels, shapes, zone, route, aerial, seen_boats, st: Counter) -
                     bars.append(Bar(tuple(a.tolist()), tuple(b.tolist()), w))
                     st["docks from the map"] += 1
     return bars
+
+
+def _dock_water(lev: _Levels, zone, route) -> shapely.Geometry:
+    """Where docks are looked for."""
+    edge = lev.water.boundary.intersection(route.buffer(OPEN_SHORE_M)).buffer(OPEN_OUT_M)
+    big = shapely.union_all([g for b, g in lev.bodies if b.kind != "pond"])  # basins have none
+    return shapely.union(
+        _nearest_tiles(lev.water.intersection(zone), route, MAX_TILES),
+        _nearest_tiles(big.intersection(edge).difference(zone), route, OPEN_TILES))  # fmt: skip
 
 
 def _is_line(f: ShoreFeature, g: shapely.Geometry) -> bool:
@@ -423,9 +443,10 @@ def _yard_boat(b: SeenBoat, seed, key: str) -> B.Boat:
 def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
                  route_xz: np.ndarray, aerial=None, buildings: Sequence[shapely.Geometry] = (),
                  paved: shapely.Geometry = _NONE, reachable: shapely.Geometry = _NONE,
-                 seed: object = "harbour") -> Harbour:  # fmt: skip
+                 seed: object = "harbour", limit_s: float = LIMIT_S) -> Harbour:  # fmt: skip
     """The harbour things near the route. `water`: the build's `WaterPlan`; `ground(xz)`: the top
-    of the land (AC Y); `paved`: roads; `reachable`: where a car can drive."""
+    of the land (AC Y); `paved`: roads; `reachable`: where a car can drive; `limit_s`: how long
+    the photo may be read (what is found by then is built)."""
     hb, t0 = Harbour(), time.perf_counter()
     route = (shapely.LineString(route_xz) if len(route_xz) > 1
              else shapely.Point(route_xz[0])).simplify(3.0)  # fmt: skip
@@ -443,12 +464,29 @@ def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
     solid = shapely.union_all([*buildings]) if len(buildings) else _NONE
     roads = paved.buffer(0.4) if not paved.is_empty else _NONE
 
-    seen: list[SeenBoat] = []
-    if aerial is not None and not zone.is_empty:
-        look = _nearest_tiles(lev.water.intersection(zone).buffer(-0.8), route, MAX_TILES // 2)
-        seen = boats_seen(aerial, look, water=True, off=roads)
-        seen = [b for b in seen if lev.water.contains(b.footprint(0.24))]
-    bars = _docks(lev, shapes, zone, route, aerial, seen, hb.stats)
+    afloat = dock_water = yard = _NONE
+    if aerial is not None:
+        dock_water = _dock_water(lev, zone, route)
+        if not zone.is_empty:
+            afloat = _nearest_tiles(lev.water.intersection(zone).buffer(-0.8), route,
+                                    MAX_TILES // 2)  # fmt: skip
+            by = [g.buffer(AREA_ZONE_M if f.area else YARD_M) for f, g in shapes
+                  if f.kind in ("marina", "boatyard", "pier", "slipway")]  # fmt: skip
+            # Not on the edge itself: a boardwalk's planks are as light and as long as a boat.
+            yard = shapely.union_all(by).intersection(near).difference(lev.water.buffer(EDGE_M))
+            yard = _nearest_tiles(yard, route, MAX_TILES)
+        if hasattr(aerial, "prefetch_within"):
+            jobs = [(photo_points(z), r) for z, r in ((afloat, BOAT_RES_M), (dock_water, RES_M),
+                                                      (yard, BOAT_RES_M))]  # fmt: skip
+            aerial.prefetch_within([j for j in jobs if len(j[0])], DOWNLOAD_S)
+    clock = Clock(limit_s)
+
+    def late(k: int) -> Callable[[], bool]:
+        return lambda: clock.over(SHARES[k], ("boats afloat", "docks", "boats ashore")[k])
+
+    seen = boats_seen(aerial, afloat, water=True, off=roads, near=route, late=late(0))
+    seen = [b for b in seen if lev.water.contains(b.footprint(0.24))]
+    bars = _docks(lev, shapes, dock_water, zone, route, aerial, seen, late(1), hb.stats)
 
     # Piers mapped as areas take the place of the bars inside them.
     for f, g in shapes:
@@ -490,14 +528,9 @@ def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
     share = SUMMER_SHARE if len(seen) >= max(6, 0.15 * len(bars)) else 1.0
     hb.boats += _slips(bars, lev, zone, shapely.union_all([roads, piers]), seed, taken, share)
 
-    if aerial is not None and not zone.is_empty:
-        by = [g.buffer(AREA_ZONE_M if f.area else YARD_M) for f, g in shapes
-              if f.kind in ("marina", "boatyard", "pier", "slipway")]  # fmt: skip
-        # Not on the edge itself: a boardwalk's planks are as light and as long as a boat.
-        yard = shapely.union_all(by).intersection(near).difference(lev.water.buffer(EDGE_M))
-        yard = _nearest_tiles(yard, route, MAX_TILES)
+    if not yard.is_empty:
         off = shapely.union_all([solid.buffer(0.3), roads, piers.buffer(0.5)])
-        for b in boats_seen(aerial, yard, off=off):
+        for b in boats_seen(aerial, yard, off=off, near=route, late=late(2)):
             if off.intersects(b.footprint(0.2)) or roads.intersects(b.footprint(0.34)):
                 continue
             key = f"{round(b.x)},{round(b.z)}"
@@ -520,6 +553,7 @@ def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
         keep = np.sort(np.argsort(d, kind="stable")[:MAX_BOATS])
         hb.stats["boats over the limit"] = len(hb.boats) - MAX_BOATS
         hb.boats = [hb.boats[i] for i in keep.tolist()]
+    hb.cut_short = clock.stopped
     _build(hb, shapes, lev, ground, reachable, seed)
     hb.stats["seconds"] = round(time.perf_counter() - t0)
     return hb
@@ -555,18 +589,17 @@ class _Faces:
 
     def poly(self, pts, uvs) -> None:
         """A convex face, counter-clockwise from its visible side."""
-        q = np.asarray(pts, float)
-        n = np.cross(q[1] - q[0], q[2] - q[0])
-        ln = np.linalg.norm(n)
+        q = [(float(x), float(y), float(z)) for x, y, z in pts]
+        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = q[:3]
+        ux, uy, uz, vx, vy, vz = bx - ax, by - ay, bz - az, cx - ax, cy - ay, cz - az
+        nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+        ln, lt = math.hypot(nx, ny, nz), max(math.hypot(ux, uy, uz), 1e-9)
         if ln < 1e-9:
             return
-        n /= ln
-        t = q[1] - q[0]
-        t = t / max(np.linalg.norm(t), 1e-9)
         b = len(self.p)
-        self.p += q.tolist()
-        self.n += [n.tolist()] * len(q)
-        self.t += [t.tolist()] * len(q)
+        self.p += q
+        self.n += [(nx / ln, ny / ln, nz / ln)] * len(q)
+        self.t += [(ux / lt, uy / lt, uz / lt)] * len(q)
         self.uv += [tuple(u) for u in uvs]
         for k in range(1, len(q) - 1):
             self.i += [b, b + k, b + k + 1]

@@ -280,3 +280,46 @@ def test_no_water_no_harbour():
     hb = H.plan_harbour(wf.parse_waterfront(SHORE), WaterPlan(), PROJ, lambda q: np.zeros(len(q)),
                         route_xz=ROUTE)  # fmt: skip
     assert not hb
+
+
+def test_inside_a_shape_pixel_by_pixel():
+    zone = shapely.MultiPolygon([
+        shapely.Point(20, 18).buffer(14).difference(shapely.box(15, 10, 22.3, 30)),
+        shapely.Polygon([(30, 30), (75, 33), (41, 61)])])  # fmt: skip
+    res = 0.25
+    got = hp._within(zone, (200, 220), 3.1, -2.2, res)
+    gx, gz = np.meshgrid(3.1 + (np.arange(220) + 0.5) * res, -2.2 + (np.arange(200) + 0.5) * res)
+    assert got.any() and (got == shapely.contains_xy(zone, gx, gz)).all()
+
+
+def test_the_time_limit_keeps_what_was_found():
+    """The harbour is built with what the photo had shown by then, and says so."""
+    now = iter(np.arange(0.0, 1e6, 1.0))
+    clock = hp.Clock(10.0, now=lambda: float(next(now)))
+    assert not clock.over(0.5, "docks") and not clock.stopped
+    for _ in range(5):
+        clock.over()
+    assert clock.over(0.5, "docks") and clock.stopped == ["docks"]
+    hb = _harbour(Photo(), limit_s=0.0)
+    assert hb.cut_short == ["boats afloat", "docks", "boats ashore"]
+    assert hb.stats["docks from the map"] == 1 and hb.meshes  # the map's own dock
+    assert "time limit reached" in H.summary_line(hb.summary())
+    assert "time limit" not in H.summary_line(_harbour(Photo()).summary())
+
+
+def test_quick_photo_squares_match_the_exact_ones():
+    from driftmaps.geo.aerial import AerialSource
+    from driftmaps.geometry.aerial_ground import AerialGround
+
+    class Smooth(AerialGround):
+        def _get(self, level, bx, by):
+            x0, y0, x1, y1 = self._bbox(level, bx, by)
+            n = self.block_px(level)
+            gx, gy = np.meshgrid(x0 + (np.arange(n) + 0.5) * (x1 - x0) / n,
+                                 y1 - (np.arange(n) + 0.5) * (y1 - y0) / n)  # fmt: skip
+            wave = [127 + 90 * np.sin(gx / a + gy / b) for a, b in ((4, 9), (7, -5), (30, 6))]
+            return np.stack([*wave, np.full((n, n), 40.0)], axis=2).astype(np.uint8)
+
+    ag = Smooth(AerialSource(None), PROJ)
+    a, b = ag.square(-60.0, 35.0, 196.0, 612), ag.quick_square(-60.0, 35.0, 196.0, 612)
+    assert a.shape == b.shape and np.abs(a.astype(int) - b.astype(int)).max() <= 4

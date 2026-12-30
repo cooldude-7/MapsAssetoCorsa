@@ -11,24 +11,24 @@ dock and every boat. Both are read from `aerial.square` (R, G, B, near infrared;
   directions (normalised cross-correlation), and the best ones that do not overlap are kept.
   Cars are shorter than the shortest boat looked for.
 
-Both work on squares of `TILE_M`, so a harbour of any size takes little memory.
+Both work on squares of `TILE_M`, so a harbour of any size takes little memory, and stop at the
+`Clock`'s hour with what they have by then: the squares nearest the road come first.
 """
 
 from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 import numpy as np
 import shapely
-from scipy import fft, ndimage, sparse
+from scipy import ndimage, sparse
 from scipy.spatial import cKDTree
 
-from driftmaps.parallel import on_threads
-
-__all__ = ["Bar", "SeenBoat", "boats_seen", "docks_seen"]
+__all__ = ["Bar", "Clock", "SeenBoat", "boats_seen", "docks_seen"]
 
 RES_M = 0.25
 TILE_M, TILE_PAD_M = 160.0, 18.0
@@ -41,11 +41,26 @@ BOAT_WIDE = 0.33  # beam / length
 BOAT_ANGLES = 18  # over half a turn
 BOAT_SCORE = 0.60  # least correlation of a boat on land ...
 BOAT_SCORE_WATER = 0.55  # ... and on water, where nothing else is light and oval
+ROUGH = 0.10  # at half the sharpness a boat may score this much less
 BOAT_LIGHT = 150.0  # brightness of its middle (0..255); concrete and planks are 110 to 140 ...
 BOAT_LIGHT_WATER = 160.0
 BOAT_BLUE = 32.0  # ... or a blue or green cover: this much more of it than of red
 BOAT_STEP = 26.0  # lighter than what is around it by this much
 YARD_BOATS, YARD_M = 4, 18.0  # on land boats stand together: this many others this close
+
+
+class Clock:
+    """The time a step may take: `over(share)` once that share of it has gone by."""
+
+    def __init__(self, seconds: float, now=time.monotonic):
+        self.seconds, self.now, self.t0 = seconds, now, now()
+        self.stopped: list[str] = []  # what was cut short
+
+    def over(self, share: float = 1.0, what: str = "") -> bool:
+        late = self.now() - self.t0 >= share * self.seconds
+        if late and what and what not in self.stopped:
+            self.stopped.append(what)
+        return late
 
 
 @dataclass(frozen=True)
@@ -89,26 +104,48 @@ def oriented(x: float, z: float, angle: float, long: float, wide: float) -> shap
         (-long / 2, wide / 2))])  # fmt: skip
 
 
-def _tiles(aerial, zone: shapely.Geometry, res: float) -> Iterator[tuple]:
-    """(pixels (H, W, 4) float, x0, z0, core box) of the squares that cover `zone`."""
-    if aerial is None or zone.is_empty:
-        return
+def _cores(zone: shapely.Geometry, near: shapely.Geometry | None = None) -> list:
+    """The photo squares that cover `zone`, the nearest to `near` first."""
+    if zone.is_empty:
+        return []
     shapely.prepare(zone)
     x0, z0, x1, z1 = zone.bounds
+    i, j = np.meshgrid(np.arange(math.floor(x0 / TILE_M), math.floor(x1 / TILE_M) + 1),
+                       np.arange(math.floor(z0 / TILE_M), math.floor(z1 / TILE_M) + 1),
+                       indexing="ij")  # fmt: skip
+    i, j = i.ravel() * TILE_M, j.ravel() * TILE_M
+    boxes = shapely.box(i, j, i + TILE_M, j + TILE_M)
+    boxes = boxes[shapely.intersects(zone, boxes)]
+    if near is not None:
+        boxes = boxes[np.argsort(shapely.distance(boxes, near).round(1), kind="stable")]
+    return boxes.tolist()
+
+
+def photo_points(zone: shapely.Geometry) -> np.ndarray:
+    """XZ points all over the photo squares of `zone`, to download their photos at once."""
+    cores = _cores(zone)
+    if not cores:
+        return np.empty((0, 2))
+    g = np.linspace(-TILE_PAD_M, TILE_M + TILE_PAD_M, 7)
+    at = np.array([c.bounds[:2] for c in cores])[:, None, :]
+    return (at + np.array([(a, b) for a in g for b in g])).reshape(-1, 2)
+
+
+def _tiles(aerial, zone: shapely.Geometry, res: float, near: shapely.Geometry | None,
+           late: Callable[[], bool]) -> Iterator[tuple]:  # fmt: skip
+    """(pixels (H, W, 4) float, x0, z0, core box) of the squares that cover `zone`, until it is
+    `late`."""
+    if aerial is None:
+        return
     size = TILE_M + 2 * TILE_PAD_M
     px = round(size / res)
-    cores = [shapely.box(i * TILE_M, j * TILE_M, (i + 1) * TILE_M, (j + 1) * TILE_M)
-             for i in range(math.floor(x0 / TILE_M), math.floor(x1 / TILE_M) + 1)
-             for j in range(math.floor(z0 / TILE_M), math.floor(z1 / TILE_M) + 1)]  # fmt: skip
-    cores = [c for c in cores if zone.intersects(c)]
-    if cores and hasattr(aerial, "prefetch"):  # the photos of all squares at once
-        g = np.linspace(-TILE_PAD_M, TILE_M + TILE_PAD_M, 7)
-        at = np.array([c.bounds[:2] for c in cores])[:, None, :]
-        aerial.prefetch((at + np.array([(a, b) for a in g for b in g])).reshape(-1, 2), res)
-    for core in cores:
+    read = getattr(aerial, "quick_square", aerial.square)
+    for core in _cores(zone, near):
+        if late():
+            return
         ox, oz = core.bounds[0] - TILE_PAD_M, core.bounds[1] - TILE_PAD_M
         try:
-            img = aerial.square(ox, oz, size, px)
+            img = read(ox, oz, size, px)
         except Exception:  # noqa: BLE001 - any photo failure means "no photo"
             img = None
         if img is not None:
@@ -116,16 +153,24 @@ def _tiles(aerial, zone: shapely.Geometry, res: float) -> Iterator[tuple]:
 
 
 def _within(zone: shapely.Geometry, shape, ox: float, oz: float, res: float) -> np.ndarray:
-    gx, gz = np.meshgrid(ox + (np.arange(shape[1]) + 0.5) * res,
-                         oz + (np.arange(shape[0]) + 0.5) * res)  # fmt: skip
-    zone = shapely.clip_by_rect(zone, ox, oz, ox + shape[1] * res, oz + shape[0] * res)
-    out = np.zeros(shape[:2], bool)
-    if not zone.is_empty:  # only the rows and columns it reaches
-        x0, z0, x1, z1 = zone.bounds
-        c = slice(max(0, int((x0 - ox) / res) - 1), int((x1 - ox) / res) + 2)
-        r = slice(max(0, int((z0 - oz) / res) - 1), int((z1 - oz) / res) + 2)
-        out[r, c] = shapely.contains_xy(zone, gx[r, c], gz[r, c])
-    return out
+    """Which pixel centres lie in `zone`: row by row, the outline's crossings to their left are
+    counted (as `shapely.contains_xy`, without asking it for every pixel)."""
+    h, w = shape[:2]
+    zone = shapely.clip_by_rect(zone, ox - 1.0, oz - 1.0, ox + w * res + 1.0, oz + h * res + 1.0)
+    turn = np.zeros((h, w + 1), np.int32)
+    for ring in shapely.get_rings(shapely.get_parts(zone)):
+        c = shapely.get_coordinates(ring)
+        x, y = (c[:, 0] - ox) / res - 0.5, (c[:, 1] - oz) / res - 0.5  # in pixel centres
+        lo, hi = np.minimum(y[:-1], y[1:]), np.maximum(y[:-1], y[1:])
+        r0 = np.clip(np.ceil(lo), 0, h).astype(int)
+        n = np.clip(np.ceil(hi), 0, h).astype(int) - r0  # rows this side crosses
+        e = np.repeat(np.arange(len(n)), n)
+        if not len(e):
+            continue
+        row = r0[e] + np.arange(len(e)) - np.repeat(np.cumsum(n) - n, n)
+        at = x[e] + (row - y[e]) * (x[e + 1] - x[e]) / (y[e + 1] - y[e])
+        np.add.at(turn, (row, np.clip(np.ceil(at), 0, w).astype(int)), 1)
+    return (np.cumsum(turn[:, :w], axis=1) & 1).astype(bool)
 
 
 # --------------------------------------------------------------------------------------------
@@ -144,38 +189,57 @@ def _solid_on_water(px: np.ndarray, water: np.ndarray) -> np.ndarray:
     return water & (nir > n0 + 28.0) & (lum > l0 + 14.0) & ~green
 
 
-def _run_along(p: np.ndarray, k: int, res: float) -> tuple[float, int, float, float, float]:
-    """(length, direction, across, from, to) of the longest straight run of the points `p` in
-    direction `k`."""
-    t = math.pi * k / ANGLES
-    u = p[:, 0] * math.cos(t) + p[:, 1] * math.sin(t)
-    v = np.floor((p[:, 1] * math.cos(t) - p[:, 0] * math.sin(t)) / 0.4)
-    o = np.lexsort((u, v))
-    us, vs = u[o], v[o]
-    cut = np.flatnonzero((np.diff(vs) != 0) | (np.diff(us) > 3.5 * res)) + 1
-    s = np.concatenate([[0], cut])
-    e = np.concatenate([cut, [len(us)]]) - 1
-    ln = us[e] - us[s]
-    # A run must be full of pixels, not a row of dots.
-    ln = np.where((e - s + 1) * res * res >= 0.55 * ln * 0.4, ln, 0.0)
-    i = int(np.argmax(ln))
-    return (float(ln[i]), k, float((vs[s[i]] + 0.5) * 0.4), float(us[s[i]]), float(us[e[i]]))
+class _Runs:
+    """The straight runs of a dock's points in one direction; sorted once, asked many times."""
+
+    def __init__(self, p: np.ndarray, k: int, res: float):
+        self.k, self.res = k, res
+        t = math.pi * k / ANGLES
+        u = p[:, 0] * math.cos(t) + p[:, 1] * math.sin(t)
+        v = np.floor((p[:, 1] * math.cos(t) - p[:, 0] * math.sin(t)) / 0.4)
+        self.order = np.lexsort((u, v))
+        self.u, self.v = u[self.order], v[self.order]
+
+    def longest(self, left: np.ndarray) -> tuple[float, int, float, float, float]:
+        """(length, direction, across, from, to) of the longest run of the points `left`."""
+        if len(left) and not left.all():
+            ok = left[self.order]
+            us, vs = self.u[ok], self.v[ok]
+            if len(us) < 0.7 * len(self.u):  # forget the ones that are gone
+                self.order, self.u, self.v = self.order[ok], us, vs
+        else:
+            us, vs = self.u, self.v
+        res = self.res
+        cut = np.flatnonzero((np.diff(vs) != 0) | (np.diff(us) > 3.5 * res)) + 1
+        s = np.concatenate([[0], cut])
+        e = np.concatenate([cut, [len(us)]]) - 1
+        ln = us[e] - us[s]
+        # A run must be full of pixels, not a row of dots.
+        ln = np.where((e - s + 1) * res * res >= 0.55 * ln * 0.4, ln, 0.0)
+        i = int(np.argmax(ln))
+        return (float(ln[i]), self.k, float((vs[s[i]] + 0.5) * 0.4), float(us[s[i]]),
+                float(us[e[i]]))  # fmt: skip
 
 
-def _bars(p: np.ndarray, res: float, most: int = 200) -> list[Bar]:
+def _bars(p: np.ndarray, res: float, most: int = 200,
+          late: Callable[[], bool] = lambda: False) -> list[Bar]:  # fmt: skip
     """The straight bars that make up the points of one dock (XZ pixel centres)."""
     out: list[Bar] = []
     # Taking pixels away only makes runs shorter: a direction is looked at again only when the
     # length it had before is the longest of all.
     looked = [-1] * ANGLES
     runs: list = [(math.inf, k, 0.0, 0.0, 0.0) for k in range(ANGLES)]
+    by_way: dict[int, _Runs] = {}
+    every, left = p, np.ones(len(p), bool)
     turn = 0
-    while len(p) * res * res > 1.2 and turn < most:
+    while len(p) * res * res > 1.2 and turn < most and not late():
         while True:
             top = max(runs)
             if looked[top[1]] == turn:
                 break
-            runs[top[1]] = _run_along(p, top[1], res)
+            if top[1] not in by_way:
+                by_way[top[1]] = _Runs(every, top[1], res)
+            runs[top[1]] = by_way[top[1]].longest(left)
             looked[top[1]] = turn
         ln, k, v0, u0, u1 = top
         if ln < DOCK_LONG_M:
@@ -214,21 +278,32 @@ def _bars(p: np.ndarray, res: float, most: int = 200) -> list[Bar]:
         gone = (np.abs(u) < half + 0.6) & (np.abs(v) < wide / 2 + 0.6)
         if not gone.any():
             break
-        p = p[~gone]
+        left[np.flatnonzero(left)[gone]] = False
+        p = every[left]
     return out
 
 
+def _opened(m: np.ndarray, k: int) -> np.ndarray:
+    """What of `m` is `k` pixels wide and high or more (a binary opening with a square)."""
+    for one, fill in ((ndimage.minimum_filter1d, -((k + 1) % 2)), (ndimage.maximum_filter1d, 0)):
+        for axis in (0, 1):
+            m = one(m, k, axis=axis, mode="constant", cval=0, origin=fill)
+    return m
+
+
 def docks_seen(aerial, water: shapely.Geometry, boats: shapely.Geometry | None = None,
-               res: float = RES_M) -> list[Bar]:  # fmt: skip
-    """The straight docks the photo shows on `water`, without what lies in `boats`."""
+               res: float = RES_M, *, near: shapely.Geometry | None = None,
+               late: Callable[[], bool] = lambda: False) -> list[Bar]:  # fmt: skip
+    """The straight docks the photo shows on `water`, without what lies in `boats`; those
+    nearest `near` first, until it is `late`."""
     inner = water.buffer(-0.5)
     pts = []
-    for px, ox, oz, core in _tiles(aerial, inner, res):
+    for px, ox, oz, core in _tiles(aerial, inner, res, near, late):
         m = _solid_on_water(px, _within(inner, px.shape, ox, oz, res))
         if boats is not None and not boats.is_empty:
             m &= ~_within(boats, px.shape, ox, oz, res)
-        k = max(3, round(DOCK_WIDE_M / res))
-        m &= ~ndimage.binary_dilation(ndimage.binary_opening(m, np.ones((k, k))), iterations=3)
+        m = m.astype(np.uint8)
+        m &= ~ndimage.binary_dilation(_opened(m, max(3, round(DOCK_WIDE_M / res))), iterations=3)
         rows, cols = np.nonzero(m & _within(core, px.shape, ox, oz, res))
         pts.append(np.stack([ox + (cols + 0.5) * res, oz + (rows + 0.5) * res], axis=1))
     p = np.concatenate(pts) if pts else np.empty((0, 2))
@@ -242,30 +317,33 @@ def docks_seen(aerial, water: shapely.Geometry, boats: shapely.Geometry | None =
     out: list[Bar] = []
     for q in np.split(p[order], np.flatnonzero(np.diff(lab[order])) + 1):
         if len(q) * res * res >= 2.5:
-            out += _bars(q, res)
+            out += _bars(q, res, late=late)
     return _joined(out)
 
 
 def _joined(bars: list[Bar]) -> list[Bar]:
     """Bars with a gap (a shadow, a boat across them) made one again: in line, end to end."""
-    bars = sorted(bars, key=lambda b: -b.length)
+    a, b = (np.array([getattr(s, e) for s in bars]).reshape(-1, 2) for e in "ab")
+    wide = np.array([s.width for s in bars])
+    long = np.linalg.norm(b - a, axis=1)
     done: list[Bar] = []
-    while bars:
-        a = bars.pop(0)
-        for i, b in enumerate(bars):
-            d = (np.array(a.b) - a.a) / a.length
-            n = np.array([-d[1], d[0]])
-            q = np.array([b.a, b.b]) - a.a
-            u, v = q @ d, q @ n
-            gap = max(float(u.min()) - a.length, -float(u.max()))
-            if np.abs(v).max() < 0.7 and gap < 1.6 and abs(a.width - b.width) < 1.2:
-                lo, hi = min(0.0, float(u.min())), max(a.length, float(u.max()))
-                p, q2 = np.array(a.a) + d * lo, np.array(a.a) + d * hi
-                bars[i] = Bar(tuple(p.tolist()), tuple(q2.tolist()), max(a.width, b.width))
-                bars.sort(key=lambda s: -s.length)
-                break
+    left = np.ones(len(bars), bool)
+    while left.any():
+        i = int(np.argmax(np.where(left, long, -1.0)))  # the longest first
+        left[i] = False
+        d = (b[i] - a[i]) / long[i]
+        q = np.stack([a - a[i], b - a[i]])  # both ends of all bars, seen along this one
+        u, v = q @ d, q @ np.array([-d[1], d[0]])
+        lo, hi = u.min(axis=0), u.max(axis=0)
+        same = (left & (np.abs(v).max(axis=0) < 0.7) & (np.abs(wide - wide[i]) < 1.2)
+                & (np.maximum(lo - long[i], -hi) < 1.6))  # fmt: skip
+        if same.any():
+            j = int(np.argmax(np.where(same, long, -1.0)))
+            a0, l0, u1 = a[i].copy(), min(0.0, float(lo[j])), max(float(long[i]), float(hi[j]))
+            a[j], b[j], long[j] = a0 + d * l0, a0 + d * u1, u1 - l0
+            wide[j] = max(wide[i], wide[j])
         else:
-            done.append(a)
+            done.append(Bar(tuple(a[i].tolist()), tuple(b[i].tolist()), float(wide[i])))
     return done
 
 
@@ -296,70 +374,119 @@ def _oval(length: float, k: int, res: float) -> tuple[np.ndarray, np.ndarray]:
     return (w / np.linalg.norm(w)).astype(np.float32), look.astype(np.float32)
 
 
-def _fit(img: np.ndarray, res: float) -> tuple[np.ndarray, np.ndarray]:
-    """Per pixel: the best correlation with a boat centred there, and which boat it is
-    (index of `BOAT_LONG` * BOAT_ANGLES + direction)."""
-    h, w = img.shape
-    pad = math.ceil((max(BOAT_LONG) / 2 + 1.0) / res) * 2 + 1
-    size = (fft.next_fast_len(h + pad, True), fft.next_fast_len(w + pad, True))
-    img = img.astype(np.float32)
-    f1, f2 = fft.rfft2(img, size), fft.rfft2(img * img, size)
-    best = np.full(img.shape, -1.0, np.float32)
-    what = np.zeros(img.shape, np.int32)
+@functools.lru_cache(maxsize=4)
+def _ovals(res: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """All kernels as columns: the (row, column) steps they reach, the kernels, what they look
+    at, and their bonus (alike: the longer boat)."""
+    m = math.ceil((max(BOAT_LONG) / 2 + 0.9) / res)
+    n = len(BOAT_LONG) * BOAT_ANGLES
+    kers, looks = np.zeros((2, 2 * m + 1, 2 * m + 1, n), np.float32)
+    for i in range(n):
+        ker, look = _oval(BOAT_LONG[i // BOAT_ANGLES], i % BOAT_ANGLES, res)
+        s = slice(m - ker.shape[0] // 2, m + ker.shape[0] // 2 + 1)
+        kers[s, s, i], looks[s, s, i] = ker, look
+    used = looks.any(axis=2)
+    bonus = 1.0 + 0.02 * (np.arange(n) // BOAT_ANGLES)
+    return np.argwhere(used) - m, kers[used], looks[used], bonus.astype(np.float32)
 
-    def one(n: int) -> tuple[int, np.ndarray]:
-        i, k = divmod(n, BOAT_ANGLES)
-        ker, look = _oval(BOAT_LONG[i], k, res)
-        m, count = ker.shape[0] // 2, float(look.sum())
-        fk, fl = np.conj(fft.rfft2(ker, size)), np.conj(fft.rfft2(look, size))
 
-        def corr(f: np.ndarray) -> np.ndarray:  # the kernel's middle back on the pixel
-            return np.roll(fft.irfft2(f, size), (m, m), axis=(0, 1))[:h, :w]
-
-        s1 = corr(f1 * fl)
-        var = np.maximum(corr(f2 * fl) - s1 * s1 / count, count * 80.0)  # flat: no boat
-        return n, corr(f1 * fk) / np.sqrt(var) * (1.0 + 0.02 * i)  # alike: the longer one
-
-    todo = range(len(BOAT_LONG) * BOAT_ANGLES)
-    for lot in np.array_split(todo, 12):
-        for n, r in on_threads(one, lot.tolist()):
-            up = r > best
-            best[up] = r[up]
-            what[up] = n
+def _fit(img: np.ndarray, at: np.ndarray, res: float) -> tuple[np.ndarray, np.ndarray]:
+    """The best correlation with a boat centred on each of the pixels `at` (N, 2), and which
+    boat it is (index of `BOAT_LONG` * BOAT_ANGLES + direction)."""
+    step, ker, look, bonus = _ovals(res)
+    m = int(np.abs(step).max())
+    img = np.pad(img.astype(np.float32), m)
+    flat, wide = img.ravel(), img.shape[1]
+    base = (at[:, 0] + m) * wide + at[:, 1] + m
+    reach = step[:, 0] * wide + step[:, 1]
+    count = look.sum(axis=0)
+    best, what = np.empty(len(at), np.float32), np.empty(len(at), np.int32)
+    for n in range(0, len(at), 2048):
+        p = flat[base[n : n + 2048, None] + reach[None, :]]
+        s1 = p @ look
+        var = np.maximum((p * p) @ look - s1 * s1 / count, count * 80.0)  # flat: no boat
+        r = (p @ ker) / np.sqrt(var) * bonus
+        k = np.argmax(r, axis=1)
+        best[n : n + 2048], what[n : n + 2048] = r[np.arange(len(r)), k], k
     return best, what
 
 
+def _peaks(img: np.ndarray, maybe: np.ndarray, least: float, res: float):
+    """(best, what) as `_fit` for every pixel near a boat's middle, -1 elsewhere. First at half
+    the sharpness, then round the good places only."""
+    best = np.full(img.shape, -1.0, np.float32)
+    what = np.zeros(img.shape, np.int32)
+    h, w = img.shape[0] // 2 * 2, img.shape[1] // 2 * 2
+    half = img[:h, :w].reshape(h // 2, 2, w // 2, 2).mean(axis=(1, 3))
+    some = maybe[:h, :w].reshape(h // 2, 2, w // 2, 2).any(axis=(1, 3))
+    at = np.argwhere(ndimage.binary_dilation(some))
+    rough = np.full(half.shape, -1.0, np.float32)
+    rough[at[:, 0], at[:, 1]] = _fit(half, at, 2 * res)[0]
+    top = (rough > least - ROUGH) & (rough >= ndimage.maximum_filter(rough, 3))
+    near = np.zeros(img.shape, bool)
+    near[:h, :w] = np.kron(top, np.ones((2, 2), bool))
+    at = np.argwhere(ndimage.binary_dilation(near, np.ones((3, 3), bool)))
+    if len(at):
+        best[at[:, 0], at[:, 1]], what[at[:, 0], at[:, 1]] = _fit(img, at, res)
+    return best, what
+
+
+def _mostly(m: np.ndarray, k: int) -> np.ndarray:
+    """Is most of the `k` x `k` pixels round each pixel in `m`? (The median of a picture is over
+    a threshold where most of its pixels are.)"""
+    n = m.astype(np.uint8)
+    for axis in (0, 1):  # counts of up to `k` * `k`, by differences of running sums
+        c = np.cumsum(np.pad(n, [(k // 2 + 1, k // 2) if a == axis else (0, 0) for a in (0, 1)],
+                             mode="edge"), axis=axis, dtype=np.int32)  # fmt: skip
+        n = c[k:] - c[:-k] if axis == 0 else c[:, k:] - c[:, :-k]
+    return n > k * k // 2
+
+
+def _medians(a: np.ndarray, rows: np.ndarray, cols: np.ndarray, k: int) -> np.ndarray:
+    """The median of the `k` x `k` pixels round some pixels of `a`."""
+    a = np.pad(a, k // 2, mode="edge")
+    g = np.arange(k)
+    near = (g[:, None] * a.shape[1] + g[None, :]).ravel()
+    return np.median(a.ravel()[(rows * a.shape[1] + cols)[:, None] + near[None, :]], axis=1)
+
+
 def boats_seen(aerial, zone: shapely.Geometry, *, water: bool = False,
-               off: shapely.Geometry | None = None, res: float = BOAT_RES_M
-               ) -> list[SeenBoat]:  # fmt: skip
-    """The boats the photo shows in `zone`; none touching `off` (buildings, roads, docks)."""
+               off: shapely.Geometry | None = None, res: float = BOAT_RES_M,
+               near: shapely.Geometry | None = None,
+               late: Callable[[], bool] = lambda: False) -> list[SeenBoat]:  # fmt: skip
+    """The boats the photo shows in `zone`; none touching `off` (buildings, roads, docks); the
+    squares nearest `near` first, until it is `late`."""
     out: list[SeenBoat] = []
     least = BOAT_SCORE_WATER if water else BOAT_SCORE
-    for px, ox, oz, core in _tiles(aerial, zone, res):
-        lum = np.minimum(px[..., :3].mean(axis=2), 215.0)
+    for px, ox, oz, core in _tiles(aerial, zone, res, near, late):
         here = _within(zone, px.shape, ox, oz, res)
         if off is not None and not off.is_empty:
             here &= ~_within(off, px.shape, ox, oz, res)
+        lum = np.minimum(px[..., :3].mean(axis=2), 215.0)
+        cover = np.maximum(px[..., 1], px[..., 2]) - px[..., 0]
+        bright = BOAT_LIGHT_WATER if water else BOAT_LIGHT
+        # Only the part of the square with something light or coloured in it.
+        rr, cc = np.nonzero(here & ((lum > bright) | (cover > BOAT_BLUE)))
+        if len(rr) * res * res < 4.0:
+            continue
+        pad = math.ceil((max(BOAT_LONG) / 2 + 1.0) / res)
+        r0, c0 = max(rr.min() - pad, 0) // 4 * 4, max(cc.min() - pad, 0) // 4 * 4
+        cut = (slice(r0, (rr.max() + pad) // 4 * 4 + 4), slice(c0, (cc.max() + pad) // 4 * 4 + 4))
+        px, here, lum, cover = px[cut], here[cut], lum[cut], cover[cut]
+        ox, oz = ox + c0 * res, oz + r0 * res
         k3 = max(3, round(1.2 / res)) | 1
-        light = ndimage.median_filter(lum, k3)
         around = ndimage.percentile_filter(lum[::4, ::4], 30, size=max(3, round(7.0 / res / 4)))
         around = np.kron(around, np.ones((4, 4), np.float32))[: lum.shape[0], : lum.shape[1]]
-        cover = np.maximum(px[..., 1], px[..., 2]) - px[..., 0]
         ndvi = (px[..., 3] - px[..., 0]) / (px[..., 3] + px[..., 0] + 1.0)
-        cover = ndimage.median_filter(np.where(ndvi < 0.12, cover, -99.0), k3)
-        lit = (light > (BOAT_LIGHT_WATER if water else BOAT_LIGHT)) & (light > around + BOAT_STEP)
+        lit = here & _mostly(lum > bright, k3)
+        rr, cc = np.nonzero(lit)
+        lit[rr, cc] = _medians(lum, rr, cc, k3) > around[rr, cc] + BOAT_STEP
         if water:  # new planks are as light as a boat, and yellow
-            lit &= ndimage.median_filter(px[..., 0] - px[..., 2], k3) < 24.0
-        maybe = here & (lit | (cover > BOAT_BLUE))
+            lit &= _mostly(px[..., 0] - px[..., 2] < 24.0, k3)
+        maybe = lit | (here & _mostly((cover > BOAT_BLUE) & (ndvi < 0.12), k3))
         if maybe.sum() * res * res < 6.0:
             continue
-        # The slow part only round the places that may be a boat's middle.
-        pad = math.ceil((max(BOAT_LONG) / 2 + 1.0) / res)
-        rr, cc = (np.flatnonzero(maybe.any(axis=ax)) for ax in (1, 0))
-        cut = (slice(max(rr[0] - pad, 0), rr[-1] + pad), slice(max(cc[0] - pad, 0), cc[-1] + pad))
-        best = np.full(lum.shape, -1.0, np.float32)
-        what = np.zeros(lum.shape, np.int32)
-        best[cut], what[cut] = _fit(lum[cut] - float(lum[cut].mean()), res)
+        best, what = _peaks(lum - float(lum[maybe].mean()), maybe, least, res)
         ok = maybe & (best > least)
         ok &= best >= ndimage.maximum_filter(best, 5)
         rows, cols = np.nonzero(ok)

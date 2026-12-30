@@ -322,13 +322,14 @@ class Kit:
         self.pos[PARTS] += [tuple(q) for q in p.reshape(-1, 3).tolist()]
         self.nrm[PARTS] += [tuple(q) for q in nn.reshape(-1, 3).tolist()]
         self.uv[PARTS] += [swatch_uv(colour)] * (m * n)
+        one = np.linalg.norm(np.cross(b - a, c - a), axis=2) > 1e-9
+        two = np.linalg.norm(np.cross(c - a, d - a), axis=2) > 1e-9
         for i in range(m - 1):
             for j in range(n - 1):
                 k = base + i * n + j
-                quad = p[i, j], p[i, j + 1], p[i + 1, j + 1], p[i + 1, j]
-                if np.linalg.norm(np.cross(quad[1] - quad[0], quad[2] - quad[0])) > 1e-9:
+                if one[i, j]:
                     self.idx[PARTS] += [k, k + 1, k + n + 1]
-                if np.linalg.norm(np.cross(quad[2] - quad[0], quad[3] - quad[0])) > 1e-9:
+                if two[i, j]:
                     self.idx[PARTS] += [k, k + n + 1, k + n]
 
     # -- output -----------------------------------------------------------------------------

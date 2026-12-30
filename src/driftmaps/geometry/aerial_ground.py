@@ -410,6 +410,35 @@ class AerialGround:
         """(px, px, 4) of the XZ square [x0, x0 + size] x [z0, z0 + size], row 0 at z0."""
         return self.rect(Rect.square(x0, z0, size, px))
 
+    def quick_square(self, x0: float, z0: float, size: float, px: int) -> np.ndarray | None:
+        """`square` in a tenth of the time, for the many squares a search reads: over a few
+        hundred metres the photo's pixels lie straight and evenly under the map's."""
+        level = self.level(size / px)
+        e, n = self._extent(level), self.block_px(level)
+        g = np.array([[x0, z0], [x0 + size, z0], [x0, z0 + size], [x0 + size, z0 + size]])
+        mx, my = self._merc(g)
+        u, v = mx / e * n, -my / e * n  # in photo pixels, down and to the right
+        i0, i1 = math.floor((u.min() - 2) / n), math.floor((u.max() + 2) / n)
+        j0, j1 = math.floor((v.min() - 2) / n), math.floor((v.max() + 2) / n)
+        c0, r0 = math.floor(u.min()) - 2, math.floor(v.min()) - 2
+        out = np.empty((math.ceil(v.max()) + 2 - r0, math.ceil(u.max()) + 2 - c0, 4), np.uint8)
+        for i in range(i0, i1 + 1):
+            for j in range(j0, j1 + 1):
+                img = self._get(level, i, -j - 1)
+                if img is None:
+                    return self.square(x0, z0, size, px)  # it fills the gap
+                a, b = max(i * n, c0), min((i + 1) * n, c0 + out.shape[1])
+                c, d = max(j * n, r0), min((j + 1) * n, r0 + out.shape[0])
+                if a < b and c < d:
+                    out[c - r0 : d - r0, a - c0 : b - c0] = img[c - j * n : d - j * n,
+                                                                a - i * n : b - i * n]  # fmt: skip
+        to = ((u[1] - u[0]) / px, (u[2] - u[0]) / px, u[0] - c0,
+              (v[1] - v[0]) / px, (v[2] - v[0]) / px, v[0] - r0)  # fmt: skip
+        # ("CMYK": four plain channels; "RGBA" would be weighted with the fourth.)
+        im = Image.frombytes("CMYK", out.shape[1::-1], out.tobytes()).transform(
+            (px, px), Image.Transform.AFFINE, to, Image.Resampling.BILINEAR)  # fmt: skip
+        return np.asarray(im)
+
     def rects(self, jobs: Sequence[Rect]) -> list[np.ndarray | None]:
         """Many rectangles (blocks downloaded in parallel first); None where there is no
         imagery. Level by level, neighbours together, so few blocks are in memory at once."""
