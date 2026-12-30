@@ -31,6 +31,7 @@ GAUGE_M = 1.435
 SMOOTH_M = 40.0  # the profile's smoothing
 BALLAST_M = 0.35  # sleepers' top above the ground
 RAIL_H, RAIL_W = 0.16, 0.075
+KERB_M = 0.19  # sidewalk and boulevard above the road beside them
 CORNER_M = 9.0  # no tree this close to a crossing (beyond the tracks)
 CLEAR_M = 4.6  # least room under a railway bridge
 LEVEL_M = 1.2  # a track closer to the road's height than this crosses it at grade
@@ -131,9 +132,9 @@ def join_ways(ways: Sequence[tuple[np.ndarray, bool, tuple[int, ...]]]) -> list[
 
 
 def lay_track(xz: np.ndarray, bridge: np.ndarray, ground: Heights, road_y: Heights,
-              hard: shapely.Geometry, nodes: cKDTree | None) -> Track:  # fmt: skip
+              hard: shapely.Geometry, nodes: cKDTree | None, paved=None) -> Track:  # fmt: skip
     """The stations and heights of one track. `bridge` flags its segments, `hard` is the paved
-    ground (road and sidewalk), `nodes` the mapped level crossings."""
+    ground (road and sidewalk), `nodes` the mapped level crossings, `paved` the road alone."""
     line = shapely.LineString(xz)
     cum = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xz, axis=0).T))])
     n = max(2, int(round(line.length / STEP_M)) + 1)
@@ -167,9 +168,17 @@ def lay_track(xz: np.ndarray, bridge: np.ndarray, ground: Heights, road_y: Heigh
         near = nodes is not None and nodes.query(mid)[0] < 15.0
         if near or abs(float(np.nanmedian(h - y[inside]))) < LEVEL_M:
             road |= inside
+    for i, j in _runs(~road):  # the strip of grass between curb and sidewalk
+        if i > 0 and j < len(s) and s[j] - s[i - 1] < 4.0 and not deck[i:j].any():
+            road[i:j] = True
     y = np.where(ok & ~road, np.maximum(y, top + 0.06), y)
     if road.any():  # it comes down (or up) to the road over the last metres
         h = road_y(p[road])
+        if paved is not None:  # sidewalk and grass lie a curb higher
+            on = shapely.contains_xy(paved, p[road][:, 0], p[road][:, 1])
+            if on.any():
+                j = cKDTree(s[road][on][:, None]).query(s[road][:, None])
+                h = np.where(~on & (j[0] < 12.0), h[on][j[1]] + KERB_M, h)
         k = cKDTree(s[road][:, None]).query(s[:, None])
         w = np.clip(k[0] / 30.0, 0.0, 1.0)
         w = w * w * (3 - 2 * w)
@@ -491,7 +500,8 @@ def build_railways(
         for i, j in _runs(tree.query(p)[0] <= reach_m):
             if j - i < 2:
                 continue
-            t = lay_track(p[i:j], flag[i : j - 1], ground, road_y, hard, node_tree)
+            t = lay_track(p[i:j], flag[i : j - 1], ground, road_y, hard, node_tree,
+                          paved)
             if not np.isfinite(t.y).any():
                 continue
             out.tracks.append(t)

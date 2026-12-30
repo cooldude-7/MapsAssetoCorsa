@@ -310,3 +310,17 @@ def test_track_lies_above_a_bump_between_its_stations():
     t = lay_track(xz, np.zeros(10, bool), ground, ground, shapely.Polygon(), None)
     at = np.linspace(45.0, 60.0, 61)
     assert (np.interp(at, t.s, t.y) > ground(np.stack([at, 0 * at], 1))).all()
+
+
+def test_a_track_crosses_curb_grass_and_sidewalk_in_one_go():
+    xz = np.stack([np.linspace(-50.0, 50.0, 11), np.zeros(11)], 1)
+    road, walk = shapely.box(-4, -50, 4, 50), shapely.box(5.5, -50, 7, 50)
+
+    def ground(p):
+        return np.where(np.abs(p[:, 0]) > 4.0, 0.15, 0.0)
+
+    t = lay_track(xz, np.zeros(10, bool), ground, lambda p: np.zeros(len(p)),
+                  shapely.union(road, walk), None, road)  # fmt: skip
+    on = (t.xz[:, 0] > -3.9) & (t.xz[:, 0] < 6.9)
+    assert t.road[on].all() and not t.road[t.xz[:, 0] > 7.1].any()
+    assert (t.y[on] >= ground(t.xz[on]) - 1e-9).all()
