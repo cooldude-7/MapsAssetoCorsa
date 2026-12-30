@@ -138,6 +138,7 @@ from driftmaps.geometry.primitives import (
     wall,
 )
 from driftmaps.geometry.roof_levels import split_levels
+from driftmaps.geometry.storefronts import canopy_collision, canopy_mesh, plan_canopy
 
 if TYPE_CHECKING:
     from driftmaps.ac.scene import Scene
@@ -429,6 +430,16 @@ _USE_WALLS: dict[str, tuple[tuple[str, float], ...]] = {
     **USE_WALLS,  # hospitals, schools, offices, apartments ... (geometry.building_colours)
 }  # fmt: skip
 _USE_GROUND = {"retail": "storefront", "industrial": "loading_docks"}
+# Stores (`place_buildings(shops=...)`): an untyped footprint with a shop in it or on retail
+# land. Below `_STORE_MIN_M2` it is a bin enclosure or a shed; a shop point alone makes a
+# building under `_STORE_SOFT_M2` a store only when its roof is not pitched; one measured
+# this high is flats over shops. ASSUMED sizes.
+_STORE_KINDS = frozenset({"retail", "supermarket", "commercial", "kiosk", "shop", "mall"})
+_STORE_AMENITIES = _RETAIL_AMENITIES | {"car_wash", "ice_cream", "food_court", "cinema"}
+_STORE_MIN_M2 = 40.0
+_STORE_SOFT_M2 = 400.0
+_STORE_TOWER_M = 14.0
+_CANOPY_TOP_M = 5.4  # a fuel canopy's deck top without a measured height (4.5 m clear)
 _USE_PARAPET_M = {"retail": 0.9, "industrial": 0.6, "institutional": 0.9, "office": 1.0,
                   "apartments": 0.6, "health": 1.0, "care": 0.6, "hall": 0.6,
                   "worship": 0.6, "parking": 0.3}  # fmt: skip
@@ -755,6 +766,10 @@ class Building:
     drives: Drives | None = None  # its driveway in the aerial photo (`drive_photo`)
     shape: object | None = None  # a house with its garage, gables and units (`house_shapes`)
     levels: tuple[Building, ...] = ()  # higher parts on a large flat roof (`roof_levels`)
+    # Shops inside it ((XZ point, OSM tags), `place_buildings(shops=...)`): its sign bands
+    # (`geometry.storefronts`); `canopy`: a roof on columns (a fuel station's), not a house.
+    shops: tuple[tuple[np.ndarray, Mapping[str, str]], ...] = ()
+    canopy: object | None = None
     mesh: MeshData | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -1471,6 +1486,8 @@ def place_buildings(
     roof_fit: Callable[..., object] | None = None,
     streets: Sequence[tuple[str, np.ndarray]] | None = None,
     drives: Callable[[Sequence[Building]], Mapping[int, Drives]] | None = None,
+    shops: Sequence[tuple[np.ndarray, Mapping[str, str]]] | None = None,
+    inside: shapely.Geometry | None = None,
 ) -> list[Building]:
     """Turn footprints into `Building`s (module docstring, steps 1-7), sorted by id.
 
@@ -1495,6 +1512,11 @@ def place_buildings(
     (`geometry.lidar_detail.RoofFit`): it then sets the shape, ridge direction, eave and rise.
     `streets` ((name, XZ polyline)): houses wear their street's colours
     (`building_colours.colour_houses`); None keeps the colours drawn per house.
+    `shops` ((XZ point, OSM tags) of shops, eating places, fuel stations: `geo.buildings.
+    fetch_shops`): an untyped footprint that holds one, or stands on retail land, is a store
+    (flat roof, storefront), never a brick house; every store is placed whatever the budget;
+    a `building=roof` is a canopy on columns (`geometry.storefronts`). `inside` (XZ, a free
+    roam map's box): a footprint in it is never too far from the road.
     """
     o = options or BuildingOptions()
     rep = report if report is not None else {}
@@ -1532,6 +1554,40 @@ def place_buildings(
         road = shapely.union_all(shapely.buffer(pts, outer[js] + clear, quad_segs=4))
         return _clip_off(poly, road, o.landmark_keep)
 
+    shop_pts = [(np.asarray(p, np.float64).reshape(2), t) for p, t in shops or ()]
+    shop_tree = cKDTree(np.array([p for p, _ in shop_pts])) if shop_pts else None
+    retail_land = [g for g, t in areas or () if t.get("landuse") in ("retail", "commercial")]
+    land_tree = shapely.STRtree(retail_land) if retail_land else None
+    held: dict[str, tuple] = {}  # footprint id -> the shops inside it
+    rep["stores"] = rep["canopies"] = 0
+
+    def as_store(fp: Footprint, poly: shapely.Polygon) -> Footprint:
+        """`fp` retyped as a store when the map says it is one (and it has no type)."""
+        mine: list[tuple[np.ndarray, Mapping[str, str]]] = []
+        if shop_tree is not None:
+            c = poly.centroid
+            r = 0.5 * math.hypot(*np.subtract(poly.bounds[2:], poly.bounds[:2])) + 2.0
+            grown = poly.buffer(1.0)
+            mine = [shop_pts[i] for i in sorted(shop_tree.query_ball_point([c.x, c.y], r))
+                    if grown.contains(shapely.Point(shop_pts[i][0]))]  # fmt: skip
+        if mine:
+            held[fp.id] = tuple(mine)
+        if fp.kind != "yes" or poly.area < _STORE_MIN_M2:
+            return fp
+        t = fp.tags
+        own = bool(t.get("shop")) or t.get("amenity") in _STORE_AMENITIES
+        land = land_tree is not None and any(
+            retail_land[i].contains(poly.representative_point()) for i in land_tree.query(poly))
+        # A shop point alone in a small building may be a business in a house: its roof
+        # decides later (`soft`).
+        if not (own or land or mine):
+            return fp
+        tall = fp.peak_m is not None and fp.peak_m >= _STORE_TOWER_M  # flats over the shops
+        tags = {**t, "building": "apartments" if tall else "retail"}
+        if not (own or land) and poly.area < _STORE_SOFT_M2:
+            tags["driftmaps:soft_store"] = "yes"
+        return dataclasses.replace(fp, tags=tags)
+
     for fp in footprints:
         poly = _to_polygon(fp, projection)
         if poly is not None:
@@ -1539,9 +1595,13 @@ def place_buildings(
         if poly is None or not (o.min_area_m2 <= poly.area <= o.max_area_m2):
             rep["size"] += 1
             continue
-        lm = _landmark(fp, poly.area, o)
+        was, fp = fp, as_store(fp, poly)
+        store = fp is not was or fp.kind in _STORE_KINDS or fp.id in held or fp.kind == "roof"
+        lm = _landmark(fp, poly.area, o) or (store and poly.area >= _STORE_MIN_M2)
         d_centre, d_edge = edge_distance(poly)
-        if d_centre > o.max_distance_m:
+        if d_centre > o.max_distance_m and not (
+            inside is not None and inside.contains(poly.representative_point())
+        ):
             rep["far"] += 1
             continue
         if d_edge < min(o.clearance_m, o.town_clearance_m) and lm:
@@ -1557,6 +1617,9 @@ def place_buildings(
     ctx_pre, urban_pre = _town_context(every, [c[3] for c in pre], landcover, o)
     cand: list[tuple[float, Footprint, shapely.Polygon, int, bool]] = []
     for (d_edge, fp, poly, _, lm), ctx, urban in zip(pre, ctx_pre, urban_pre, strict=True):
+        if fp.kind == "roof" and d_edge >= o.town_clearance_m:
+            cand.append((d_edge, fp, poly, int(ctx), lm))  # lanes run under a canopy
+            continue
         if ctx >= 1 or urban >= o.urban_clearance:
             if lm and paved_out is not None:
                 cut = _clip_off(poly, paved_out, o.landmark_keep)  # a lane under its canopy
@@ -1647,8 +1710,17 @@ def place_buildings(
         centre, L, S, hl, hw = _min_rect(poly)
         farm = farm_like(poly, 2.0 * hl, 2.0 * hw, around[k], farm_share[k],
                          bool(fp.tags.get("name")))  # fmt: skip
+        # Hook: a roof measured from the lidar point cloud (geometry.lidar_detail).
+        is_roof = fp.kind == "roof"
+        fit = roof_fit(fp, poly, (centre, L, S, hl, hw)) if roof_fit and not is_roof else None
+        if fp.tags.get("driftmaps:soft_store"):  # a shop point in a small untyped building
+            if fit is not None and fit.shape != ROOF_FLAT:  # a business in a house
+                fp = dataclasses.replace(fp, tags={k: v for k, v in fp.tags.items()
+                                                   if k != "building"})  # fmt: skip
         cat = _category(fp, poly.area, town, 2.0 * hl, 2.0 * hw, o, dense, farm)
         if cat in ("house", "garage") and fp.kind == "yes" and is_pavilion(poly):
+            cat = "shed"
+        if is_roof:
             cat = "shed"
         small = poly.area < o.small_area_m2 and fp.kind in _SMALL_CAPPED_KINDS
         src_l, _, med, p90 = choose_height(
@@ -1658,8 +1730,9 @@ def place_buildings(
         src, eave, rise, shape, cat = _heights(
             fp, cat, poly.area, poly.length, hw, hl / max(hw, 1e-9), lid, eroded[k], o, seed, town
         )
-        # Hook: a roof measured from the lidar point cloud (geometry.lidar_detail).
-        fit = roof_fit(fp, poly, (centre, L, S, hl, hw)) if roof_fit is not None else None
+        if is_roof:  # a canopy's deck: its lidar height when believable (clear 4.2 m+)
+            top = med if src_l == "lidar" and med is not None else (fp.peak_m or 0.0)
+            eave, rise, shape = float(np.clip(top or _CANOPY_TOP_M, 4.9, 7.5)), 0.0, ROOF_FLAT
         if fit is not None:
             src, eave, rise, shape = "lidar_pc", fit.eave_h, fit.rise, fit.shape
             if fit.across:  # the ridge runs along the short axis (same handedness)
@@ -1739,8 +1812,17 @@ def place_buildings(
                 ground_edges=ground_edges,
                 parapet_m=_USE_PARAPET_M.get(flat_use, 0.0),
                 landmark=lm,
+                # Its shops; a named store mapped as the building itself is its own.
+                shops=held.get(fp.id) or (((np.array([cpt.x, cpt.y]), fp.tags),)
+                                          if use == "retail" and fp.tags.get("name") else ()),
             )
         )
+        rep["stores"] += fp.kind in _STORE_KINDS and bool(use)
+        if is_roof:  # Hook: geometry.storefronts
+            b = out[-1]
+            b.collide, b.wall_style, b.roof_style = False, "steel_white", "metal_grey"
+            b.canopy = plan_canopy(b, paved, ground)
+            rep["canopies"] += 1
     if streets is not None:  # a street is one family (geometry.building_colours)
         colour_houses(out, streets)
     _match_outbuildings(out, seed)
@@ -1752,6 +1834,9 @@ def place_buildings(
         b.wall_u0 = _wall_starts(b, seed)
     if o.doors:
         _place_doors(out, ground, o, seed)
+    for b in out:
+        if b.canopy is not None:
+            b.doors = ()
     if o.house_shapes:  # Hook: garages, gables and rows of units; levels of large buildings
         over = getattr(roof_fit, "heights", None)
         for b in out:
@@ -2215,6 +2300,8 @@ def extrude_building(
     tangents along u."""
     if b.shape is not None and not floor:  # Hook: geometry.house_shapes
         return shape_mesh(b, b.shape, atlas_size)
+    if b.canopy is not None:  # Hook: geometry.storefronts (a roof on columns)
+        return canopy_mesh(b, atlas_size)
     if b.levels:  # Hook: geometry.roof_levels
         kw = {"storey_m": storey_m, "sink_m": sink_m, "floor": floor, "atlas_size": atlas_size}
         return merge([extrude_building(p, **kw, doors=doors)
@@ -2341,6 +2428,7 @@ def building_meshes(
                 name = f"buildings_{tag}{ci:03d}" + (f"_{p}" if len(pieces) > 1 else "")
                 out.append(BuildingMesh(name, piece, len(group), False, dict(flags)))
         walls_ = [w for b in members if b.collide and (w := _collision(b, o.collide_extra_m))]
+        walls_ += [w for b in members if b.canopy is not None and (w := canopy_collision(b))]
         if walls_:
             pieces = split(merge(walls_))
             for p, piece in enumerate(pieces):

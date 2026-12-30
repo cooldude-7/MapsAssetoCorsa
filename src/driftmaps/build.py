@@ -198,6 +198,7 @@ from driftmaps.geo.buildings import (
     conflate,
     fetch_ms_buildings,
     fetch_osm_buildings,
+    fetch_shops,
     fetch_use_areas,
     route_boxes,
     within_route,
@@ -356,6 +357,7 @@ from driftmaps.geometry.roadside_plan import (
 )
 from driftmaps.geometry.roundabouts import pavers_texture
 from driftmaps.geometry.seams import step_faces
+from driftmaps.geometry.storefronts import add_storefronts
 from driftmaps.geometry.street_items import POLE_UTILITY, StreetItem
 from driftmaps.geometry.street_plan import plan_street_objects, street_surface, streets_of
 from driftmaps.geometry.street_trees import refine_trees, sign_views, trunk_colliders
@@ -1825,6 +1827,7 @@ def _assemble_kn5(
             if scenery.details is not None:  # detailed models (geometry.detail)
                 plain = scenery.details.plain_buildings(plain)
             stats = building_scene(scene, plain, texture_format="dds")
+            add_storefronts(scene, plain)  # sign bands, rooftop units (geometry.storefronts)
             counts["buildings"] = stats.vertices
             extra["buildings"] = stats
         if scenery.furniture_meshes:
@@ -2917,22 +2920,33 @@ def _buildings(
                  if sr.highway in LOCAL_STREETS and len(sr.xz) >= 2]  # fmt: skip
     local += _local_route_runs(geo)
     areas = _use_areas(geo, options) if options.building_footprints is None else []
+    shops = _shops(geo, options) if options.building_footprints is None else []
 
     landcover = _landcover_fn(geo, options)
     paved = sc.network.paved if sc.network is not None else None
 
     sc.wall_px = detail_levels.wall_texture_px(options.detail)
 
+    b_opts = detail_levels.building_options(
+        options.detail, geo.area.building_options() if geo.area else None)
+    inside = None
+    if geo.area is not None:
+        # Free roam: every building of the box stands, also on a plaza far from any street
+        # (the reach from the road is a route's rule).
+        sp = geo.area.plan.spec
+        inside = shapely.Polygon(_xz(geo.projection, np.array(
+            [(sp.west, sp.south), (sp.east, sp.south), (sp.east, sp.north),
+             (sp.west, sp.north)]))).buffer(30.0)  # fmt: skip
+
     def place(c: CanopyFn | None) -> list[Building]:
         return place_buildings(
             res.footprints, geo.projection, geo.near_model, ground,
             corridor=corridor, canopy=c, seed=track_id, roads=roads, landcover=landcover,
             paved=paved, report=sc.building_report, areas=areas, local_roads=local,
-            roof_fit=roof_fit, options=detail_levels.building_options(
-                options.detail, geo.area.building_options() if geo.area else None),
+            roof_fit=roof_fit, options=b_opts,
             streets=[(s.key, s.xz) for s in _streets(geo, sc.network)
                      if s.highway in LOCAL_STREETS or s.highway in TOWN_STREETS],
-            drives=_house_drives(sc, geo, aerial),
+            drives=_house_drives(sc, geo, aerial), shops=shops, inside=inside,
         )  # fmt: skip
 
     try:
@@ -2981,6 +2995,21 @@ def _use_areas(
         if not poly.is_empty and poly.area > 0:
             out.append((poly, tags))
     return out
+
+
+def _shops(geo: TrackGeometry, options: BuildOptions) -> list[tuple[np.ndarray, dict[str, str]]]:
+    """OSM shops, eating places and fuel stations near the route ((AC XZ point, tags)): which
+    buildings are stores and what their signs say; empty when unavailable."""
+    try:
+        got = fetch_shops(_route_lonlat(geo, wide=True), cache_dir=options.cache_dir,
+                          around_m=BUILDINGS_AROUND_M, offline=options.offline)  # fmt: skip
+    except _DATA_ERRORS as e:
+        log.info("shops for store buildings unavailable: %s", _short(e))
+        return []
+    if not got:
+        return []
+    xz = _xz(geo.projection, np.array([(lon, lat) for lon, lat, _ in got]))
+    return [(xz[i], tags) for i, (_, _, tags) in enumerate(got)]
 
 
 def _landcover_fn(geo: TrackGeometry, options: BuildOptions) -> LandcoverFn:

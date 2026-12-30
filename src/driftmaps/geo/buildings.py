@@ -65,16 +65,19 @@ __all__ = [
     "ConflationReport",
     "Footprint",
     "build_buildings_query",
+    "build_shops_query",
     "build_use_areas_query",
     "conflate",
     "fetch_buildings",
     "fetch_ms_buildings",
+    "fetch_shops",
     "fetch_use_areas",
     "fetch_osm_buildings",
     "merge_footprints",
     "ms_tile_urls",
     "parse_buildings",
     "parse_ms_features",
+    "parse_shops",
     "parse_use_areas",
     "quadkey",
     "quadkeys_for_bbox",
@@ -459,6 +462,85 @@ def fetch_use_areas(
         payload = json.loads(body)
         _write_gz(path, body)
     return parse_use_areas(payload)
+
+
+# Shops, restaurants, banks and fuel stations (points, or the centre of their outline): which
+# building is a store, what its sign says (`geometry.storefronts`), where a fuel canopy stands.
+SHOP_KEYS = ("shop", "amenity", "office", "craft", "healthcare")
+SHOP_AMENITIES = (
+    "restaurant", "fast_food", "cafe", "pub", "bar", "ice_cream", "food_court", "bank",
+    "pharmacy", "fuel", "car_wash", "dentist", "doctors", "clinic", "veterinary", "post_office",
+    "cinema", "car_rental", "bureau_de_change", "childcare",
+)  # fmt: skip
+
+
+def build_shops_query(
+    boxes: Sequence[tuple[float, float, float, float]], timeout_s: int = 120
+) -> str:
+    """Overpass QL for shops, eating places, offices and fuel stations (nodes, ways and
+    relations, by their centre) in the (south, west, north, east) boxes."""
+    if not boxes:
+        raise ValueError("need at least one box")
+    am = "|".join(SHOP_AMENITIES)
+    parts = []
+    for s_, w, n, e in boxes:
+        bb = f"({_fmt(s_)},{_fmt(w)},{_fmt(n)},{_fmt(e)})"
+        parts.append(
+            f'  nwr["shop"]{bb};\n  nwr["amenity"~"^({am})$"]{bb};\n'
+            f'  nwr["office"]["name"]{bb};\n  nwr["craft"]["name"]{bb};\n'
+            f'  nwr["healthcare"]["name"]{bb};'
+        )
+    head = f"[out:json][timeout:{int(timeout_s)}];\n(\n"
+    return head + "\n".join(parts) + "\n);\nout center tags;\n"
+
+
+def parse_shops(payload: bytes | str | Mapping) -> list[tuple[float, float, dict[str, str]]]:
+    """(lon, lat, tags) of each shop-like element of an Overpass `out center tags` response."""
+    if isinstance(payload, bytes | str):
+        try:
+            payload = json.loads(payload)
+        except ValueError as exc:
+            raise OverpassError(f"not an Overpass JSON response: {exc}") from exc
+    if not isinstance(payload, Mapping) or "elements" not in payload:
+        raise OverpassError("not an Overpass JSON response (no 'elements')")
+    out: list[tuple[float, float, dict[str, str]]] = []
+    for el in payload["elements"]:
+        tags = {str(k): str(v) for k, v in (el.get("tags") or {}).items()}
+        where = el if "lat" in el else el.get("center") or {}
+        if "lat" not in where or not any(tags.get(k) for k in SHOP_KEYS):
+            continue
+        if tags.get("shop") in ("no", "vacant") or tags.get("amenity") == "vending_machine":
+            continue
+        out.append((float(where["lon"]), float(where["lat"]), tags))
+    return out
+
+
+def fetch_shops(
+    route_lonlat: npt.ArrayLike,
+    *,
+    cache_dir: Path | str | None = None,
+    around_m: float = DEFAULT_AROUND_M,
+    piece_m: float = 1000.0,
+    mirrors: Sequence[str] | None = None,
+    refresh: bool = False,
+    offline: bool = False,
+    **post_kwargs,
+) -> list[tuple[float, float, dict[str, str]]]:
+    """OSM shops and the like near the route (`build_shops_query`), cached like the
+    buildings. `offline=True` never touches the network (OverpassError on a miss)."""
+    ll = np.asarray(route_lonlat, dtype=np.float64).reshape(-1, 2)
+    query = build_shops_query(route_boxes(ll, around_m + 5.0, piece_m))
+    key = query_cache_key(query)
+    cache = Path(cache_dir) if cache_dir is not None else default_cache_dir()
+    path = cache / "overpass" / f"{key}.json.gz"
+    payload = None if refresh else _read_gz_json(path)
+    if payload is None:
+        if offline:
+            raise OverpassError(f"no cached Overpass shop data (key {key[:12]}...)")
+        body = post_query(query, mirrors, **post_kwargs)
+        payload = json.loads(body)
+        _write_gz(path, body)
+    return parse_shops(payload)
 
 
 # --------------------------------------------------------------------------------------------
