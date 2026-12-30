@@ -655,6 +655,8 @@ def town(
     edges = tw.edge_summary(tw.edge_report(out, state))
     if edges:
         typer.echo(edges)
+    if not status and any(r["status"] == "failed" for r in state["squares"].values()):
+        raise typer.Exit(1)  # for scripts: not every square is there
 
 
 # ---------------------------------------------------------------------------------------------

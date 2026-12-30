@@ -310,6 +310,7 @@ def test_each_square_runs_in_a_program_of_its_own(tmp_path: Path) -> None:
     assert ok["status"] == "built" and ok["kn5_mb"] == 0.0 and ok["seconds"] >= 0.0
     assert ok["missing"] == ["OSM signs and poles unavailable"]
     assert bad["status"] == "failed" and "logs/r0c1.log" in bad["error"]
+    assert bad["error"].startswith("RuntimeError: boom")  # the crash's own last line
     log = (tmp_path / "test_town" / "logs" / "r0c1.log").read_text()
     assert "RuntimeError: boom" in log  # what went wrong can be read afterwards
     state = _real_runs(tmp_path, {})  # nothing to do for r0c0; r0c1 waits for --retry-failed

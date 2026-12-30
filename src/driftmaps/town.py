@@ -187,6 +187,15 @@ def _last_error(log: Path) -> str:
     return ""
 
 
+def _last_line(log: Path) -> str:
+    """The last thing a build that crashed said (the error's own line), kept short."""
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    return next((ln.strip()[:160] for ln in reversed(lines) if ln.strip()), "")
+
+
 def _went_without(log: Path) -> tuple[str, ...]:
     """The build's warnings about data it could not get, without the server's own words."""
     try:
@@ -390,8 +399,9 @@ def build_town(
             rec.update(status=SKIPPED, error=got.message)
             say(f"{sq.key}  left out: {got.message}")
         else:
-            rec.update(status=FAILED, error=got.message or f"the build ended with code {got.code}"
-                       f" (see logs/{sq.key}.log)")  # fmt: skip
+            why = got.message or _last_line(town_dir / "logs" / f"{sq.key}.log")
+            why = why or f"the build ended with code {got.code}"
+            rec.update(status=FAILED, error=f"{why} (see logs/{sq.key}.log)")
             say(f"{sq.key}  failed: {rec['error']}")
         _save(path, state)
     return state
