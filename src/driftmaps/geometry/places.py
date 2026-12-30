@@ -785,8 +785,11 @@ class _Planner:
                 # lot's long side, and none on the roads that cross the lot.
                 along = photo.aisle_direction(self.ctx.aerial, poly)
                 mine = lay.lot_aisles(poly, along)
-                self.out.built["parking:rows_by_photo" if along is not None
-                               else "parking:rows_by_shape"] += bool(mine)  # fmt: skip
+                if not mine and along is not None:  # no room that way
+                    along, mine = None, lay.lot_aisles(poly)
+                if mine:
+                    self.out.built["parking:rows_by_photo" if along is not None
+                                   else "parking:rows_by_shape"] += 1  # fmt: skip
                 if not self.keep.is_empty:
                     road = self.keep.intersection(poly.envelope)
                     off = road if off is None else shapely.union(off, road)
