@@ -14,6 +14,8 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 
 - **Stores look like stores.** Flat roofs, glass fronts facing the parking lot, and each shop's name on a plain sign. Before, many
   were drawn as brick houses, and in free roam whole plazas were only a flat photo on the ground.
+- **Long drives aren't empty any more.** Every route used to get the same number of buildings, so a long one ran out. Now a
+  longer road gets more.
 - **Downtown main streets** have rows of brick shopfronts. Gas stations have a canopy with pumps under it.
 - **Parking lots are alive.** Parked cars where the aerial photo shows cars, better lined up stalls, light poles and grass islands.
 - **Oakville's side streets** have their black lantern street lights, green hydro boxes and fire hydrants.
