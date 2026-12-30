@@ -118,12 +118,32 @@ def test_a_car_the_survey_saw_is_there(monkeypatch):
 def test_lot_cars_stand_in_the_stalls(full):
     stalls = [shapely.Polygon([(x, 50), (x, 55.5), (x + 2.7, 55.5), (x + 2.7, 50)])
               for x in np.arange(10, 90, 2.7)]  # fmt: skip
-    far = shapely.Polygon([(10, 300), (10, 305.5), (12.7, 305.5), (12.7, 300)])
+    far = shapely.Polygon([(10, 900), (10, 905.5), (12.7, 905.5), (12.7, 900)])
     out = plan(stalls=[*stalls, far], solid=shapely.box(20, 49, 26, 56))
     assert 20 < len(out.spots) < len(stalls)  # not in the building
     grown = shapely.union_all(stalls).buffer(0.5)
     assert all(grown.contains(s.footprint()) and s.place == "lot" for s in out.spots)
     assert apart(out.spots)
+
+
+def test_lot_cars_stand_where_the_photo_shows_them_and_have_their_own_limit(monkeypatch):
+    stalls = [shapely.Polygon([(x, 50), (x, 55.5), (x + 2.7, 55.5), (x + 2.7, 50)])
+              for x in np.arange(10, 90, 2.7)]  # fmt: skip
+    shown = [i % 3 == 0 for i in range(len(stalls))]
+    monkeypatch.setattr(P, "PHOTO_EMPTY", 0.0)
+    out = plan(stalls=stalls, stall_photo=shown)
+    taken = shapely.union_all([s for s, v in zip(stalls, shown, strict=True) if v]).buffer(0.5)
+    assert len(out.spots) >= sum(shown) - 2
+    assert all(taken.contains(s.footprint()) for s in out.spots)
+    assert out.stats["lot cars in the photo"] == sum(shown)
+    # the lots never push the driveways' cars out, and have a limit of their own
+    monkeypatch.setattr(P, "MIN_CARS", 0)
+    monkeypatch.setattr(P, "MAX_LOT_CARS", 4)
+    monkeypatch.setattr(P, "SHARE", {k: 1.0 for k in P.SHARE})
+    both = plan(stalls=stalls, stall_photo=[True] * len(stalls), driveways=DRIVES, street_km=1.0)
+    assert sum(s.place == "lot" for s in both.spots) == 4
+    assert sum(s.place != "lot" for s in both.spots) == P.MAX_PER_KM
+    assert apart(both.spots)
 
 
 def test_kerb_cars_are_on_the_right_and_clear(monkeypatch):
