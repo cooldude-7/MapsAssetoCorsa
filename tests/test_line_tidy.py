@@ -93,6 +93,16 @@ def test_a_broken_line_has_no_solid_piece_except_before_a_junction():
     assert p.keep[272:].all()
 
 
+def test_an_edge_line_is_solid():
+    (p,) = tidy([white(-5.5, dashes())])  # 1.5 m from the curb: no lane beside it
+    assert p.keep[:297].all()
+    before = solid(0, 270) | dashes(270, 300)  # broken before a junction
+    (p,) = tidy([white(-5.5, before)])
+    assert np.array_equal(p.keep, before)
+    (p,) = tidy([white(-4.0, dashes())])  # a lane line
+    assert np.array_equal(p.keep, dashes())
+
+
 def test_a_worn_piece_of_a_solid_yellow_line_is_solid():
     worn = solid(0, 180) | dashes(180, 230)
     (p,) = tidy([white(0.0, worn, "yellow")], oneway=0)

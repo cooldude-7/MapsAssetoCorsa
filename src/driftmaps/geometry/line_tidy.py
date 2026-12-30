@@ -7,6 +7,8 @@ rules, the aerial photo, or both): a driver sees whole lines, one where there sh
 - of two white lines closer than `DOUBLE_M` the one that runs on is painted, not both;
 - a broken lane line stays broken: a solid piece between two dashes is worn paint, a crack or
   a queue of cars (solid lines lead up to a junction, and none is in the way there);
+- a line too near the curb for a lane beside it (an edge or bike lane line) is broken only on
+  the last metres before a junction;
 - a worn piece of a solid yellow line is solid too;
 - a line hidden for a while (cars, trees) goes on, unless a junction lies in between;
 - where one line takes over from another a little to the side, the two meet;
@@ -40,6 +42,7 @@ MEET_M = 0.7  # ... if it is seen again this near to where it was heading
 NODE_M = 8.0
 EASE_M = 15.0
 STUB_M = 9.0
+BROKEN_EDGE_M = 40.0
 WORN_M = 60.0  # a passing zone on a country road is longer
 EDGE_M, OUT_M = 0.1, 0.6  # asphalt left beside a line; a line farther out than this is none
 STEP_M = 1.5  # a line that jumps this far aside is still the same one
@@ -86,6 +89,7 @@ def tidy_lines(
     _no_gutter(out, s, half, np.asarray(curbed, bool))
     _one_of_two(out, s)
     _stay_broken(out, s, half, np.asarray(oneway))
+    _solid_edge(out, s, half)
     _solid_centre(out, s)
     out = _go_on(out, s, nodes)
     _meet(out, s)
@@ -194,6 +198,18 @@ def _stay_broken(lines: list[PaintLine], s: np.ndarray, half: np.ndarray, one: n
                 start = int(np.searchsorted(s, s[j] - 3.0))
                 after = pieces[dash[dash > k][0]] if (dash > k).any() else (start, j)
                 _broken_between(p, s, before, after)
+
+
+def _solid_edge(lines: list[PaintLine], s: np.ndarray, half: np.ndarray) -> None:
+    for p in _whites(lines):
+        beside = (half - np.abs(p.offset))[:-1] < NARROW_M
+        for a, b in painted_runs(p.keep & beside, s):
+            pieces = [(a + i, a + j) for i, j in painted_runs(p.keep[a:b], s[a : b + 1], 0.1)]
+            solid = [(i, j) for i, j in pieces if s[j] - s[i] > 2 * DASH_M]
+            edges = [a, *(k for piece in solid for k in piece), b]
+            for i, j in zip(edges[::2], edges[1::2], strict=True):
+                if s[j] - s[i] > BROKEN_EDGE_M:
+                    p.keep[i:j] = True
 
 
 def _solid_centre(lines: list[PaintLine], s: np.ndarray) -> None:
