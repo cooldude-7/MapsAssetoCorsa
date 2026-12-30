@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -229,11 +230,11 @@ def subprocess_runner(
         kw: dict = {}
         if low_priority and sys.platform == "win32":
             kw["creationflags"] = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS
-        elif low_priority:
+        elif low_priority and shutil.which("nice"):
             cmd = ["nice", "-n", "15", *cmd]
         t0 = time.monotonic()
         peak = None
-        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
         with open(log, "w", encoding="utf-8") as f:
             proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, **kw)
             try:
