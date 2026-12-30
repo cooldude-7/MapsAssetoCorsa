@@ -1935,11 +1935,10 @@ def build_network(
                 laid = laid.union(walks[-1][1])
         for arm in x.arms:
             if arm_rules(arm, x.kind).stop_line:  # never over the next road's crosswalk
-                other = _union([g for a, g in walks if a is not arm])
+                other = [g for a, g in walks if a is not arm]
                 corners = [j.fillets for j in junctions if j.node in x.nodes]
                 pave = _union([*(lg.poly for lg in arm.legs), nose_fill, *corners])
-                stop_paint += [g for b in ix.stop_line_polygons(arm, right_hand, pave, painted)
-                               if not (g := b.difference(other)).is_empty]  # fmt: skip
+                stop_paint += _beside(ix.stop_line_polygons(arm, right_hand, pave, painted), other)
         stop_paint += _side_arrows(x)
     if options.stop_bars:
         stop_paint += bay_paint
@@ -2795,6 +2794,13 @@ def group_junctions(
         centre = np.mean([np.asarray(at[n].xz, float) for n in group], axis=0)
         out.append((Intersection(group, ix.make_arms(ext), centre=centre), inner))
     return out
+
+
+def _beside(lines: Sequence, walks: Sequence) -> list:
+    """The stop `lines` without what lies over the crosswalks `walks`, and without the scraps
+    left between two of them."""
+    parts = [g for b in lines for g in shapely.get_parts(b.difference(_union(walks)))]
+    return [g for g in parts if g.area > 0.5]
 
 
 SPLIT_FAR_M = 15.0  # a road that divides this far before a crossing does so outside it

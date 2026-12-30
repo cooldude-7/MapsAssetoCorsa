@@ -11,7 +11,7 @@ import shapely
 
 from driftmaps.geometry import intersections as ix
 from driftmaps.geometry.junction_rules import ArmRules, arm_rules, junction_type
-from driftmaps.geometry.network import NetNode, NetWay, NetworkOptions, build_network
+from driftmaps.geometry.network import NetNode, NetWay, NetworkOptions, _beside, build_network
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.street_items import SIGN_ALL_WAY, SIGN_STOP
 
@@ -445,3 +445,11 @@ def test_a_crossing_mapped_without_its_paint_adds_no_lines_at_a_stop():
         x = _only(_build([_road(2, 90, 100.0, NORTH, mid=91)], nodes=[node]))
         stem = next(a for a in x.arms if a.ctrl == "stop")
         assert 700 in x.crossings and stem.crosswalk == want and stem.stop_t is not None
+
+
+def test_no_stop_line_lies_over_another_roads_crosswalk():
+    line = shapely.box(0, 0, 7, 0.45)
+    walks = [shapely.box(-1, -1, 2, 3), shapely.box(2.6, -1, 4, 3)]
+    (left,) = _beside([line], walks)  # nor does a scrap stay between two crosswalks
+    assert left.bounds == pytest.approx((4.0, 0.0, 7.0, 0.45))
+    assert _beside([line], [])[0].equals(line)
