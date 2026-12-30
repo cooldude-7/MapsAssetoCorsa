@@ -3140,7 +3140,7 @@ def _landmarks(geo, terrain, ground, item_ground, centres, canopy, aerial, place
     if net is not None:
         paved = shapely.union(paved, net.paved) if not net.paved.is_empty else paved
         walks = shapely.union_all(list((net.urban_bands or {}).values()))
-    edge = cKDTree(terrain.points[:, [0, 2]])
+    edge = cKDTree(np.asarray(terrain.points)[:, [0, -1]])
     marks = Landmarks(
         [m for m in sc.marks.items
          if m.kind in ("rail", "power_line") or edge.query(mark_xz(m, geo.projection)[0])[0] < 60],
@@ -4214,8 +4214,12 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             _detail_street(geo, sc, roads)
         if sc.marks is not None:  # geometry.landmarks
             progress("Laying railway tracks, raising towers and steeples", 0.685)
-            _landmarks(geo, terrain, ground, item_ground, centres[:, [0, 2]], canopy, aerial,
-                       places_osm, sc)  # fmt: skip
+            try:
+                _landmarks(geo, terrain, ground, item_ground, centres[:, [0, 2]], canopy, aerial,
+                           places_osm, sc)  # fmt: skip
+            except Exception as e:  # noqa: BLE001 - a map without them is still a map
+                log.exception("landmarks")
+                warnings.warn(f"railways and landmarks left out ({_short(e)})", stacklevel=2)
         if sc.roadside is not None:  # geometry.roadside
             progress("Putting up fences", 0.69)
             _roadside_fences(geo, net, aerial, lidar, item_ground, options, sc)

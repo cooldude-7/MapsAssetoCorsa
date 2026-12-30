@@ -282,3 +282,18 @@ def test_small_things_from_the_map():
     assert kind_of({"tourism": "artwork", "artwork_type": "mural"}, "node") is None
     assert kind_of({"golf": "green"}, "way") == "golf_pin"
     assert kind_of({"man_made": "mast", "tower:type": "lighting"}, "node") == "floodlight"
+
+
+def test_a_church_is_not_as_tall_as_its_steeple():
+    from driftmaps.geo.buildings import Footprint
+    from driftmaps.geometry.buildings import BuildingOptions, _heights
+
+    ring = np.array([[-80.0, 45.0], [-80.0, 45.0003], [-79.9998, 45.0003], [-80.0, 45.0]])
+
+    def top(tags):
+        fp = Footprint("osm:w1", "osm", ring, tags, peak_m=24.0)
+        got = _heights(fp, "commercial", 800.0, 120.0, 10.0, 1.5, (8.0, 12.0), 0.0,
+                       BuildingOptions(), "s", True)  # fmt: skip
+        return got[1] + got[2]
+
+    assert top({"building": "church"}) < 13.0 < 20.0 < top({"building": "yes", "office": "yes"})
