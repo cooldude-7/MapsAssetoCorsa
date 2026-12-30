@@ -262,7 +262,7 @@ def rough_cards(site: Rough, seed: str) -> tuple[Cards, np.ndarray, dict[str, fl
         reach[rgbn[:, :3].mean(axis=1) < SHADE] = COUNTRY_M
         bare = (green < 0.16) & (rgbn[:, :3].mean(axis=1) > GRAVEL) & (n_low < 2)
     brown, lush = green < 0.16, green > 0.27  # NaN: neither
-    mown = np.isin(land, ("mown", "school"))
+    mown = np.isin(land, ("mown", "school", "graves"))
     open_land = np.isin(land, ("wild", "wood", "farm"))
     # Along a country road the grass is cut once or twice a year, lawns every week.
     country = ~urban & ~mown & (

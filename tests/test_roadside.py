@@ -28,6 +28,7 @@ from driftmaps.geometry.roadside_fences import (
     osm_kind,
     plan_fences,
     rule_fences,
+    undrawn_outlines,
     whiteness,
 )
 from driftmaps.geometry.roadside_items import small_items
@@ -453,3 +454,130 @@ def test_a_fence_goes_on_to_the_wall_ahead():
     f = Fence(np.array([(5.0, 14.0), (5.0, 30.0)]), "iron", 1.4, "lidar")
     out = finish_yards([f], shapely.Polygon(), site(solid=wall))
     assert out[0].xz[0] == pytest.approx([5.0, 10.0], abs=0.01) and len(out) == 1
+
+
+# -- fences finished by what the cloud still shows -------------------------------------------------
+
+
+def few_points(p, q, n, top=1.8):
+    """`n` returns from the top of a fence from `p` to `q`: too few to be found on their own."""
+    t = (np.arange(n) + 0.5)[:, None] / n
+    p, q = np.array(p, float), np.array(q, float)
+    return p + t * (q - p), np.full(n, top)
+
+
+def ends_joined(fences, walls=None, reach=0.4) -> int:
+    """How many fence ends meet another fence or a wall."""
+    lines = [shapely.LineString(f.xz) for f in fences]
+    n = 0
+    for i, f in enumerate(fences):
+        rest = shapely.union_all([*lines[:i], *lines[i + 1 :], *([walls] if walls else [])])
+        n += sum(rest.distance(shapely.Point(p)) < reach for p in f.xz[[0, -1]])
+    return n
+
+
+def test_a_fence_goes_on_where_the_cloud_has_a_few_points():
+    f = Fence(np.array([(0.0, 20.0), (40.0, 20.0)]), "wood", 1.8, "lidar")
+    low = few_points((40.0, 20.0), (62.0, 20.4), 24)
+    other = Fence(np.array([(62.0, 10.0), (62.0, 45.0)]), "wood", 1.8, "lidar")
+    out = finish_yards([f, other], shapely.Polygon(), site(), low)
+    assert ends_joined(out) >= 1 and out[0].xz[:, 0].max() == pytest.approx(62.0, abs=0.3)
+    # Nothing in the cloud, nothing drawn on; and never across a driveway.
+    f.xz = np.array([(0.0, 20.0), (40.0, 20.0)])
+    bare = finish_yards([f], shapely.Polygon(), site(), few_points((0.0, 50.0), (9.0, 50.0), 9))
+    assert bare[0].xz[:, 0].max() == 40.0
+    drive = shapely.box(50.0, 0.0, 54.0, 40.0)
+    out = finish_yards([f], drive, site(), low)
+    assert 45.0 < out[0].xz[:, 0].max() <= 50.0
+
+
+def test_two_pieces_that_look_at_each_other_are_one_fence():
+    def pieces(gap):
+        ends = [((0.0, 20.0), (35.0, 20.0)), ((35.0 + gap, 20.5), (70.0 + gap, 20.5))]
+        return [Fence(np.array(q), "wood", 1.8, "lidar") for q in ends]
+
+    assert ends_joined(finish_yards(pieces(8.0), shapely.Polygon(), site())) == 2
+    assert ends_joined(finish_yards(pieces(18.0), shapely.Polygon(), site())) == 0  # no sign of one
+    seen = few_points((35.0, 20.0), (53.0, 20.5), 9)  # too thin to follow, enough to join
+    assert ends_joined(finish_yards(pieces(18.0), shapely.Polygon(), site(), seen)) == 2
+
+
+def test_a_fence_behind_shrubs_goes_round_the_corner_to_the_house():
+    wall = shapely.box(-20.0, 0.0, -5.0, 12.0)
+    f = Fence(np.array([(10.0, 0.0), (10.0, 14.0)]), "wood", 1.8, "lidar")
+    rows = [few_points((10.0, 14.0), (10.0, 20.0), 3), few_points((10.0, 20.0), (-10.0, 20.0), 11)]
+    low = tuple(np.concatenate(v) for v in zip(*rows, strict=True))
+    back = Fence(np.array([(-10.0, 12.0), (-10.0, 28.0)]), "wood", 1.8, "lidar")
+    out = finish_yards([f, back], shapely.Polygon(), site(solid=wall), low)
+    corner = max(out, key=lambda g: g.length)
+    assert corner.xz[:, 1].max() == pytest.approx(20.0, abs=1.1)
+    assert corner.xz[-1] == pytest.approx([-10.0, corner.xz[-2][1]], abs=0.1)
+
+
+def test_fences_do_not_run_through_each_other():
+    long = Fence(np.array([(0.0, 20.0), (60.0, 20.0)]), "wood", 1.8, "lidar")
+    flat = Fence(np.array([(10.0, 40.0), (37.0, 16.0)]), "wood", 1.8, "lidar")
+    out = finish_yards([long, flat], shapely.Polygon(), site())
+    assert len(out) == 2 and out[1].xz[:, 1].min() == pytest.approx(20.0, abs=0.01)
+    yards = Fence(np.array([(30.0, 5.0), (30.0, 40.0)]), "wood", 1.8, "lidar")  # four yards
+    long.xz = np.array([(0.0, 20.0), (60.0, 20.0)])
+    assert finish_yards([long, yards], shapely.Polygon(), site())[1].length == 35.0
+
+
+def test_lone_rows_of_shrubs_only_by_a_house_and_mapped_fences_always():
+    row = Fence(np.array([(0.0, 20.0), (15.0, 20.0)]), "hedge", 1.6, "lidar")
+    home = shapely.box(0.0, 25.0, 12.0, 35.0)
+    assert finish_yards([row], shapely.Polygon(), site(solid=home)) == [row]
+    assert finish_yards([row], shapely.Polygon(), site()) == []
+    mapped = Fence(np.array([(0.0, 20.0), (15.0, 20.0)]), "iron", 1.2, "osm")
+    assert finish_yards([mapped], shapely.Polygon(), site()) == [mapped]
+
+
+def test_no_yard_fence_round_a_house_that_is_not_drawn():
+    drawn, bare = shapely.box(-60.0, 12.0, -48.0, 22.0), shapely.box(20.0, 12.0, 32.0, 22.0)
+    b = SimpleNamespace(polygon=drawn)
+    undrawn = undrawn_outlines([drawn, bare, None], [b])
+    assert undrawn.equals(bare)
+    clouds = [board_points(-80, -38, 26.0), board_points(5, 47, 26.0, seed=1)]
+    low = tuple(np.concatenate(v) for v in zip(*clouds, strict=True))
+    both = shapely.union_all([drawn, bare])
+    every = plan_fences(site(solid=both), low)[0]
+    assert min(f.xz[:, 0].min() for f in every) < 0.0 < max(f.xz[:, 0].max() for f in every)
+    out = plan_fences(site(solid=both, undrawn=undrawn), low)[0]
+    assert out and all(f.xz[:, 0].max() < 0.0 for f in out)
+
+
+def test_gravestones_are_no_fence():
+    yard = (shapely.box(-60.0, 6.0, 60.0, 60.0), "graves")
+    row = board_points(-20, 20, 30.0, top=1.1)
+    assert plan_fences(site(land=[yard], town=False), row)[0] == []
+    edge = board_points(-20, 20, 7.5, top=1.3)  # the cemetery's own fence
+    assert plan_fences(site(land=[yard], town=False), edge)[0]
+
+
+def test_the_front_of_a_row_of_units_is_known_by_its_driveways():
+    ring = np.array([(0.0, 12.0), (30.0, 12.0), (30.0, 22.0), (0.0, 22.0)])
+    row = SimpleNamespace(category="townhouse", town=True, ring=ring)
+    drives = [SimpleNamespace(path=np.array([(x, 4.0), (x, 12.0)]), source="inferred",
+                              normal=np.array([0.0, 1.0]), mouth=np.array([x, 4.0]))
+              for x in (4.0, 14.0)]  # fmt: skip
+    lawn = lambda p: np.tile([80.0, 90.0, 60.0, 160.0], (len(p), 1))  # noqa: E731
+    assert front_yards([row], drives, lawn).bounds == pytest.approx((-1.0, 4.0, 31.0, 13.5))
+    assert front_yards([row], drives[:1], lawn).is_empty
+
+
+def test_a_short_fence_stays_where_others_end_at_it():
+    short = Fence(np.array([(0.0, 20.0), (15.0, 20.0)]), "wood", 1.8, "lidar")
+    assert finish_yards([short], shapely.Polygon(), site()) == []
+    long = Fence(np.array([(7.0, 20.0), (7.0, 60.0)]), "wood", 1.8, "lidar")
+    out = finish_yards([short, long], shapely.Polygon(), site())
+    assert sorted(f.length for f in out) == pytest.approx([15.0, 40.0], abs=0.4)
+
+
+def test_points_as_dense_beside_the_line_as_on_it_do_not_join_two_fences():
+    ends = [((0.0, 20.0), (35.0, 20.0)), ((53.0, 20.5), (88.0, 20.5))]
+    pieces = [Fence(np.array(q), "wood", 1.8, "lidar") for q in ends]
+    rows = [few_points((35.0, 20.0 + dz), (53.0, 20.5 + dz), 9) for dz in (-0.9, -0.6, 0, 0.6, 0.9)]
+    shrubs = tuple(np.concatenate(v) for v in zip(*rows, strict=True))
+    out = finish_yards(pieces, shapely.Polygon(), site(), shrubs)
+    assert ends_joined(out) == 0

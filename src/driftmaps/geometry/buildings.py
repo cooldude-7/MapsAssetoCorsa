@@ -1257,9 +1257,18 @@ def _lattice(poly: shapely.Polygon, step: float) -> np.ndarray:
     return pts[shapely.contains_xy(poly, pts[:, 0], pts[:, 1])]
 
 
-def _road_frame(model: RoadModel) -> tuple[shapely.LineString, cKDTree, np.ndarray]:
+TOUR_JUMP_M = 30.0  # stations farther apart are not joined by a road
+
+
+def _road_frame(model: RoadModel) -> tuple[shapely.Geometry, cKDTree, np.ndarray]:
+    """The centreline, a tree of its stations and their half widths. In free roam the streets
+    follow each other with jumps between: no road runs there, and houses may stand."""
     xz = model.centre[:, [0, 2]]
-    return shapely.LineString(xz), cKDTree(xz), model.outer
+    step = np.hypot(*np.diff(xz, axis=0).T)
+    cuts = np.flatnonzero(step > max(TOUR_JUMP_M, 10.0 * float(np.median(step)))) + 1
+    parts = [shapely.LineString(p) for p in np.split(xz, cuts) if len(p) > 1]
+    line = shapely.LineString(xz) if not len(cuts) else shapely.MultiLineString(parts)
+    return line, cKDTree(xz), model.outer
 
 
 # --------------------------------------------------------------------------------------------
@@ -1519,7 +1528,7 @@ def place_buildings(
         if not js:
             return poly
         js = np.asarray(sorted(js))
-        pts = shapely.points(np.asarray(line.coords)[js])
+        pts = shapely.points(tree.data[js])
         road = shapely.union_all(shapely.buffer(pts, outer[js] + clear, quad_segs=4))
         return _clip_off(poly, road, o.landmark_keep)
 
@@ -1617,7 +1626,8 @@ def place_buildings(
                 if bounds[k + 1] > bounds[k]:
                     lidar[k] = chm[order[bounds[k] : bounds[k + 1]]]
 
-    road_lines = [line] + [shapely.LineString(r) for r in (roads or []) if len(r) >= 2]
+    road_lines = [*shapely.get_parts(line),
+                  *(shapely.LineString(r) for r in roads or () if len(r) >= 2)]  # fmt: skip
     road_tree = shapely.STRtree(road_lines)
     local_lines = [shapely.LineString(r) for r in (local_roads or []) if len(r) >= 2]
     local_tree = shapely.STRtree(local_lines) if local_lines else None

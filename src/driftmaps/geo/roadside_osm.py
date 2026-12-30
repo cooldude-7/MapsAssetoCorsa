@@ -48,18 +48,21 @@ _LAND = {
                 "nature_reserve"),
     "amenity": ("school", "college", "university", "kindergarten"),
 }  # fmt: skip
-# mown: short grass; wild: long grass and brush; farm: fields; wood: trees; school: mown, fenced
+# mown: short grass; graves: the same with stones on it; wild: long grass and brush;
+# farm: fields; wood: trees; school: mown, fenced
 _KIND = {
     "farmland": "farm", "farmyard": "farm", "orchard": "farm", "vineyard": "farm",
     "meadow": "wild", "brownfield": "wild", "greenfield": "wild", "construction": "wild",
     "quarry": "wild", "scrub": "wild", "grassland": "wild", "heath": "wild", "wetland": "wild",
     "basin": "wild", "nature_reserve": "wild", "forest": "wood", "wood": "wood",
     "school": "school", "college": "school", "university": "school", "kindergarten": "school",
+    "cemetery": "graves",
 }  # fmt: skip
 
 
 def land_kind(tags: Mapping[str, str]) -> str | None:
-    """ "farm", "wild", "wood", "school" or "mown" (parks, lawns, pitches), None for others."""
+    """ "farm", "wild", "wood", "school", "graves" or "mown" (parks, lawns, pitches), None for
+    others."""
     for key, values in _LAND.items():
         v = tags.get(key)
         if v in values:

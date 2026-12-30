@@ -10,6 +10,7 @@ import shapely
 
 from driftmaps.mapcheck import surf
 from driftmaps.mapcheck.context import Ctx
+from driftmaps.mapcheck.signs import MEDIAN_ROOM_M
 
 ROAD = r"^1ROAD_(c|net)\d"
 WALK = r"^1ROAD_(sw_net|walk_c|pt_net|path_c)"
@@ -38,7 +39,11 @@ def standing(ctx: Ctx) -> dict[str, list[dict]]:
     if items:
         xz = ctx.item_xz()
         signs = np.array([it.kind.startswith("sign:") for it in items])
-        for i in np.flatnonzero(over(road, xz) & ~signs):  # (`signs` looks at those)
+        # A median is a step up from the asphalt it may lie on: a post stands well there.
+        medians = [*ctx.net.medians, *ctx.net.islands] if ctx.net is not None else []
+        inner = shapely.union_all([m.buffer(-MEDIAN_ROOM_M) for m in medians])
+        on_median = shapely.contains_xy(inner, xz)
+        for i in np.flatnonzero(over(road, xz) & ~signs & ~on_median):  # (`signs`: the signs)
             flag("post_on_road", xz[i], item=items[i].kind, src=items[i].source)
         for i in np.flatnonzero(signs):
             if not len(trees):

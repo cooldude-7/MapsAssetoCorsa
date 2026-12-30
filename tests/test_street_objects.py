@@ -341,6 +341,29 @@ def test_posts_stand_in_the_boulevard_not_on_the_walk():
     assert len(z) >= 4 and (np.abs(z) < 6.2).sum() + (z < 0).sum() >= len(z)
 
 
+def test_lamps_and_poles_move_out_of_driveways():
+    """Measured ones a little along the road, none lost; where driveway follows driveway a
+    measured one stays."""
+    st = street()
+    drives = shapely.box(48.0, 4.0, 53.0, 20.0)
+    on = [Lamp((50.0, 6.0), (0.0, -1.0), 9.0, 2.5), Lamp((100.0, 6.0), (0.0, -1.0), 9.0, 2.5)]
+    ob = StreetObjects([Pole((x, 9.0), 12.0, 0) for x in (10.0, 52.0, 90.0)], [(0, 1), (1, 2)],
+                       lamps=on)  # fmt: skip
+    plan = FurniturePlan()
+    plan_street_objects(plan, [st], surface(st), flat, objects=ob, covered=seen, dense=seen,
+                        keep_off=drives)  # fmt: skip
+    at = np.array([(it.position[0], it.position[2]) for it in plan.items])
+    assert len(lights(plan)) == 2 and len(at) == 5 and len(plan.wires) == 2
+    assert shapely.distance(drives, shapely.points(at)).min() >= 0.5
+    moved = min(lights(plan), key=lambda it: abs(it.position[0] - 50.0))
+    assert abs(moved.position[0] - 50.0) < 4.0 and abs(moved.position[2] - 6.0) < 1.0
+    plan = FurniturePlan()
+    plan_street_objects(plan, [st], surface(st), flat, objects=StreetObjects([], [], lamps=on),
+                        covered=seen, dense=seen,
+                        keep_off=shapely.box(0.0, 4.0, 300.0, 20.0))  # fmt: skip
+    assert sorted(it.position[0] for it in lights(plan)) == [50.0, 100.0]
+
+
 def test_lamps_stay_in_front_of_the_sidewalk_and_out_of_houses():
     """On the driven road too, and a house by the road leaves no room for a post."""
     n = len(ROAD)
