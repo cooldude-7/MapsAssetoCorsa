@@ -298,3 +298,25 @@ def test_a_town_street_still_tagged_unpaved_is_asphalt():
     assert surface("unpaved", 8) == "asphalt"
     assert surface("gravel", 8) == "gravel"
     assert surface("unpaved", 1) == "unpaved"
+
+
+def test_a_ramp_beside_its_own_lane_is_no_road():
+    """A dead end that turns back beside the lane it leaves (5 m apart) goes; one that leads away
+    from it, one with a name and a loop that comes back to the lane stay."""
+
+    def kept(east_m, *, name="", loop=False):
+        m = 1 / 80_000.0  # degrees per metre east, about
+        n = 1 / 111_120.0
+        at = np.array([[-79.0, 44.0], [-79.0, 44.0 + 20 * n], [-79.0, 44.0 + 90 * n]])
+        lane = Way(1, (1, 2, 3), at, {"highway": "service"})
+        pts = [[-79.0, 44.0 + 20 * n], [-79.0 + 4 * m, 44.0 + 24 * n],
+               [-79.0 + east_m * m, 44.0 + 48 * n]]  # fmt: skip
+        nodes = (2, 4, 5)
+        if loop:
+            pts, nodes = [*pts, [-79.0, 44.0 + 90 * n]], (2, 4, 5, 3)
+        tags = {"highway": "service"} | ({"name": name} if name else {})
+        ways = [lane, Way(2, nodes, np.array(pts), tags)]
+        return len(paved_streets(ways, [[-79.0, 44.0], [-79.0, 44.001]], 150.0)) == 2
+
+    assert not kept(5.0)
+    assert kept(25.0) and kept(5.0, name="Ramp") and kept(5.0, loop=True)
