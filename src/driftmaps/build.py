@@ -765,6 +765,10 @@ class BuildResult:
             pl = sc.get("places") or {}
             if pl:  # recognized places (geometry.places)
                 lines.append(_places_summary(pl))
+            marks = sc.get("landmarks") or {}
+            if marks:  # railways, towers ... (geometry.landmarks)
+                got = ", ".join(f"{k} {v}" for k, v in marks.items() if k != "seconds")
+                lines.append(f"marks    {got}; {marks.get('seconds', 0)} s")
             if sc.get("roadside"):  # geometry.roadside
                 lines.append(roadside_summary(sc["roadside"]))
             if sc.get("models"):  # detailed models (geometry.detail)
