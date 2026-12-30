@@ -487,7 +487,7 @@ def test_measured_poles_and_lamps_keep_their_height_and_style():
         return p[near, 1].max() - 100.0
 
     assert [top(45.0 * i, -9.0, 0.2) for i in range(3)] == pytest.approx(heights, abs=0.3)
-    assert top(20.0, -8.0) == pytest.approx(6.5, abs=0.1)
+    assert top(20.0, -8.0, 1.0) == pytest.approx(6.5, abs=0.1)  # the top of its crook
     u, v = swatch_uv("led")
     uv = np.concatenate([m.mesh.uvs for m in scene.meshes if m.name.startswith("models_pol")])
     lens = p[np.hypot(*(uv - (u, v)).T) < 1e-6]

@@ -3258,6 +3258,8 @@ def _street_objects(geo: TrackGeometry, plan: FurniturePlan, surface: DrivableSu
         houses=[p for p in (_footprint_polygon(fp, geo.projection) for fp in (
             sc.footprints.footprints if sc.footprints is not None else ()))
             if p is not None and not p.is_empty],
+        boxes=sc.details is None,  # the detailed models make their own (detail.scene._boxes)
+        hydrants=True,
     )  # fmt: skip
 
 

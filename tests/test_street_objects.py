@@ -250,6 +250,26 @@ def test_a_long_hole_in_a_staggered_row_is_filled_on_alternate_sides():
     assert abs(new[0][0] - 130) < 20 and abs(new[1][0] - 170) < 20
 
 
+def test_a_low_head_on_a_short_arm_is_a_lantern_on_a_collector_too():
+    def styles(highway, at, lane=None):
+        ob = StreetObjects(lamps=[Lamp((float(x), z), (0.0, -1.0), h, r, points=5, post_seen=True)
+                                  for x, z, h, r in at])  # fmt: skip
+        sts = [street(half=4.5, highway=highway), *([lane] if lane is not None else [])]
+        plan = FurniturePlan()
+        plan_street_objects(plan, sts, surface(*sts), flat, objects=ob, covered=seen, dense=seen)
+        return sorted((it.position[0], parse_ref(it.ref)[0]) for it in lights(plan)
+                      if it.source == "lidar")  # fmt: skip
+
+    low, tall = [(50.0, 6.0, 6.1, 1.0), (100.0, 6.0, 5.9, 0.9)], [(160.0, 6.0, 9.6, 2.6)]
+    got = styles("tertiary", [*low, *tall])
+    assert [k for _, k in got] == ["lantern", "lantern", "cobra"]
+    # Beside a lane or a lot aisle: only with a lantern street near by.
+    lane = street(z=60.0, half=3.0, lit=False, highway="service")
+    back = [(60.0, 64.5, 6.0, 0.8)]
+    assert [k for _, k in styles("tertiary", [*tall, *back], lane)] == ["cobra"] * 2
+    assert [k for _, k in styles("tertiary", [*low, *back], lane)] == ["lantern"] * 3
+
+
 def test_refs():
     assert parse_ref(lamp_ref("double", 11.04, 3.4)) == ("double", 11.0, 3.4)
     assert parse_ref("mly:123") is None and parse_ref("") is None
@@ -264,6 +284,23 @@ def test_lamps_reach_their_height_with_one_lens_per_head(style):
     heads = 2 if style == "double" else 1
     assert len(lens.positions) in (4 * heads, 8 * heads)
     assert lens.normals[:, 1].min() == pytest.approx(-1.0)
+
+
+def test_the_lantern_hangs_from_a_crook_on_a_thick_based_pole():
+    from driftmaps.ac.furniture_textures import swatch_uv
+
+    c = _Cell()
+    draw_lamp(c, np.zeros(3), np.array([1.0, 0.0]), "lantern", 7.0, 1.4)
+    m, lens = c.furn.mesh(), c.signs.mesh().positions
+    p = m.positions
+    pole = np.abs(p[:, 2]) > 0.05  # off the arm's plane: only the pole is that thick
+    low, high = pole & (p[:, 1] < 1.0), pole & (p[:, 1] > 3.0) & (p[:, 0] < 0.5)
+    assert np.hypot(p[low, 0], p[low, 2]).max() > np.hypot(p[high, 0], p[high, 2]).max() + 0.05
+    top = p[np.argmax(p[:, 1])]  # the crook's highest point: between the pole and the lantern
+    assert 0.4 < top[0] < 1.2 and 7.3 < top[1] < 7.7
+    assert lens[:, 0].mean() == pytest.approx(1.4, abs=0.02) and lens[:, 1].max() < 6.7
+    glass = np.all(np.isclose(m.uvs, swatch_uv("lantern_glass")), axis=1)
+    assert glass.any() and p[glass, 1].max() < 7.0 and p[glass, 0].min() > 1.1
 
 
 @pytest.mark.parametrize(("h", "n"), [(7.5, 2), (11.0, 5), (17.0, 5)])
