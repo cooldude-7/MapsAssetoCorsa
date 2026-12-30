@@ -459,7 +459,7 @@ _USE_DEFAULT_PEAK_M = {"retail": 6.0, "industrial": 8.5, "institutional": 8.0, "
                        "apartments": 12.0, "health": 8.0, "care": 9.0, "hall": 9.0,
                        "worship": 8.0, "parking": 9.0}  # fmt: skip
 _HOSPITAL_PEAK_M = 18.0  # an untyped-height hospital: five or six storeys (ASSUMED)
-_LOT_AT_WALL_M, _LOT_REACH_M = 8.0, 45.0  # how far in front of a store its lot is looked for
+_LOT_REACH_M = 45.0  # how far in front of a store its lot is looked for
 _SHOP_STREET_M = 18.0  # a shop nearer than this to a street's centre stands on its sidewalk
 _GROUND_STOREY_M = 3.3  # a storefront's / dock wall's ground storey
 # Storey heights of commercial uses (the wall bands stretch to them; houses keep 3 m), and the
@@ -1309,15 +1309,15 @@ def _road_frame(model: RoadModel) -> tuple[shapely.Geometry, cKDTree, np.ndarray
 
 
 def _lot_front(
-    ring: np.ndarray, normals: np.ndarray, lots: list, tree: shapely.STRtree, far: bool
+    ring: np.ndarray, normals: np.ndarray, lots: list, tree: shapely.STRtree
 ) -> tuple[int, np.ndarray] | None:
     """(front edge, (N,) the walls on a parking lot) of a store: its doors open on its lot,
-    whatever street is nearer. A wall counts by how much lot lies straight in front of it:
-    right at the wall, or, `far` from any street, up to `_LOT_REACH_M` out (a big store has a
-    walk and a fire lane before the lot, and often a few stalls behind it). None: no lot."""
+    whatever street is nearer. A wall counts by how much lot lies straight in front of it, up
+    to `_LOT_REACH_M` out (a big store has a walk and a fire lane before the lot, and often a
+    few stalls behind it). None: no lot."""
     ends = np.roll(ring, -1, axis=0)
     length = np.linalg.norm(ends - ring, axis=1)
-    near, reach = 0.5, _LOT_REACH_M if far else _LOT_AT_WALL_M
+    near, reach = 0.5, _LOT_REACH_M
     strips = shapely.polygons(np.stack([ring + near * normals, ends + near * normals,
                                         ends + reach * normals, ring + reach * normals], axis=1))
     seen = np.zeros(len(ring))  # metres of wall with nothing but lot in front of them
@@ -1850,8 +1850,9 @@ def place_buildings(
                 np.linalg.norm(d_, axis=1), 1e-12)[:, None]  # fmt: skip
             facing = n_ @ n_[front] >= 0.34  # within 70 degrees of the front wall
             if use == "retail" and lot_tree is not None:
+                # A shop on a street's sidewalk opens on the street, whatever lot is behind it.
                 far = any_lines[int(any_tree.nearest(poly))].distance(poly) > _SHOP_STREET_M
-                found_ = _lot_front(ring, n_, lot_list, lot_tree, far)
+                found_ = _lot_front(ring, n_, lot_list, lot_tree) if far else None
                 if found_ is not None:
                     front, at_lot = found_
                     facing = at_lot & (n_ @ n_[front] >= 0.34)

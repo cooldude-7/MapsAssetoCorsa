@@ -277,7 +277,7 @@ def test_a_big_store_opens_on_the_big_lot_beyond_its_fire_lane():
     assert b.front_normal[0] > 0.9 and sum(b.ground_edges) == 1
     # A main street's shop, its back on a lot: the street stays the front.
     shop = _fp("t:s", _rect(-6, 9, 12, 20), {"building": "retail", "shop": "books"}, peak_m=7.0)
-    assert _place([shop], lots=[shapely.box(-30, 42, 30, 80)])["t:s"].front_normal[1] < -0.9
+    assert _place([shop], lots=[shapely.box(-30, 30, 30, 80)])["t:s"].front_normal[1] < -0.9
 
 
 def test_a_roof_away_from_any_fuel_station_is_a_shelter_without_pumps():
