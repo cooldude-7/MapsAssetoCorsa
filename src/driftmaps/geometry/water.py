@@ -33,6 +33,7 @@ __all__ = ["WaterBody", "WaterPlan", "plan_water"]
 HORIZON_M = 8000.0  # a lake's surface reaches this far from the route
 SEEN_M = 1500.0  # smaller water this near is built, and levels are read this near
 MIN_AREA_M2 = 30.0
+SEAM_M = 0.05
 LAKE_M2 = 100_000.0  # an unnamed kind of water this big is a lake
 STATION_M = 10.0  # along a river or creek
 SAMPLES = 4000  # heights read per still body
@@ -88,10 +89,10 @@ class WaterPlan:
     near: shapely.Geometry = field(default_factory=shapely.Polygon, repr=False)  # within SEEN_M
 
     def __post_init__(self) -> None:
-        self.polygon: shapely.Geometry = (
-            shapely.union_all([b.polygon for b in self.bodies]) if self.bodies
-            else shapely.Polygon()
-        )  # fmt: skip
+        self.polygon: shapely.Geometry = shapely.Polygon()
+        if self.bodies:  # joined over the hairline between a river and its lake
+            grown = [b.polygon.buffer(SEAM_M, join_style="mitre") for b in self.bodies]
+            self.polygon = shapely.union_all(grown).buffer(-SEAM_M, join_style="mitre")
         shapely.prepare(self.polygon)
 
     def __len__(self) -> int:
@@ -265,7 +266,7 @@ def _creek_band(line: np.ndarray, kind: str, width: float | None, height: Height
         return None
     h = np.where(np.isfinite(h), h, np.nanmedian(h))
     mid = np.abs(offs) <= 6.0
-    low = h[:, mid].argmin(axis=1)
+    low = (h[:, mid] + 0.03 * np.abs(offs[mid])).argmin(axis=1)  # (a flat bed: its middle)
     bed = h[:, mid].min(axis=1)
     banks = np.minimum(h[:, offs < -7.0].mean(axis=1), h[:, offs > 7.0].mean(axis=1))
     win = np.ones(9) / 9.0
