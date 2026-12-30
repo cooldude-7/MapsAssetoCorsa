@@ -3284,16 +3284,34 @@ def _harbour(geo, sc, ground, aerial, reachable, options, seed) -> harbours.Harb
             warnings.warn(f"OSM piers and marinas unavailable ({_short(e)}); only docks "
                           "in the aerial photo near the road are built", stacklevel=2)  # fmt: skip
     m = geo.model
-    # The asphalt only: in a boatyard the boats stand right up to the lanes.
-    paved = corridor_polygon(m, m.half_width)
+    # The asphalt only: in a boatyard the boats stand right up to the lanes, and in winter on
+    # some of them, so those go by themselves.
+    paved, lanes, top = corridor_polygon(m, m.half_width), [], ground
     if sc.network is not None:
-        paved = shapely.union(paved, sc.network.polygons.get("asphalt", sc.network.paved))
+        net, side = sc.network, sc.network.side_roads
+        paved = shapely.union_all([paved] + [corridor_polygon(r.model, r.model.half_width)
+                                             for r in side if r.highway != "service"])  # fmt: skip
+        own = [r for r in side if r.highway == "service"]
+        lanes = [shapely.LineString(r.xz) for r in own]
+        around = [corridor_polygon(r.model, r.model.half_width + 2.5) for r in own]
+        rest = net.polygons.get("asphalt", net.paved).difference(shapely.union_all(around))
+        paved = shapely.union(paved, rest)
+        if net.height is not None:
+            shapely.prepare(net.paved)
+
+            def top(xz):
+                y = np.array(ground(xz), np.float64)
+                on = shapely.contains_xy(net.paved, *np.asarray(xz, np.float64).T)
+                if on.any():
+                    y[on] = net.height(np.asarray(xz)[on])
+                return y
     lots = [p.mesh for p in (sc.places.meshes if sc.places is not None else ())
             if p.name.startswith(("places_asphalt", "places_gravel", "1ROAD_places"))]  # fmt: skip
     got = harbours.plan_harbour(
-        features or (), sc.water, geo.projection, pavement_height(lots, ground),
+        features or (), sc.water, geo.projection, pavement_height(lots, top),
         route_xz=geo.near_model.centre[:, [0, 2]], aerial=aerial,
-        buildings=[b.polygon for b in sc.buildings], paved=paved, reachable=reachable, seed=seed,
+        buildings=[b.polygon for b in sc.buildings], paved=paved, lanes=lanes, reachable=reachable,
+        seed=seed,
     )  # fmt: skip
     return got or None
 
@@ -3549,6 +3567,8 @@ def _street_trees(geo: TrackGeometry, ground, options, track_id: str, sc: _Scene
     if sc.roadside is not None:  # no tree in a fence (geometry.roadside)
         houses += sc.roadside.plan.fence_area()
         low_leaves = sc.roadside.low_leaves(lidar.covered) if lidar is not None else None
+    if sc.harbour is not None:  # a mast is no tree
+        houses += [*sc.harbour.footprints(), sc.harbour.yard()]
     houses = [p for p in houses if p is not None and not p.is_empty]
     walks = walk_area(net.urban_bands if net is not None else None,
                       route_walks(geo.model, geo.section, getattr(net, "masks", None)))  # fmt: skip

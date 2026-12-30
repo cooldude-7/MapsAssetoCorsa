@@ -71,6 +71,9 @@ LIMIT_S = 90.0  # for reading boats and docks from the photo; what is found by t
 SHARES = (0.25, 0.6, 1.0)  # ... with the boats afloat, the docks and the yard done by this
 DOWNLOAD_S = 120.0  # before that, for photos that are not in the cache yet
 
+CLOSED_BY = 3  # this many boats across a service lane: it is closed for the winter
+LANE_FREE_M = 1.9  # free on either side of the middle of the others
+
 FLOAT_WIDE_M = 3.3
 FLOAT_M, FIXED_M = 0.45, 1.5  # a deck above the water
 PIER_W_M = 2.2  # a mapped line's width
@@ -424,6 +427,23 @@ def _slips(bars: list[Bar], lev: _Levels, zone, off, seed, taken: list,
     return out
 
 
+def _off_lanes(boats: list[SeenBoat], lanes, st: Counter) -> list[SeenBoat]:
+    """The yard's boats without those in the way on a lane. A lane with a row of boats across it
+    in the photo is a summer one: it is closed, and they stay."""
+    if not lanes or not boats:
+        return boats
+    hulls = np.array([b.footprint(0.34) for b in boats])
+    keep = np.ones(len(boats), bool)
+    for lane in lanes:
+        on = shapely.intersects(hulls, lane)
+        if on.sum() >= CLOSED_BY:
+            st["lanes closed by boats"] += 1
+        else:
+            keep &= ~shapely.dwithin(hulls, lane, LANE_FREE_M)
+    st["boats left out on lanes"] = int((~keep).sum())
+    return [b for b, k in zip(boats, keep.tolist(), strict=True) if k]
+
+
 def _yard_boat(b: SeenBoat, seed, key: str) -> B.Boat:
     """What stands ashore, after its colour in the photo."""
     r, g, bl = b.rgb
@@ -442,11 +462,13 @@ def _yard_boat(b: SeenBoat, seed, key: str) -> B.Boat:
 
 def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
                  route_xz: np.ndarray, aerial=None, buildings: Sequence[shapely.Geometry] = (),
-                 paved: shapely.Geometry = _NONE, reachable: shapely.Geometry = _NONE,
+                 paved: shapely.Geometry = _NONE,
+                 lanes: Sequence[shapely.LineString] = (), reachable: shapely.Geometry = _NONE,
                  seed: object = "harbour", limit_s: float = LIMIT_S) -> Harbour:  # fmt: skip
     """The harbour things near the route. `water`: the build's `WaterPlan`; `ground(xz)`: the top
-    of the land (AC Y); `paved`: roads; `reachable`: where a car can drive; `limit_s`: how long
-    the photo may be read (what is found by then is built)."""
+    of the land (AC Y); `paved`: roads; `lanes`: the middle of service lanes, which are not in
+    `paved`; `reachable`: where a car can drive; `limit_s`: how long the photo may be read (what
+    is found by then is built)."""
     hb, t0 = Harbour(), time.perf_counter()
     route = (shapely.LineString(route_xz) if len(route_xz) > 1
              else shapely.Point(route_xz[0])).simplify(3.0)  # fmt: skip
@@ -530,9 +552,10 @@ def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
 
     if not yard.is_empty:
         off = shapely.union_all([solid.buffer(0.3), roads, piers.buffer(0.5)])
-        for b in boats_seen(aerial, yard, off=off, near=route, late=late(2)):
-            if off.intersects(b.footprint(0.2)) or roads.intersects(b.footprint(0.34)):
-                continue
+        ashore = [b for b in boats_seen(aerial, yard, off=off, near=route, late=late(2))
+                  if not off.intersects(b.footprint(0.2))
+                  and not roads.intersects(b.footprint(0.34))]  # fmt: skip
+        for b in _off_lanes(ashore, lanes, hb.stats):
             key = f"{round(b.x)},{round(b.z)}"
             boat = _yard_boat(b, seed, key)
             # Rows stand the same way round, all but a few.

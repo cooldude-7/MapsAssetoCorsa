@@ -12,7 +12,8 @@ it), out to the horizon for a lake, cut out under roads on the ground but not un
 
 **Shores**: every few metres of shore has a kind, from the map where it says (`natural=beach`,
 quays, dykes and breakwaters, marinas), else from the aerial photo just behind the shore, else
-from the kind of water:
+from the kind of water; an edge that is dead straight and sharp in the photo is a wall whatever
+the map calls it (`_quay_edge`):
 - `rock`: armour stone, the usual shore of the Great Lakes in towns: a rubble slope and loose
   boulders near the route;
 - `wall`: a concrete harbour wall, its top level with the ground behind it;
@@ -27,6 +28,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import shapely
+from scipy import ndimage
 from scipy.spatial import cKDTree
 
 from driftmaps.geometry import place_photo as photo
@@ -40,6 +42,7 @@ KINDS = ("bank", "rock", "sand", "wall")
 BED_M = 0.35  # the bed this far below the surface just off the shore
 STEEP = {"bank": 0.3, "rock": 0.6, "sand": 0.07, "wall": 0.3}  # and falling at this slope
 DEEPEST_M = {"lake": 7.0, "harbour": 4.0, "pond": 2.0, "river": 2.5, "creek": 0.5}
+QUAY_ROUGH_M, QUAY_STEP = 0.3, 70.0  # an edge this straight and this sharp is built
 WALL_DEEP_M = 1.6
 WALL_TOP_M = (0.6, 2.4)  # a harbour wall's top, above the water
 FREEBOARD_M = 0.12  # land beside water is at least this far above it
@@ -142,19 +145,22 @@ def _kinds(plan: WaterPlan, s: Shore, aerial) -> np.ndarray:
     out = np.where(np.isin(kinds, ("lake",)), rock, bank)
     out[kinds == "harbour"] = wall
     pts = shapely.points(s.xz)
+    quay = np.zeros(len(s), bool)
     if aerial is not None:
         seen = _photo_kind(s, aerial)
         lake = np.isin(kinds, ("lake", "harbour"))
         big = lake | (kinds == "river")
-        out = np.where(big & (seen == wall), wall, out)
-        out = np.where(lake & (seen == sand), sand, out)
+        # (Smooth pavement-grey down to the water with no edge to it is a shingle beach.)
+        out = np.where(lake & np.isin(seen, (sand, wall)), sand, out)
         out = np.where((seen == bank) & (kinds != "harbour"), bank, out)
         out = np.where(big & (seen == rock), rock, out)
         out = _steady(out, s.run)
+        quay = big & _quay_edge(s, aerial)
+        out[quay] = wall
     # What the map says goes first; the last rule wins.
     rules = (
         (lambda t: t.get("leisure") == "marina", 10.0, wall, ("bank", "rock")),
-        (lambda t: t.get("man_made") in ("breakwater", "groyne", "dyke"), 7.0, rock, None),
+        (lambda t: t.get("man_made") in ("breakwater", "groyne", "dyke"), 7.0, rock, "no quay"),
         (lambda t: t.get("man_made") == "quay", 6.0, wall, None),
         (lambda t: t.get("natural") in ("beach", "sand", "shingle"), 12.0, sand, None),
     )
@@ -163,7 +169,9 @@ def _kinds(plan: WaterPlan, s: Shore, aerial) -> np.ndarray:
         if not near:
             continue
         hit = shapely.dwithin(shapely.union_all(near), pts, reach) & (kinds != "creek")
-        if only is not None:
+        if only == "no quay":  # (piers and wharves are often mapped as breakwaters or dykes)
+            hit &= ~quay
+        elif only is not None:
             hit &= np.isin(out, [KINDS.index(k) for k in only]) & (s.route < 600.0)
         out[hit] = kind
     return out
@@ -194,10 +202,48 @@ def _photo_kind(s: Shore, aerial) -> np.ndarray:
         rough = px[..., :3].mean(axis=2).std(axis=1)
         got = np.full(len(k), -1)
         got[pave > 0.4] = rock
-        got[(pave > 0.75) & (rough < 14.0)] = wall
+        got[(pave > 0.75) & (rough < 14.0)] = wall  # or shingle: `_quay_edge` says which
         got[veg > 0.5] = bank
         got[(warm > 0.7) & (rough < 16.0)] = sand
         out[k] = got
+    return out
+
+
+def _quay_edge(s: Shore, aerial) -> np.ndarray:
+    """Where the photo shows a built edge: within 5 m either side along the shore the land's
+    edge keeps to one line (`QUAY_ROUGH_M`), and it is a sharp step in infrared, which water
+    swallows. Armour stone and beaches are ragged, or fade into the water; grass is no wall."""
+    out = np.zeros(len(s), bool)
+    near = np.flatnonzero(s.route < SHORE_PHOTO_M)
+    if not len(near):
+        return out
+    along, across = np.arange(-5.0, 5.01, 0.5), np.arange(-4.0, 4.01, 0.25)
+    into, k = s.into[near], 3
+    tang = np.stack([-into[:, 1], into[:, 0]], axis=1)
+    q = (s.xz[near][:, None, None] + tang[:, None, None] * along[None, :, None, None]
+         + into[:, None, None] * across[None, None, :, None])  # fmt: skip
+    try:
+        px = np.asarray(aerial.sample_at(q.reshape(-1, 2), 0.25), np.float32)
+    except Exception:  # noqa: BLE001 - any photo failure means "no photo"
+        return out
+    px = np.nan_to_num(px).reshape(*q.shape[:3], 4)
+    c = np.cumsum(px[..., 3], axis=2)
+    c = np.concatenate([np.zeros_like(c[..., :1]), c], axis=2)
+    step = (2 * c[..., k:-k] - c[..., : -2 * k] - c[..., 2 * k :]) / k  # land less water
+    at = np.argmax(step, axis=2)
+    edge, high = at * 0.25, np.median(step.max(axis=2), axis=1)
+    a, b = np.median(edge[:, :7], axis=1), np.median(edge[:, -7:], axis=1)
+    line = a[:, None] + (b - a)[:, None] * ((along + 3.5) / 7.0)[None, :]
+    rough = np.percentile(np.abs(edge - line), 75, axis=1)
+    behind = np.clip(at[..., None] + np.arange(3), 0, len(across) - 1)  # the last 0.75 m of land
+    land = np.take_along_axis(px, behind[..., None], axis=2).mean(axis=2)
+    green = (land[..., 3] - land[..., 0]) / (land[..., 3] + land[..., 0] + 1.0)
+    out[near] = (rough < QUAY_ROUGH_M) & (high > QUAY_STEP) & (np.median(green, axis=1) < 0.25)
+    # Corners, steps and moored boats between two such stretches belong to them.
+    for r in np.unique(s.run[near]):
+        m = np.flatnonzero(s.run == r)
+        v = ndimage.binary_opening(out[m], np.ones(3, bool))
+        out[m] = ndimage.binary_closing(np.pad(v, 7), np.ones(7, bool))[7:-7]
     return out
 
 

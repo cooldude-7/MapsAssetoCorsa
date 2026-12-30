@@ -323,3 +323,37 @@ def test_quick_photo_squares_match_the_exact_ones():
     ag = Smooth(AerialSource(None), PROJ)
     a, b = ag.square(-60.0, 35.0, 196.0, 612), ag.quick_square(-60.0, 35.0, 196.0, 612)
     assert a.shape == b.shape and np.abs(a.astype(int) - b.astype(int)).max() <= 4
+
+
+def test_boats_on_a_yard_lane():
+    """One boat on a lane is in the way; a row of them closes it. The street stays free."""
+    row = [(-55.0 + 4.2 * i, 22.0) for i in range(6)]
+    across = shapely.LineString([(-120, 22), (0, 22)])
+    end = shapely.LineString([(row[0][0] - 1.0, 5), (row[0][0] - 1.0, 39)])
+    boats = [hp.SeenBoat(x, z, math.pi / 2, 9.0, (210, 210, 210), 0.8) for x, z in row]
+    st = H.Counter()
+    assert H._off_lanes(boats, [across], st) == boats and st["lanes closed by boats"] == 1
+    assert H._off_lanes(boats, [end], st) == boats[1:]
+    street = shapely.box(-300, 10, 300, 30)
+    kw = {"lanes": [across]}
+    n = {k: len([b for b in _harbour(Photo(), paved=p, **kw).boats if b.place == "yard"])
+         for k, p in (("street", street), ("lane", shapely.Polygon()))}  # fmt: skip
+    assert n == {"street": 0, "lane": len(YARD)}
+
+
+def test_sun_glitter_is_no_dock_and_a_path_no_boat():
+    class Glitter(Photo):
+        def square(self, x0, z0, size, px):
+            img = super().square(x0, z0, size, px).astype(float)
+            r = size / px
+            gx, gz = np.meshgrid(x0 + (np.arange(px) + 0.5) * r, z0 + (np.arange(px) + 0.5) * r)
+            k = np.random.default_rng(int(abs(x0) + 7 * abs(z0)))
+            waves = (gz > 95) & (k.random((px, px)) < 0.4)
+            img[waves] = (150, 150, 140, 140)
+            img[(np.abs(gz - 28) < 1.2) & (gx > 0)] = (200, 196, 188, 205)  # a pale footpath
+            return img.astype(np.uint8)
+
+    hb = _harbour(Glitter())
+    assert any(d.bar.length > 40 for d in hb.docks)
+    assert not [d for d in hb.docks if d.bar.a[1] > 96 and d.bar.b[1] > 96]
+    assert not [b for b in hb.boats if b.place == "yard" and b.x > 0]
