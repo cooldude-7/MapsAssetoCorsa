@@ -21,7 +21,8 @@ def _run_file(path: Path, scale: float) -> None:
     steps = [["Finding the streets", 0.0, 0.0, 100.0, 150.0],
              ["Draping the aerial photo", 60.0, 2.0, 150.0, 900.0 * scale],
              ["Placing buildings", 60.0 + 30.0 * scale, 2.0 + 30.0 * scale, 800.0, 1000.0],
-             ["end", 60.0 + 40.0 * scale**2, 2.0 + 40.0 * scale**2, 700.0, 700.0]]  # fmt: skip
+             ["end", 60.0 + 30.0 * scale + 10.0 * scale**2, 2.0 + 30.0 * scale + 10.0 * scale**2,
+              700.0, 700.0]]  # fmt: skip
     path.write_text(json.dumps({"clock_s": steps[-1][1], "cpu_s": steps[-1][2], "steps": steps,
                                 "highest_mb": 1000.0, "places": {}}))  # fmt: skip
 
