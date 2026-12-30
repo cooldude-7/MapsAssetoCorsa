@@ -54,3 +54,31 @@ that have it, for what is not built; half of that for what is partly built.
 | fence, wall, hedge | built | 0 | 5 | 170 | 1 | 2 | 1 | 0 | 1 | 0 |  |
 | hydrant | built | 0 | 4 | 13 | 1 | 1 | 0 | 0 | 2 | 0 |  |
 | hydro pole | built | 0 | 1 | 14 | 0 | 1 | 0 | 0 | 0 | 0 |  |
+
+## After
+
+The same points. Now built, wherever the map has them: railway tracks, level crossings and railway
+bridges, hydro towers with their wires, water towers, tanks, silos, telecom masts, chimneys, wind
+turbines, floodlights, steeples, cemeteries, flag poles, substations, station platforms, benches,
+bins, bike racks, picnic tables, bollards, statues, memorials and golf pins. What is left (rivers,
+lakes and harbours are other work):
+
+| class | the builder | score | points | things | suburban (4) | urban (3) | industrial (3) | rural (5) | waterfront (3) | small town (3) | note |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| river, creek | dropped | 20 | 10 | 28 | 3 | 1 | 2 | 3 | 1 | 0 | water work |
+| pond, lake | partly | 7.5 | 5 | 13 | 0 | 1 | 1 | 1 | 1 | 1 | rivers and creeks are dropped |
+| footpath | partly | 7 | 14 | 397 | 3 | 3 | 2 | 1 | 3 | 2 | sidewalks built, other paths photo only |
+| park | partly | 5 | 10 | 29 | 3 | 2 | 2 | 0 | 2 | 1 | photo and trees |
+| school | partly | 5 | 5 | 8 | 1 | 1 | 0 | 0 | 1 | 2 | no portables |
+| other man_made | ignored | 4 | 4 | 10 | 0 | 1 | 2 | 0 | 1 | 0 |  |
+| golf course | ignored | 4 | 2 | 5 | 0 | 0 | 0 | 1 | 1 | 0 | photo only |
+| gate, bollard, block | partly | 3.5 | 7 | 40 | 2 | 2 | 2 | 0 | 1 | 0 | bollards only |
+| bench, bin, bike rack | partly | 3 | 6 | 17 | 2 | 2 | 2 | 0 | 0 | 0 | no recycling boxes, fountains |
+| other amenity | partly | 3 | 6 | 31 | 2 | 1 | 0 | 0 | 3 | 0 | its building is built |
+| other natural | ignored | 3 | 3 | 8 | 0 | 2 | 1 | 0 | 0 | 0 |  |
+| swimming pool | ignored | 3 | 3 | 6 | 1 | 1 | 1 | 0 | 0 | 0 | photo only |
+| lake, river, harbour | ignored | 3 | 1 | 2 | 0 | 0 | 1 | 0 | 0 | 0 | water work |
+| other leisure | ignored | 2 | 2 | 5 | 0 | 1 | 1 | 0 | 0 | 0 |  |
+| storage yard, quarry, site | ignored | 2 | 2 | 2 | 0 | 0 | 1 | 0 | 0 | 1 | photo only |
+| golf hole parts | partly | 1 | 2 | 66 | 0 | 0 | 0 | 1 | 1 | 0 | pins; greens and bunkers: photo only |
+| other power | ignored | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 1 | 0 |  |
