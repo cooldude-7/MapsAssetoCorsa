@@ -45,6 +45,7 @@ from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tan
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.surface_check import TriangleField
 from driftmaps.geometry.terrain import TerrainExtra, TerrainOptions
+from driftmaps.parallel import on_threads
 
 __all__ = ["AreaBuild", "Stations", "area_terrain_options", "edge_barriers", "plan_area_drape"]
 
@@ -644,25 +645,37 @@ def plan_area_drape(
     # One photo per grid square, shared by its physical and its seen part.
     rects = list({id(t.rect): t.rect for t in plan.tiles}.values())
     photos = dict(zip((id(r) for r in rects), ground.rects(rects), strict=True))
-    done: dict[int, tuple[np.ndarray, np.ndarray | None]] = {}
+
+    # Each photo's own work. The pavement around it is cut out here, one at a time; the image
+    # work then runs several photos at once (it is the longest step of an area build), and a
+    # photo as it was fetched is let go as soon as its turn is over.
+    def finish(job: tuple[Rect, shapely.Geometry | None]):
+        r, local = job
+        img = photos.pop(id(r))
+        if local is not None:
+            img = erase_ghosts(img, r, local)
+            if lawn is not None:
+                img = lawn_fill(img, r, lawn)
+        rgb = summer_colours(img) if ground.o.colours == "summer" else img[..., :3].copy()
+        mask = None
+        if ground.o.detail and local is not None:
+            small = Image.fromarray(img, "RGBA").resize((MASK_PX, MASK_PX), Image.BILINEAR)
+            mask = _mask(np.asarray(small))
+        return rgb, mask
+
+    jobs = []
+    for r in rects:
+        if photos[id(r)] is None:
+            continue
+        local = None
+        if r.u1 - r.u0 < 2.0 * TILE_M:
+            local = shapely.make_valid(clip_box(paved, r.u0 - 8, r.v0 - 8, r.u1 + 8, r.v1 + 8))
+        jobs.append((r, local))
+    done = dict(zip((id(j[0]) for j in jobs), on_threads(finish, jobs), strict=True))
     for t in plan.tiles:
-        img = photos[id(t.rect)]
-        if img is None:
+        if id(t.rect) not in done:
             plan.failed += 1
             continue
-        if id(t.rect) not in done:
-            r = t.rect
-            if r.u1 - r.u0 < 2.0 * TILE_M:
-                local = clip_box(paved, r.u0 - 8, r.v0 - 8, r.u1 + 8, r.v1 + 8)
-                img = erase_ghosts(img, r, shapely.make_valid(local))
-                if lawn is not None:
-                    img = lawn_fill(img, r, lawn)
-            rgb = summer_colours(img) if ground.o.colours == "summer" else img[..., :3].copy()
-            mask = None
-            if ground.o.detail and r.u1 - r.u0 < 2.0 * TILE_M:
-                small = Image.fromarray(img, "RGBA").resize((MASK_PX, MASK_PX), Image.BILINEAR)
-                mask = _mask(np.asarray(small))
-            done[id(t.rect)] = (rgb, mask)
         t.rgb, t.mask = done[id(t.rect)]
     return plan
 
