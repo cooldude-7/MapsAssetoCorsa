@@ -333,7 +333,10 @@ def paint_lines(
     if single.any():
         out.append(PaintLine("yellow", c.copy(), centre_width, single, "centre"))
 
-    # Lane lines between lanes of one direction.
+    # Lane lines between lanes of one direction. None on a residential street's two lanes one
+    # way (beside the planted island at a subdivision's entrance): these are as bare as the rest.
+    bare = urban & (rank <= highway_rank("residential")) & (lanes.n_fwd + lanes.n_bwd <= 2)
+    bare &= (np.zeros(n) if lined is None else np.asarray(lined)) <= 0
     for forward in (True, False):
         count = lanes.n_fwd if forward else lanes.n_bwd
         kmax = int(count.max()) if n else 0
@@ -361,7 +364,8 @@ def paint_lines(
                     ta = bool(set(a.split(";")) <= _TURN_ONLY) if a else False
                     tb = bool(set(b.split(";")) <= _TURN_ONLY) if b else False
                     solid[i] = ta != tb
-            seg = _seg(exists)
+            tagged = np.array([bool(t) and any(t) for t in turns], bool)
+            seg = _seg(exists & ~(bare & ~tagged))
             dashes = np.where(urban[:-1], broken, rural_broken)
             keep = seg & (dashes | _seg(solid))
             if keep.any():

@@ -43,6 +43,7 @@ STUB_M = 9.0
 WORN_M = 60.0  # a passing zone on a country road is longer
 EDGE_M, OUT_M = 0.1, 0.6  # asphalt left beside a line; a line farther out than this is none
 STEP_M = 1.5  # a line that jumps this far aside is still the same one
+CENTRE_STEP_M = 2.5  # ... and there is only one centre line
 
 
 def painted_runs(keep: np.ndarray, s: np.ndarray, gap_m: float = DASH_JOIN_M):
@@ -275,7 +276,8 @@ def _meet(lines: list[PaintLine], s: np.ndarray) -> None:
             if p is q or q.colour != p.colour or abs(s[c] - s[b]) > DASH_JOIN_M:
                 continue
             step = q.offset[c] - p.offset[b]
-            if not 0.05 < abs(step) <= STEP_M or d <= b:
+            most = CENTRE_STEP_M if p.colour == "yellow" else STEP_M
+            if not 0.05 < abs(step) <= most or d <= b:
                 continue
             taken = any(r is not p and r is not q and r.keep[max(b - 3, 0) : c + 3].any()
                         and abs(r.offset[b] - p.offset[b]) < abs(step) for r in lines)  # fmt: skip

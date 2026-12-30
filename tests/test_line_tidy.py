@@ -110,6 +110,8 @@ def test_two_lines_meet_without_a_step():
     assert np.isfinite(at).all()
     assert np.abs(np.diff(at)).max() < 0.1
     assert at[0] == 0.0 and at[-1] == 1.0
+    far = [white(0.0, solid(0, 150), c := "yellow"), white(2.0, solid(150, 300), c)]
+    assert max(abs(p.offset[150] - 1.0) for p in tidy(far, oneway=0)) < 0.05
 
 
 def test_a_line_keeps_to_the_asphalt_where_the_road_narrows():

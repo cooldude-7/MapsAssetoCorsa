@@ -114,6 +114,17 @@ def test_urban_centre_lines_by_class():
     assert len([ln for ln in arterial if ln.role == "lane"]) == 2  # one per direction
 
 
+def test_no_lane_line_on_a_residential_street():
+    n = 60
+    two = road_lanes(np.full(n, 3.6), [WayLanes(2, 0)] * n)
+    assert not _lines(two, n, urban=True, highway="residential", oneway=1)
+    assert _lines(two, n, urban=True, highway="tertiary", oneway=1)
+    marked = {"lane_markings": "yes"}
+    assert _lines(two, n, urban=True, highway="residential", oneway=1, tags=marked)
+    turn = road_lanes(np.full(n, 3.6), [WayLanes(2, 0, ("left", "through"))] * n)
+    assert _lines(turn, n, urban=True, highway="residential", oneway=1)
+
+
 def test_one_way_rural_edges_yellow_left():
     n = 20
     lanes = road_lanes(np.full(n, 3.6), [WayLanes(2, 0)] * n)
