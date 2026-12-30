@@ -35,7 +35,7 @@ TILE_M, TILE_PAD_M = 160.0, 18.0
 DOCK_WIDE_M = 7.0  # wider: a wharf, an island, a barge
 DOCK_LONG_M = 3.0  # shorter: a boat, a buoy, foam
 ANGLES = 60  # directions tried for a dock bar, 3 degrees apart
-BOAT_RES_M = 0.3
+BOAT_RES_M = 0.32
 BOAT_LONG = (6.0, 7.5, 9.0, 11.0, 13.5)
 BOAT_WIDE = 0.33  # beam / length
 BOAT_ANGLES = 24  # over half a turn
@@ -128,8 +128,9 @@ def _solid_on_water(px: np.ndarray, water: np.ndarray) -> np.ndarray:
     nir, lum = px[..., 3], px[..., :3].mean(axis=2)
     if water.sum() < 200:
         return np.zeros(water.shape, bool)
+    green = (nir - px[..., 0]) / (nir + px[..., 0] + 1.0) > 0.2  # branches over the water, reeds
     n0, l0 = float(np.median(nir[water])), float(np.median(lum[water]))
-    return water & (nir > n0 + 28.0) & (lum > l0 + 14.0)
+    return water & (nir > n0 + 28.0) & (lum > l0 + 14.0) & ~green
 
 
 def _longest_run(p: np.ndarray, res: float) -> tuple[float, int, float, float, float]:
@@ -315,9 +316,6 @@ def boats_seen(aerial, zone: shapely.Geometry, *, water: bool = False,
         here = _within(zone, px.shape, ox, oz, res)
         if off is not None and not off.is_empty:
             here &= ~_within(off, px.shape, ox, oz, res)
-        if here.sum() * res * res < 20.0:
-            continue
-        best, what = _fit(lum - float(lum.mean()), res)
         k3 = max(3, round(1.2 / res)) | 1
         light = ndimage.median_filter(lum, k3)
         around = ndimage.percentile_filter(lum[::4, ::4], 30, size=max(3, round(7.0 / res / 4)))
@@ -328,7 +326,17 @@ def boats_seen(aerial, zone: shapely.Geometry, *, water: bool = False,
         lit = (light > (BOAT_LIGHT_WATER if water else BOAT_LIGHT)) & (light > around + BOAT_STEP)
         if water:  # new planks are as light as a boat, and yellow
             lit &= ndimage.median_filter(px[..., 0] - px[..., 2], k3) < 24.0
-        ok = here & (best > least) & (lit | (cover > BOAT_BLUE))
+        maybe = here & (lit | (cover > BOAT_BLUE))
+        if maybe.sum() * res * res < 6.0:
+            continue
+        # The slow part only round the places that may be a boat's middle.
+        pad = math.ceil((max(BOAT_LONG) / 2 + 1.0) / res)
+        rr, cc = (np.flatnonzero(maybe.any(axis=ax)) for ax in (1, 0))
+        cut = (slice(max(rr[0] - pad, 0), rr[-1] + pad), slice(max(cc[0] - pad, 0), cc[-1] + pad))
+        best = np.full(lum.shape, -1.0, np.float32)
+        what = np.zeros(lum.shape, np.int32)
+        best[cut], what[cut] = _fit(lum[cut] - float(lum[cut].mean()), res)
+        ok = maybe & (best > least)
         ok &= best >= ndimage.maximum_filter(best, 5)
         rows, cols = np.nonzero(ok)
         got: list[tuple[SeenBoat, shapely.Polygon]] = []
@@ -344,8 +352,11 @@ def boats_seen(aerial, zone: shapely.Geometry, *, water: bool = False,
             rgb = tuple(int(v) for v in np.median(win.reshape(-1, 3), axis=0))
             got.append((SeenBoat(x, z, t, long, rgb, float(best[r, c])), slim))
         out += [b for b, _ in got if core.contains(shapely.Point(b.x, b.z))]
-    if water or not out:
-        return out
-    at = np.array([[b.x, b.z] for b in out])
-    near = np.array([len(q) - 1 for q in cKDTree(at).query_ball_point(at, YARD_M)])
-    return [b for b, n in zip(out, near.tolist(), strict=True) if n >= YARD_BOATS]
+    while not water and out:
+        at = np.array([[b.x, b.z] for b in out])
+        near = [len(q) - 1 for q in cKDTree(at).query_ball_point(at, YARD_M)]
+        keep = [b for b, n in zip(out, near, strict=True) if n >= YARD_BOATS]
+        if len(keep) == len(out):
+            break
+        out = keep
+    return out
