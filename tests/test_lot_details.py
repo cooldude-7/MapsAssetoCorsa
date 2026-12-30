@@ -15,14 +15,17 @@ from driftmaps.geometry.place_props import PropSet
 class LotPhoto:
     """Asphalt with cars (light rectangles): `cars` are (x0, z0, x1, z1) boxes."""
 
-    def __init__(self, cars=()):
+    def __init__(self, cars=(), lines=(), paint=(176, 176, 173, 115)):
         self.cars = [shapely.box(*c) for c in cars]
+        self.lines, self.paint = [shapely.box(*c) for c in lines], paint
 
     def square(self, x0, z0, size, px):
         c = x0 + (np.arange(px) + 0.5) * size / px
         r = z0 + (np.arange(px) + 0.5) * size / px
         gx, gz = np.meshgrid(c, r)
         out = np.tile(np.array([125, 125, 122, 110], np.uint8), (px, px, 1))
+        for line in self.lines:
+            out[shapely.contains_xy(line, gx, gz)] = self.paint
         for car in self.cars:
             out[shapely.contains_xy(car, gx, gz)] = (230, 230, 228, 120)
         return out
@@ -78,6 +81,16 @@ def test_the_photo_tells_which_stalls_have_a_car():
     assert [i for i, v in enumerate(seen) if v] == [0, 3, 4, 9]
     assert photo.stall_cars(None, lot, stalls) is None
     assert photo.stall_cars(LotPhoto(), lot, []) == []
+
+
+def test_the_photo_tells_yellow_lines_from_white():
+    lot = shapely.box(0, 0, 60, 40)
+    lines = [(x, z, x + 0.3, z + 5.6) for x in np.arange(4, 56, 2.7) for z in (2, 14, 26)]
+    cars = [(10, 2.5, 11.8, 7.0), (20.8, 14.5, 22.6, 19.0)]
+    assert photo.line_colour(LotPhoto(cars, lines), lot) == "white"
+    assert photo.line_colour(LotPhoto(cars, lines, (188, 178, 108, 110)), lot) == "yellow"
+    assert photo.line_colour(LotPhoto(cars), lot) is None  # cars are no lines
+    assert photo.line_colour(None, lot) is None
 
 
 def test_the_photo_finds_lone_cars_on_unmapped_pavement():

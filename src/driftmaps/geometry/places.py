@@ -28,7 +28,9 @@ water).
   along the `service=parking_aisle` ways, curbs around mapped islands (inner rings). A lot
   of `ROWS_MIN_M2` or more with no mapped aisle gets straight rows (`place_layouts.lot_aisles`)
   in the direction the photo's cars and lines show (`place_photo.aisle_direction`), else along
-  its long side. Long rows end in curbed grass islands, light poles stand at the back of the
+  its long side. The lines are yellow where the photo shows yellow ones
+  (`place_photo.line_colour`), else white. Long rows end in curbed grass islands, light
+  poles stand at the back of the
   stalls and big lots have cart corrals (`geometry.lot_details`). Per stall, whether the
   photo shows a car in it (`PlacesBuild.stall_cars`, for `geometry.parked_cars`). The
   pavement the photo shows around the lots (the lanes between a plaza's lots, unmapped rows)
@@ -150,6 +152,7 @@ MATERIALS: dict[str, tuple[str, str, str]] = {
     "gravel": ("gravel", "gravel", "build"),
     "grass": ("grass", "grass", "build"),
     "paint": ("paint_white", "paint_white", "build"),
+    "paint_yellow": ("paint_yellow", "paint_yellow", "build"),
     "hidden": ("wall_hidden", "wall_hidden", "build"),
 }
 
@@ -477,13 +480,14 @@ class _Planner:
             self.taken.append(geom)
         return g
 
-    def lines(self, geom, clip: shapely.Geometry | None = None, lift: float = 0.0) -> None:
+    def lines(self, geom, clip: shapely.Geometry | None = None, lift: float = 0.0,
+              material: str = "paint") -> None:  # fmt: skip
         if geom is None or geom.is_empty:
             return
         g = geom.intersection(clip) if clip is not None else geom
         g = g.difference(self.keep) if not self.keep.is_empty else g
         uv = lambda xz: np.full((len(xz), 2), 0.5)  # noqa: E731 - solid paint
-        self.emit(self.drape.mesh(g, self.o.lift_m + self.o.line_lift_m + lift, uv), "paint",
+        self.emit(self.drape.mesh(g, self.o.lift_m + self.o.line_lift_m + lift, uv), material,
                   "lines")  # fmt: skip
 
     def finish(self) -> PlacesBuild:
@@ -796,7 +800,9 @@ class _Planner:
             if mine:
                 first = len(self.out.stall_rects)
                 ln, n = lay.parking_stalls(poly, mine, off, self.out.stall_rects)
-                self.lines(ln, g.buffer(0.05))
+                yellow = photo.line_colour(self.ctx.aerial, poly) == "yellow"
+                self.out.built["parking:yellow_lines"] += yellow
+                self.lines(ln, g.buffer(0.05), material="paint_yellow" if yellow else "paint")
                 self.out.stalls += n
                 self.lot_stalls.append((first, len(self.out.stall_rects)))
                 seen = photo.stall_cars(self.ctx.aerial, poly, self.out.stall_rects[first:])

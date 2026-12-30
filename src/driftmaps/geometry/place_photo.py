@@ -328,6 +328,39 @@ def _odd(p: Patch) -> np.ndarray:
     return odd & ~classes(p.px)["veg"]
 
 
+def line_colour(aerial, lot: shapely.Geometry, res: float = 0.3) -> str | None:
+    """"yellow" or "white": the paint of the stall lines the photo shows in a lot (both are
+    common in Ontario's private lots), None when it does not say. Thin marks only (a car is
+    no line): yellower than the asphalt around them and a little lighter, against much
+    lighter and no yellower."""
+    if aerial is None or lot.is_empty:
+        return None
+    c = lot.representative_point()
+    win = lot.intersection(shapely.box(c.x - 60.0, c.y - 60.0, c.x + 60.0, c.y + 60.0))
+    p = patch(aerial, win, 0.0, res)
+    if p is None or min(p.px.shape[:2]) < 24:
+        return None
+    rgb = p.px[..., :3]
+    lum = rgb.mean(axis=2)
+    yel = 0.5 * (rgb[..., 0] + rgb[..., 1]) - rgb[..., 2]
+    k = max(1, int(round(1.2 / p.res)))
+
+    def over(a: np.ndarray) -> np.ndarray:  # above the median of about 13 m around
+        med = ndimage.median_filter(a[::k, ::k], size=11, mode="nearest")
+        return a - np.kron(med, np.ones((k, k), np.float32))[: a.shape[0], : a.shape[1]]
+
+    dl, dy = over(lum), over(yel)
+    inside = p.inside(lot)
+    marks = []
+    for m in ((dy > 12.0) & (dl > 4.0) & (dl < 45.0), (dl > 25.0) & (dl < 70.0) & (dy < 5.0)):
+        m &= inside
+        marks.append(int((m & ~ndimage.binary_opening(m, iterations=1)).sum()))
+    yellow, white = marks
+    if inside.sum() < 400 or max(yellow, white) < 0.004 * inside.sum():
+        return None
+    return "yellow" if yellow > 0.45 * white else "white"
+
+
 CAR_M2 = (4.5, 13.0)  # a car from above
 CAR_LONG_M = (3.2, 6.2)
 CAR_WIDE_M = (1.3, 2.7)
