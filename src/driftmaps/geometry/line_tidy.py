@@ -308,34 +308,39 @@ def _meet(lines: list[PaintLine], s: np.ndarray) -> None:
     yellow line goes as one."""
     runs = [(p, a, b) for p in lines if p.colour != "green" for a, b in painted_runs(p.keep, s)]
 
-    def twin(p: PaintLine, k: int) -> PaintLine | None:
-        near = slice(max(k - 3, 0), k + 3)
+    def twin(p: PaintLine, k: int, near: slice) -> PaintLine | None:
         return next((r for r in lines if r is not p and p.colour == r.colour == "yellow"
-                     and abs(r.offset[k] - p.offset[k]) < TWIN_M and r.keep[near].any()
-                     and p.keep[near].any()), None)  # fmt: skip
+                     and abs(r.offset[k] - p.offset[k]) < TWIN_M and r.keep[near].any()), None)
 
-    moves: dict[tuple, tuple] = {}  # an end and the shifts asked of it
+    found = []
     for p, a, b in runs:
         for q, c, d in runs:
             if p is q or q.colour != p.colour or abs(s[c] - s[b]) > DASH_JOIN_M:
                 continue
-            p2, q2 = twin(p, b), twin(q, c)
+            p2, q2 = twin(p, b, slice(max(b - 3, a), b)), twin(q, c, slice(c, min(c + 3, d)))
+            p2, q2 = None if p2 is q else p2, None if q2 is p else q2
             step = q.offset[c] - p.offset[b]
             step += 0.0 if q2 is None else 0.5 * (q2.offset[c] - q.offset[c])
             step -= 0.0 if p2 is None else 0.5 * (p2.offset[b] - p.offset[b])
             most = CENTRE_STEP_M if p.colour == "yellow" else STEP_M
             if not 0.05 < abs(step) <= most or d <= b:
                 continue
-            between = [r for r in lines if all(r is not x for x in (p, q, p2, q2))]
-            near = slice(max(b - 3, 0), c + 3)
-            taken = any(
-                r.keep[near].any() and abs(r.offset[b] - p.offset[b]) < abs(step) for r in between
-            )
+            taken = False
+            for r in lines:
+                aside = float(r.offset[b] - p.offset[b])
+                if any(r is x for x in (p, q, p2, q2)) or not abs(aside) < abs(step):
+                    continue
+                if r.colour == p.colour or aside * step > 0:
+                    taken |= bool(r.keep[max(b - 3, 0) : c + 3].any())
             if not taken:
-                for x, far, at, by in ((p, a, b, 0.5 * step), (q, d, c, -0.5 * step)):
-                    moves.setdefault((id(x), far, at), (x, []))[1].append(by)
-    for (_, far, at), (p, shifts) in moves.items():
-        by = float(np.mean(shifts))
+                found.append((step, (p, a, b), (q, d, c)))
+    moves: dict[tuple, tuple] = {}  # an end goes to the nearest start (or to a pair's middle)
+    for step, one, two in sorted(found, key=lambda f: abs(f[0])):
+        ends = [((id(x), far, at), x, by) for (x, far, at), by in ((one, step), (two, -step))]
+        if all(abs(moves.get(k, (x, by))[1] - by) < 0.01 for k, x, by in ends):
+            moves.update({k: (x, by) for k, x, by in ends})
+    for (_, far, at), (p, by) in moves.items():
+        by = 0.5 * by
         reach = min(max(EASE_M, 30.0 * abs(by)), max(abs(s[far] - s[at]), 1.0))
         behind = (s - s[at]) * np.sign(s[far] - s[at])
         t = np.clip(1.0 - behind / reach, 0.0, 1.0)
