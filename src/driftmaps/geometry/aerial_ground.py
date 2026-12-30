@@ -664,7 +664,9 @@ def roof_styles(
     buildings: Sequence, ground: AerialGround, palette: dict[str, np.ndarray]
 ) -> dict[str, int]:
     """Set each building's `roof_style` to the palette style nearest its photo colour
-    (module notes). `palette`: pitched roof style -> mean sRGB colour. Returns counts."""
+    (module notes). `palette`: roof style -> mean sRGB colour; flat roofs choose among the
+    membranes and gravel (`flat_*`), the others among shingles and metal. Trees over a roof and
+    the shadow of its parapet, its units or a taller neighbour do not count. Returns counts."""
     import shapely
 
     stats = {"sampled": 0, "changed": 0, "no_photo": 0}
@@ -672,8 +674,6 @@ def roof_styles(
     cols = np.array([palette[n] for n in names], float)
     pts_all, owner = [], []
     for k, b in enumerate(buildings):
-        if b.roof_style == "flat_membrane":
-            continue
         poly = b.polygon.buffer(-1.0)
         if poly.is_empty or poly.area < 2.0:
             continue
@@ -690,20 +690,30 @@ def roof_styles(
     pts, own = np.concatenate(pts_all), np.concatenate(owner)
     px = ground.sample(pts)
     for k in np.unique(own):
-        v = px[own == k][:, :3]
+        v = px[own == k]
         v = v[np.all(np.isfinite(v), axis=1)]
         if len(v) < 4:
             stats["no_photo"] += 1
             continue
-        med = np.median(v, axis=0)
-        off = np.linalg.norm(cols - med, axis=1)
         b = buildings[k]
+        bare = _ndvi(v) < 0.12
+        v = v[bare][:, :3] if bare.sum() >= max(4, 0.15 * len(v)) else v[:, :3]
+        lum = v.mean(axis=1)
+        lit = lum >= 0.62 * np.percentile(lum, 85)  # a shadow is less than half as bright
+        med = np.median(v[lit], axis=0)
+        flat = b.roof_style.startswith("flat")
+        off = np.linalg.norm(cols - med, axis=1)
+        off = off + np.array([1e6 * (n.startswith("flat") != flat) for n in names])
         if getattr(b, "town", False) and getattr(b, "category", "") in ("house", "townhouse"):
             off = off + np.array([1e3 * n.startswith("metal") for n in names])  # shingles only
+        if off.min() >= 1e6:
+            continue
         best = names[int(np.argmin(off))]
         stats["sampled"] += 1
         if best != buildings[k].roof_style:
             buildings[k].roof_style = best
+            for part in getattr(b, "levels", ()):
+                part.roof_style = best
             buildings[k].mesh = None  # made for the byte budget with the old roof colour
             stats["changed"] += 1
     return stats

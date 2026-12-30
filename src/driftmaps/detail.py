@@ -33,7 +33,7 @@ __all__ = [
 
 LEVELS = ("normal", "high", "max")
 
-_WALL_PX = {"normal": 1024, "high": 2048, "max": 2048}
+_WALL_PX = {"normal": 2048, "high": 2048, "max": 2048}
 _HOUSES_M = {"normal": 300.0, "high": 400.0, "max": 500.0}
 _HOUSE_BYTES = {"normal": 14_000_000, "high": 40_000_000, "max": 80_000_000}
 _AREA_SHARE = {"normal": 1.0, "high": 1.5, "max": 2.5}  # free roam has a bigger budget already

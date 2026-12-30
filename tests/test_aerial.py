@@ -240,6 +240,25 @@ def test_roof_colour_from_the_photo():
     assert stats == {"sampled": 1, "changed": 1, "no_photo": 0}
 
 
+def test_flat_roof_colour_without_trees_and_shadow():
+    poly = shapely.box(10.0, 10.0, 30.0, 26.0)
+
+    def fn(xz):  # a white roof: a tree over the west third, a tower's shadow over the next
+        third = (xz[:, :1] - 10.0) / 20.0
+        return np.where(third < 0.3, [60, 90, 50, 200],
+                        np.where(third < 0.6, [70, 72, 80, 75], [214, 214, 210, 205]))  # fmt: skip
+
+    part = SimpleNamespace(roof_style="flat_membrane")
+    b = SimpleNamespace(roof_style="flat_membrane", polygon=poly, levels=(part,), mesh=1)
+    pitched = SimpleNamespace(roof_style="shingle_grey", polygon=poly)
+    palette = {"flat_membrane": np.array([120, 120, 120]), "flat_white": np.array([205, 205, 200]),
+               "flat_dark": np.array([70, 70, 72]), "shingle_grey": np.array([120, 120, 118]),
+               "metal_grey": np.array([170, 172, 172])}  # fmt: skip
+    ag.roof_styles([b, pitched], FakeGround(fn), palette)
+    assert b.roof_style == part.roof_style == "flat_white"
+    assert pitched.roof_style == "metal_grey"  # never a flat roof's membrane
+
+
 def test_drape_bands_tiles_and_uvs():
     x, z = np.meshgrid(np.arange(-300.0, 301.0, 10.0), np.arange(-300.0, 301.0, 10.0))
     pts = np.stack([x.ravel(), z.ravel()], 1)
