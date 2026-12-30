@@ -461,6 +461,7 @@ class _Planner:
         self.taken: list[shapely.Geometry] = []
         self.props = PropSet(ctx.ground)
         self.keep = ctx.paved.buffer(0.3) if not ctx.paved.is_empty else ctx.paved
+        self.road = ctx.paved.buffer(0.01) if not ctx.paved.is_empty else ctx.paved
         self.route = shapely.LineString(ctx.route_xz)
         self.lots: list[shapely.Geometry] = []  # asphalt lots built
         self.beds: list[shapely.Polygon] = []  # planted islands
@@ -486,10 +487,12 @@ class _Planner:
             return
         self.groups.setdefault((group, material, self._cell(mesh)), []).append(mesh)
 
-    def free(self, geom: shapely.Geometry) -> shapely.Geometry:
-        g = geom
-        if not self.keep.is_empty:
-            g = g.difference(self.keep)
+    def free(self, geom: shapely.Geometry, tight: bool = False) -> shapely.Geometry:
+        """`geom` off the roads and off what is built; `tight`: right up to the road's edge (a
+        plaza's pavement)."""
+        g, keep = geom, self.road if tight else self.keep
+        if not keep.is_empty:
+            g = g.difference(keep)
         if self.taken:
             g = g.difference(shapely.union_all(self.taken))
         return g
@@ -792,7 +795,7 @@ class _Planner:
         s = a.tags.get("surface", "")
         mat = "gravel" if s in GRAVEL_SURFACES else "asphalt"
         drivable = a.id in self.ctx.reachable
-        g = self.free(poly)
+        g = self.free(poly, tight=True)
         if g.is_empty:
             return
         tile = 16.0 if mat == "asphalt" else 2.0
@@ -825,9 +828,9 @@ class _Planner:
                 if mine:
                     self.out.built["parking:rows_by_photo" if along is not None
                                    else "parking:rows_by_shape"] += 1  # fmt: skip
-                if not self.keep.is_empty:
-                    road = self.keep.intersection(poly.envelope)
-                    off = road if off is None else shapely.union(off, road)
+            if mine and not self.keep.is_empty:
+                road = self.keep.intersection(poly.envelope)
+                off = road if off is None else shapely.union(off, road)
             if mine:
                 first = len(self.out.stall_rects)
                 ln, n = lay.parking_stalls(poly, mine, off, self.out.stall_rects)
@@ -925,7 +928,7 @@ class _Planner:
             if fr is not None and fr["veg"] > 0.6 and fr["pave"] < 0.2:
                 self.out.skipped["lane:green_in_photo"] += 1
                 continue
-            g = shapely.union_all([p for p in _polys(self.free(area)) if p.area > 0.5])
+            g = shapely.union_all([p for p in _polys(self.free(area, tight=True)) if p.area > 0.5])
             if g.is_empty:
                 continue
             mat = "gravel" if ln.tags.get("surface") in GRAVEL_SURFACES else "asphalt"
@@ -1152,12 +1155,18 @@ class _Planner:
 
         if d.menu is not None:
             p, going = d.menu
-            at = beside(p, going, 0.9)
-            if not solid.intersects(shapely.Point(at).buffer(0.7)):
+            to_lane = -np.array([-going[1], going[0]]) * d.side
+            # turned towards the car that drives up; along the lane where that is too tight
+            for more, turn in ((0.9, 0.6), (0.5, 0.0)):
+                at = beside(p, going, more)
+                face = to_lane * math.sqrt(1.0 - turn * turn) - going * turn
+                r = np.array([-face[1], face[0]]) * 1.05
+                if not solid.intersects(shapely.LineString([at - r, at + r]).buffer(0.15)):
+                    break
+            else:
+                at = None
+            if at is not None:
                 y = self.props._y(at)
-                # turned towards the car that drives up
-                face = -going * 0.6 - np.array([-going[1], going[0]]) * d.side * 0.8
-                face = face / np.linalg.norm(face)
                 self.props.block(np.array([at[0], y + 0.35, at[1]]), (0.5, 0.8, 0.3), face, "dark")
                 self.props.block(np.array([at[0], y + 1.45, at[1]]), (2.1, 1.6, 0.18), face,
                                  "dark")  # fmt: skip
@@ -1202,7 +1211,7 @@ class _Planner:
         zone = zone.intersection(built.buffer(PLAZA_REACH_M, quad_segs=2))
         if not self.blds.is_empty:
             zone = zone.difference(self.blds.buffer(0.3, quad_segs=1))
-        zone = self.free(zone)
+        zone = self.free(zone, tight=True)
         reach = built.buffer(1.5, quad_segs=2)
         shapely.prepare(reach)
         n = 0
@@ -1247,7 +1256,7 @@ class _Planner:
     def fill_gaps(self, near: shapely.Geometry) -> None:
         """Scraps of photo left between the pieces of a plaza's pavement are pavement too, if
         they are not planted."""
-        solid = shapely.union_all([*self.taken, self.keep])
+        solid = shapely.union_all([*self.taken, self.road])
         if not self.blds.is_empty:
             solid = shapely.union(solid, self.blds)
         paved = shapely.union_all(self.paving) if self.paving else shapely.Polygon()
@@ -1256,7 +1265,7 @@ class _Planner:
             closed = closed.buffer(r, join_style="mitre")
         holes = [shapely.Polygon(r) for p in _polys(solid) for r in p.interiors]
         closed = shapely.union_all([closed, *(h for h in holes if h.area < GAP_FILL_M2)])
-        gaps = self.free(closed.difference(solid).intersection(near.buffer(8.0)))
+        gaps = self.free(closed.difference(solid).intersection(near.buffer(8.0)), tight=True)
         beds = shapely.union_all(self.beds) if self.beds else shapely.Polygon()
         found = []
         for g in _polys(gaps):

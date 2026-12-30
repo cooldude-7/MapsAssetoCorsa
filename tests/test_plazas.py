@@ -14,6 +14,9 @@ from driftmaps.ac.plaza_textures import FACES, plaza_atlas, text_cells
 from driftmaps.geo import plaza_osm as po
 from driftmaps.geometry import place_photo as photo
 from driftmaps.geometry import plazas as pz
+from driftmaps.geometry.network import NetWay, NetworkOptions, build_driveways, build_network
+from driftmaps.geometry.road import RoadModel
+from driftmaps.geometry.streetscape import section_width
 
 STREET = shapely.box(-200, -6, 200, 6)  # a street along X
 SECTION = shapely.box(-200, -10, 200, 10)  # with its sidewalks
@@ -209,3 +212,144 @@ def test_the_photo_shows_islands_symbols_and_bars():
     assert bar.centroid.x == pytest.approx(24.0, abs=0.3) and bar.area < 16.0
     assert photo.planted(None, lot) == []
     assert photo.paint_seen(None, lot).yellow == []
+
+
+def _network(bare=None):
+    """A curbed street along X and a service road off it at x = 100."""
+    n = 201
+    centre = np.stack([np.arange(n, dtype=float), np.zeros(n), np.zeros(n)], axis=1)
+    model = RoadModel(s=np.arange(n, dtype=float), centre=centre, half_width=np.full(n, 4.0),
+                      shoulder=np.full(n, float(section_width(1.5))), centre_line=True,
+                      bridge=np.zeros(n, bool))  # fmt: skip
+    xz = np.stack([np.linspace(0, 200, 21), np.zeros(21)], 1)
+    side = np.array([[100.0, 0.0], [100.0, 60.0], [100.0, 120.0]])
+    ways = [NetWay(1, tuple(range(1, 22)), xz, {"highway": "tertiary"}),
+            NetWay(2, (11, 100, 101), side, {"highway": "service"})]  # fmt: skip
+
+    class Ctx:
+        def urban(self, xz, tags, hw=4.0, s=None):
+            return np.ones(len(np.asarray(xz).reshape(-1, 2)), bool)
+
+    return build_network(
+        model, ways, route_nodes=list(range(1, 22)),
+        route_segments={(a, a + 1) for a in range(1, 21)}, route_highway=["tertiary"] * n,
+        dtm=lambda p: np.zeros(len(p)), options=NetworkOptions(radius_m=120.0), urban=Ctx(),
+        route_urban=np.ones(n, bool), bare=bare,
+    )  # fmt: skip
+
+
+def test_a_plazas_own_road_has_no_boulevard():
+    grass = _network().urban_bands["boulevard"].intersection(shapely.box(90, 40, 110, 110))
+    assert grass.area > 50.0
+    net = _network(lambda xz, half: True)
+    assert not net.side_roads[0].urban.any()
+    deep = shapely.box(90, 40, 110, 110)
+    assert net.urban_bands["boulevard"].intersection(deep).area == 0.0
+
+
+def test_bare_sides_reads_the_photo():
+    class Street:
+        def square(self, x0, z0, size, px):
+            z = z0 + (np.arange(px) + 0.5) * size / px
+            out = np.empty((px, px, 4), np.float32)
+            out[:] = (128, 128, 124, 112)
+            out[z > 3.0] = (100, 115, 80, 190)  # lawn on one side
+            return out
+
+    bare = pz.bare_sides(Street())
+    along = np.array([[0.0, 0.0], [80.0, 0.0]])
+    assert not bare(along, np.array([3.0, 3.0]))
+    assert bare(along - [0.0, 12.0], np.array([3.0, 3.0]))
+    assert not pz.bare_sides(None)(along, np.array([3.0]))
+
+
+def test_the_curb_drops_at_a_lots_entrance():
+    net = _network()
+
+    def flat(xz):
+        return np.zeros(len(np.asarray(xz).reshape(-1, 2)))
+
+    mouth = shapely.box(50, 3.5, 57, 10)  # off the route, whose own section is lowered
+    assert not net.masks.cut_right.any() if net.masks.cut_right is not None else True
+    build_driveways(net, [], flat, NetworkOptions(radius_m=120.0), mouths=[mouth])
+    cut = net.masks.cut_right if net.masks.cut_right is not None else np.zeros(1, bool)
+    other = net.masks.cut_left if net.masks.cut_left is not None else np.zeros(1, bool)
+    on = np.flatnonzero(cut if cut.any() else other)
+    assert len(on) and 48 <= on.min() <= 52 and 54 <= on.max() <= 58
+    assert not (cut.any() and other.any())
+
+
+def test_the_ground_behind_an_entrance_is_no_step():
+    from scipy.spatial import Delaunay
+
+    from driftmaps.geometry.terrain import Terrain
+
+    x, z = np.meshgrid(np.arange(-30.0, 31.0, 2.0), np.arange(10.0, 61.0, 2.0))
+    pts = np.stack([x.ravel(), z.ravel()], axis=1)
+    edge = pts[:, 1] == 10.0
+    tri = Delaunay(pts)
+    y = np.where(edge, 0.0, -0.8)  # a drop right behind the sidewalk
+    t = Terrain(pts, y, tri.simplices, np.ones(len(tri.simplices), bool),
+                np.zeros(len(tri.simplices), bool), np.zeros((len(pts), 3)), edge, tri,
+                np.ones(len(tri.simplices), bool))  # fmt: skip
+    lanes = pz.plaza_lanes([AISLE], [LOT])
+    plan = pz.PlazaPlan(lanes=lanes)
+    plan.doors = pz.entrances(lanes, STREET, SECTION)
+    out = pz.ease_ground(t, plan)
+    h = out.height_at(np.array([[0.0, 10.0], [0.0, 12.0], [0.0, 14.0], [0.0, 30.0], [28.0, 12.0]]))
+    assert h[1] == pytest.approx(-0.2, abs=0.05) and h[2] == pytest.approx(-0.4, abs=0.05)
+    assert h[0] == 0.0 and h[3] == pytest.approx(-0.8) and h[4] == pytest.approx(-0.8)
+    assert pz.ease_ground(t, pz.PlazaPlan()) is t
+
+
+def test_a_plaza_is_built_and_named():
+    """Lanes, arrows, bars, signs and a drive-through through `plan_places`."""
+    from scipy.spatial import Delaunay
+
+    from driftmaps.ac.model import Texture
+    from driftmaps.ac.scene import Scene
+    from driftmaps.geo.places import Places
+    from driftmaps.geo.project import LocalProjection
+    from driftmaps.geometry.places import PlaceContext, add_places, plan_places
+    from driftmaps.geometry.terrain import Terrain
+
+    x, z = np.meshgrid(np.arange(-150.0, 151.0, 10.0), np.arange(-150.0, 151.0, 10.0))
+    pts = np.stack([x.ravel(), z.ravel()], axis=1)
+    tri = Delaunay(pts)
+    n = len(tri.simplices)
+    ground = Terrain(pts, np.zeros(len(pts)), tri.simplices[:, [0, 2, 1]], np.ones(n, bool),
+                     np.zeros(n, bool), np.tile([0.0, 1.0, 0.0], (len(pts), 1)),
+                     np.zeros(len(pts), bool), tri, np.ones(n, bool))  # fmt: skip
+    ways = [_way(1, [(0, 0), (0, 85)], service="parking_aisle"),
+            _way(2, [(0, 30), (40, 30), (40, 80), (0, 80)], service="drive-through")]  # fmt: skip
+    lanes = pz.plaza_lanes(ways, [])
+    plan = pz.PlazaPlan(lanes=lanes, zone=shapely.box(-60, 8, 60, 90), section=SECTION)
+    plan.doors = pz.entrances(lanes, STREET, SECTION)
+    plan.door_rank = [3] * len(plan.doors)
+    plan.stops = pz.stop_marks(lanes, [], plan.doors)
+    plan.fuel = [(np.array([10.0, 20.0]), "Fuel", False)]
+    plan.things = [("crossing", np.array([[-3.3, 50.0], [3.3, 50.0]]), {"crossing": "marked"})]
+    house = shapely.box(8, 38, 37, 72)
+    shops = tuple((np.array([12.0 + 5 * k, 50.0]), f"Shop {k}", {}) for k in range(5))
+    ctx = PlaceContext(
+        projection=LocalProjection(43.0, -79.0), terrain=ground,
+        ground=lambda p: np.zeros(len(np.asarray(p).reshape(-1, 2))),
+        route_xz=np.array([[-150.0, 0.0], [150.0, 0.0]]), paved=SECTION, plaza=plan,
+        buildings=[shapely.get_coordinates(house)[:4]], stores=[pz.Store(house, shops)],
+    )  # fmt: skip
+    out = plan_places(Places(), ctx)
+    b = out.built
+    assert b["parking:lanes"] == 2 and b["plaza:arrow"] >= 1 and b["plaza:stop_bar"] == 1
+    assert b["plaza:crosswalk"] == 1 and b["plaza:pylon"] == 1 and b["plaza:price_sign"] == 1
+    assert b["drive_through"] == b["drive_through:menu"] == b["drive_through:clearance"] == 1
+    assert {"Shop 0", "Shop 4", "=Fuel"} <= set(out.texts)
+    # a car can drive on it from the street on: no step at the edge, no prop in the way
+    road = [m.mesh for m in out.meshes if m.name.startswith("1ROAD_places")]
+    edge = np.concatenate([m.positions[np.abs(m.positions[:, 2] - 10.0) < 0.02] for m in road])
+    assert len(edge) and edge[:, 1].max() < 0.02
+    walls = [m.mesh.positions[:, [0, 2]] for m in out.meshes if m.name.startswith("1WALL")]
+    lane = shapely.union_all([ln.line.buffer(1.2) for ln in lanes])
+    assert not shapely.contains_xy(lane, np.concatenate(walls)).any()
+    scene = Scene("t", lambda name: Texture(name, b"x"))
+    add_places(scene, out, ".png", lambda mesh, name, material, key, **kw: None)
+    assert any(t.startswith("dm_plaza") for t in scene.textures)
