@@ -300,9 +300,9 @@ def _arrow(at: np.ndarray, d: np.ndarray, length: float = 3.0) -> shapely.Polygo
 
 
 def lane_arrows(lane: Lane) -> list[shapely.Polygon]:
-    """Arrows along a one-way lane, the first soon after its start."""
+    """Arrows along a lane mapped as one-way, the first soon after its start."""
     line = lane.line
-    if not lane.oneway or line.length < 12.0:
+    if not lane.oneway or "oneway" not in lane.tags or line.length < 12.0:
         return []
     k = max(1, round((line.length - 8.0) / ARROW_EVERY_M))
     out = []
@@ -535,7 +535,7 @@ class DriveThrough:
     window: tuple[np.ndarray, np.ndarray]
     menu: tuple[np.ndarray, np.ndarray] | None
     bar: tuple[np.ndarray, np.ndarray] | None
-    side: float  # +1: the building is on the right of the lane (else -1, the usual left)
+    side: float  # -1: the building is on the left of the lane, the driver's side (+1: right)
     width: float
 
 
@@ -564,26 +564,18 @@ def joined_drive_throughs(lanes: Sequence[Lane]) -> list[Lane]:
 
 def drive_through(lane: Lane, buildings: Sequence[shapely.Geometry]) -> DriveThrough | None:
     """The window, menu board and clearance bar of a drive-through lane; None where it passes
-    no building. The window is on the last long stretch beside the building."""
+    no building on the driver's side (the left). A lane mapped without a direction is taken
+    the way round that has the building there. The window is late on the stretch beside it."""
+    if lane.line.length < 12.0 or not len(buildings):
+        return None
+    found = _window(lane.line, buildings)
     line = lane.line
-    if line.length < 12.0 or not len(buildings):
+    if found is None and lane.tags.get("oneway", "no") == "no":
+        line = shapely.reverse(lane.line)
+        found = _window(line, buildings)
+    if found is None:
         return None
-    s = np.arange(1.0, line.length - 1.0, 1.0)
-    at = np.array([line.interpolate(x).coords[0] for x in s])
-    best = None
-    for b in buildings:
-        d = shapely.distance(b, shapely.points(at))
-        near = np.flatnonzero(d < WINDOW_REACH_M)
-        if len(near) >= 3 and (best is None or len(near) > len(best[1])):
-            best = (b, near, d)
-    if best is None:
-        return None
-    b, near, d = best
-    # Straightest and closest, late in the lane: past the menu board, before the way out.
-    late = near[s[near] >= s[near[0]] + 0.6 * (s[near[-1]] - s[near[0]])]
-    k = int(late[np.argmin(d[late] + 0.02 * np.abs(late - late.mean()))])
-    wall = np.asarray(nearest_points(b.boundary, shapely.Point(at[k]))[0].coords[0])
-    normal = _unit(at[k] - wall)
+    s0, wall, normal = found
 
     def spot(x: float) -> tuple[np.ndarray, np.ndarray] | None:
         if not 2.0 <= x <= line.length - 2.0:
@@ -591,14 +583,37 @@ def drive_through(lane: Lane, buildings: Sequence[shapely.Geometry]) -> DriveThr
         a, e = (np.asarray(line.interpolate(x + o).coords[0]) for o in (-1.0, 1.0))
         return np.asarray(line.interpolate(x).coords[0]), _unit(e - a)
 
-    here = spot(float(np.clip(s[k], 2.0, line.length - 2.0)))
-    going = here[1]
-    right = np.array([-going[1], going[0]])
-    side = 1.0 if (wall - at[k]) @ right > 0 else -1.0
-    menu_s = s[k] - MENU_BEFORE_M
+    menu_s = s0 - MENU_BEFORE_M
     menu = spot(menu_s)
-    return DriveThrough((wall, normal), menu, spot(menu_s - BAR_BEFORE_M) if menu else None, side,
+    return DriveThrough((wall, normal), menu, spot(menu_s - BAR_BEFORE_M) if menu else None, -1.0,
                         lane.width)  # fmt: skip
+
+
+def _window(line: shapely.LineString, buildings: Sequence[shapely.Geometry]):
+    """(metres along the lane, point on the wall, the wall's way out) of the pick-up window."""
+    best = None
+    for b in buildings:
+        near = []
+        for x in np.arange(1.0, line.length - 1.0, 1.0):
+            p = line.interpolate(x)
+            d = b.distance(p)
+            if not 0.3 < d < WINDOW_REACH_M:  # inside: the lane runs under a roof
+                continue
+            at = np.asarray(p.coords[0])
+            wall = np.asarray(nearest_points(b, p)[0].coords[0])
+            a, e = (np.asarray(line.interpolate(x + o).coords[0]) for o in (-1.0, 1.0))
+            going = _unit(e - a)
+            if (wall - at) @ np.array([going[1], -going[0]]) > 0.8 * d:
+                near.append((x, d, wall, _unit(at - wall)))
+        if len(near) >= 2 and (best is None or len(near) > len(best)):
+            best = near
+    if best is None:
+        return None
+    first, last = best[0][0], best[-1][0]
+    late = [n for n in best if n[0] >= first + 0.6 * (last - first)]
+    mean = sum(n[0] for n in late) / len(late)
+    x, _, wall, out = min(late, key=lambda n: n[1] + 0.02 * abs(n[0] - mean))
+    return x, wall, out
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import gzip
 import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -93,7 +94,7 @@ def test_stop_bar_lies_across_the_half_that_leaves():
 
 
 def test_paint_shapes():
-    lane = pz.plaza_lanes([THROUGH], [])[0]
+    lane = replace(pz.plaza_lanes([THROUGH], [])[0], tags={"oneway": "yes"})
     arrows = pz.lane_arrows(lane)
     assert len(arrows) >= 3 and all(lane.area().contains(a) for a in arrows)
     assert pz.lane_arrows(pz.plaza_lanes([AISLE], [])[0]) == []  # two-way
@@ -146,6 +147,23 @@ def test_drive_through_window_is_on_the_building():
     s = [lane.line.project(shapely.Point(p)) for p in (d.bar[0], d.menu[0], wall)]
     assert s[0] < s[1] < s[2]
     assert pz.drive_through(lane, [shapely.box(200, 200, 210, 210)]) is None
+
+
+def test_the_pick_up_window_is_on_the_drivers_side():
+    way = [(0, 30), (40, 30), (40, 80), (0, 80)]
+    inside, outside = shapely.box(5, 35, 36, 74), shapely.box(43, 20, 60, 90)
+    (lane,) = pz.plaza_lanes([_way(1, way, service="drive-through", oneway="yes")], [])
+    got = pz.drive_through(lane, [inside, outside])  # going round to the right: left is outside
+    assert got.window[0][0] == pytest.approx(43.0) and got.window[1][0] < 0 and got.side == -1.0
+    assert pz.drive_through(lane, [inside]) is None and pz.lane_arrows(lane)
+    # no direction on the map: the way round with the shop at the driver's side, no arrows
+    (lane,) = pz.plaza_lanes([_way(1, way, service="drive-through")], [])
+    assert pz.drive_through(lane, [inside]) is not None and not pz.lane_arrows(lane)
+    # under a roof the lane is inside the outline: the window is on the wall beside it
+    notched = shapely.box(5, 35, 36, 74).union(shapely.box(5, 70, 15, 84))
+    (lane,) = pz.plaza_lanes([_way(1, way[::-1], service="drive-through", oneway="yes")], [])
+    wall, out = pz.drive_through(lane, [notched]).window
+    assert notched.boundary.distance(shapely.Point(wall)) < 1e-6 and abs(out).max() > 0.95
 
 
 def test_atlas_has_a_cell_per_text():
@@ -321,7 +339,8 @@ def test_a_plaza_is_built_and_named():
                      np.zeros(n, bool), np.tile([0.0, 1.0, 0.0], (len(pts), 1)),
                      np.zeros(len(pts), bool), tri, np.ones(n, bool))  # fmt: skip
     ways = [_way(1, [(0, 0), (0, 85)], service="parking_aisle"),
-            _way(2, [(0, 30), (40, 30), (40, 80), (0, 80)], service="drive-through")]  # fmt: skip
+            _way(2, [(0, 30), (40, 30), (40, 80), (0, 80)][::-1], service="drive-through",
+                 oneway="yes")]  # fmt: skip
     lanes = pz.plaza_lanes(ways, [])
     plan = pz.PlazaPlan(lanes=lanes, zone=shapely.box(-60, 8, 60, 90), section=SECTION)
     plan.doors = pz.entrances(lanes, STREET, SECTION)
