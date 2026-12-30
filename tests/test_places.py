@@ -378,11 +378,13 @@ class PlazaPhoto(FakeAerial):
 def test_a_plaza_lot_without_aisles_gets_rows_lights_and_its_ground():
     lot = _way(2, _rect(60, 70, 80, 60), {"amenity": "parking"})
     places = gp.parse_places({"elements": [lot]})
-    out = plan_places(places, _ctx(PlazaPhoto()))
+    store = np.array([[0.0, 40.0], [6.0, 40.0], [6.0, 100.0], [0.0, 100.0]])
+    out = plan_places(places, replace(_ctx(PlazaPhoto()), buildings=[store]))
     b = out.built
     assert b["parking"] == 1 and b["parking:rows_by_shape"] == 1
     assert out.stalls > 60 and out.props["lot_light"] >= 2 and out.props["curb_island"] >= 4
-    # the pavement around the lot is paved too, and the car the photo shows there stands there
+    # the pavement between the lot and the store is paved too (the car the photo shows there
+    # stands there); around the plaza only a rim is: a street there keeps its photo
     assert b["parking:photo_pavement"] >= 1 and b["parking:cars_in_photo"] == 1
     assert len(out.stall_rects) == len(out.stall_cars) == out.stalls + 1
     assert out.stall_cars[-1] is True and not any(out.stall_cars[:-1])
@@ -390,7 +392,7 @@ def test_a_plaza_lot_without_aisles_gets_rows_lights_and_its_ground():
     assert abs(car.x - 10.0) < 0.6 and abs(car.y - 62.3) < 0.6
     asphalt = [m.mesh for m in out.meshes if m.name.startswith("places_asphalt")]
     x = np.concatenate([m.positions[:, 0] for m in asphalt])
-    assert x.min() < 8.0 and x.max() > 112.0  # beyond the mapped lot (20..100)
+    assert x.min() < 8.0 and x.max() < 104.0  # the mapped lot is 20..100
     assert any(m.name.startswith("places_grass") for m in out.meshes)  # the islands
     # without a photo: the rows all the same, no ground beyond the lot
     plain = plan_places(places, _ctx())

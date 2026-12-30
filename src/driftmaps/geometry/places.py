@@ -94,7 +94,9 @@ DRIVABLE_GAP_M = 4.0
 DRIVABLE_REACH_M = 140.0  # TerrainOptions.near_m (150 m of physical terrain) less a margin
 STOP_REACH_M = 25.0
 ROWS_MIN_M2 = 300.0  # a lot this big with no mapped aisle gets rows of its own
-PLAZA_REACH_M = 22.0  # pavement in the photo this near a built lot is paved too
+PLAZA_REACH_M = 22.0  # pavement in the photo this near a built lot is paved too ...
+PLAZA_GAP_M = 12.0  # ... where it lies between lots and buildings no farther apart than twice this
+PLAZA_RIM_M = 3.0  # ... or this close around them
 SIGN_BEHIND_M = 0.9
 SHELTER_BEHIND_M = 3.4
 FIELD_SPORTS = ("soccer", "american_football", "canadian_football", "rugby", "rugby_union",
@@ -839,12 +841,21 @@ class _Planner:
         """The pavement the photo shows around the built lots but the map has no polygon for
         (the lanes between the lots of a plaza, the strips along its stores, unmapped rows):
         asphalt like the lots, so no flat photo with cars baked into it lies between them.
-        Only pavement that touches a built lot, within `PLAZA_REACH_M` of one; never on a
-        road, a building or another place. Visual only."""
+        Only pavement that touches a built lot, within `PLAZA_REACH_M` of one and between
+        the plaza's lots and buildings (`PLAZA_GAP_M`); never on a road, a building or
+        another place. Visual only."""
         if self.ctx.aerial is None or not self.lots:
             return
         built = shapely.union_all(self.lots)
-        zone = built.buffer(PLAZA_REACH_M, quad_segs=2)
+        # Between the lots and the buildings beside them only (gaps up to 2 x PLAZA_GAP_M),
+        # and a narrow rim: a street along the plaza that this map does not build keeps
+        # its photo, with its lane lines.
+        inside = built
+        if not self.blds.is_empty:
+            inside = shapely.union(built, self.blds.intersection(built.buffer(PLAZA_REACH_M)))
+        zone = inside.buffer(PLAZA_GAP_M, quad_segs=2).buffer(-(PLAZA_GAP_M - PLAZA_RIM_M),
+                                                              quad_segs=2)  # fmt: skip
+        zone = zone.intersection(built.buffer(PLAZA_REACH_M, quad_segs=2))
         if not self.blds.is_empty:
             zone = zone.difference(self.blds.buffer(0.3, quad_segs=1))
         zone = self.free(zone)
@@ -860,7 +871,9 @@ class _Planner:
             mask = photo.classes(p.px)["pave"]
             mask = photo.ndimage.binary_closing(mask, iterations=3)  # cars, lines, shadows
             mask = photo.ndimage.binary_opening(mask, iterations=1) & p.inside(part)
-            found = photo.band_mask_polygon(mask, p.x0, p.z0, p.res).intersection(part)
+            found = photo.band_mask_polygon(mask, p.x0, p.z0, p.res)
+            # out to the lot's own edge: no slivers of photo between the pixels and the lot
+            found = found.buffer(0.7, quad_segs=1).intersection(part)
             for g in _polys(found):
                 if g.area < 40.0 or not reach.intersects(g):
                     continue
