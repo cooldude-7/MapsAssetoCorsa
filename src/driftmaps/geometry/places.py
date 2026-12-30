@@ -157,6 +157,7 @@ MATERIALS: dict[str, tuple[str, str, str]] = {
     "glass": ("dm_pl_glass", GLASS, "glass"),
     "asphalt": ("road", "asphalt", "build"),
     "gravel": ("gravel", "gravel", "build"),
+    "pavers": ("pavers", "pavers", "build"),
     "grass": ("grass", "grass", "build"),
     "paint": ("paint_white", "paint_white", "build"),
     "paint_yellow": ("paint_yellow", "paint_yellow", "build"),
@@ -1012,6 +1013,11 @@ class _Planner:
         seen = [b for b in paint.bars if mapped.distance(b) > 2.5]  # drawn by the map already
         self.out.built["plaza:bar_in_photo"] += len(seen)
         white += seen
+        brick = photo.brick_seen(self.ctx.aerial, ground)
+        if brick:
+            g = shapely.union_all(brick).intersection(ground)
+            self.emit(self.drape.mesh(g, self.o.lift_m + 0.015, _planar(2.0)), "pavers", "lines")
+            self.out.built["plaza:brick"] += len(brick)
         if white:
             self.lines(shapely.union_all(white), lift=0.004)
         yellow = paint.yellow + self.bumps()

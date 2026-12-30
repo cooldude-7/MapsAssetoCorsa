@@ -433,6 +433,7 @@ def striped(aerial, band: shapely.Geometry, res: float = 0.15) -> bool:
 # What is painted and planted in a parking lot (Ontario 2023 orthophoto, 8 cm pixels: the
 # symbols, hatching and planted islands show clearly).
 PLANTED_M2 = 6.0
+PAINT_RES_M = 0.15
 CAR_LIKE_M2 = 14.0
 
 
@@ -493,7 +494,7 @@ def paint_seen(aerial, ground: shapely.Geometry) -> Paint:
     if aerial is None or ground.is_empty:
         return out
     for win in _windows(ground, 90.0):
-        p = patch(aerial, win, 0.0, 0.1)
+        p = patch(aerial, win, 0.0, PAINT_RES_M)
         if p is None:
             continue
         inside = p.inside(win)
@@ -506,6 +507,30 @@ def paint_seen(aerial, ground: shapely.Geometry) -> Paint:
         out.bars += [b for b in _zebra(p, inside) if done.is_empty or done.distance(b) > 0.2]
         done = shapely.union_all(out.yellow)
         out.yellow += [b for b in _yellow(p, inside) if done.is_empty or not done.intersects(b)]
+    return out
+
+
+def brick_seen(aerial, ground: shapely.Geometry) -> list[shapely.Polygon]:
+    """The brick crossings and squares the photo shows in the pavement `ground`: even, light
+    red-brown areas (a red car is darker and full of glass and shine)."""
+    out: list[shapely.Polygon] = []
+    if aerial is None or ground.is_empty:
+        return out
+    for win in _windows(ground, 200.0):
+        p = patch(aerial, win, 0.0, 0.25)
+        if p is None:
+            continue
+        ndvi, red, lum = _bands(p.px)[4:]
+        m = (red > 0.045) & (ndvi < 0.06) & (lum > 0.3) & p.inside(win)
+        m = ndimage.binary_opening(ndimage.binary_closing(m, iterations=2), iterations=2)
+        for sl, blob, area in _blobs(p, m, 7.0, 900.0):
+            if float(p.px[..., :3][sl][blob].std(axis=0).mean()) > 12.0:
+                continue
+            poly = _largest(band_mask_polygon(blob, p.x0 + sl[1].start * p.res,
+                                              p.z0 + sl[0].start * p.res, p.res))  # fmt: skip
+            box = shapely.minimum_rotated_rectangle(poly)
+            if poly.area > 0.68 * box.area:
+                out.append(box if area < 60.0 else poly.buffer(0.6).buffer(-0.6).simplify(0.4))
     return out
 
 
@@ -524,7 +549,7 @@ def _accessible(p: Patch, inside: np.ndarray) -> list[np.ndarray]:
     cool, light = float(np.median((b - r)[inside])), float(np.median(lum[inside]))
     m = ((b - r) > cool + 14.0) & (lum > light + 4.0) & inside
     out = []
-    for sl, blob, area in _blobs(p, ndimage.binary_opening(m, iterations=2), 0.8, 3.4):
+    for sl, blob, area in _blobs(p, ndimage.binary_opening(m, iterations=1), 0.8, 3.4):
         if max(blob.shape) * p.res > 2.7:
             continue
         rows, cols = np.nonzero(blob)
@@ -533,11 +558,11 @@ def _accessible(p: Patch, inside: np.ndarray) -> list[np.ndarray]:
             continue
         if area < 0.62 * 12.0 * math.sqrt(e[0] * e[1]) * p.res**2:  # not a filled square
             continue
-        big = np.pad(blob, 9)
-        ring = ndimage.binary_dilation(big, iterations=8) & ~ndimage.binary_dilation(
-            big, iterations=4)  # fmt: skip
+        big = np.pad(blob, 7)
+        ring = ndimage.binary_dilation(big, iterations=6) & ~ndimage.binary_dilation(
+            big, iterations=3)  # fmt: skip
         y, x = np.nonzero(ring)
-        y, x = y + sl[0].start - 9, x + sl[1].start - 9
+        y, x = y + sl[0].start - 7, x + sl[1].start - 7
         ok = (y >= 0) & (x >= 0) & (y < lum.shape[0]) & (x < lum.shape[1])
         around = lum[y[ok], x[ok]]
         if len(around) < 20 or float(np.percentile(np.abs(around - light), 88.0)) > 24.0:
@@ -555,8 +580,9 @@ def _yellow(p: Patch, inside: np.ndarray) -> list[shapely.Polygon]:
     lum = rgb.mean(axis=2)
     m = (yel > float(np.median(yel[inside])) + 16.0) & inside
     m &= (rgb[..., 0] - rgb[..., 1] < 34.0) & (rgb[..., 0] >= rgb[..., 1])
+    m &= rgb[..., 1] - rgb[..., 2] > rgb[..., 0] - rgb[..., 1] + 6.0  # nor brick
     m &= lum > float(np.median(lum[inside])) + 4.0  # paint, not mulch
-    m = ndimage.binary_closing(ndimage.binary_opening(m, iterations=3), iterations=3)
+    m = ndimage.binary_closing(ndimage.binary_opening(m, iterations=2), iterations=2)
     out = []
     for sl, blob, _ in _blobs(p, m, 2.5, 40.0):
         poly = _largest(band_mask_polygon(blob, p.x0 + sl[1].start * p.res,
@@ -574,7 +600,7 @@ def _zebra(p: Patch, inside: np.ndarray) -> list[shapely.Polygon]:
     spacing. (Stall lines are thinner and longer, cars wider.)"""
     rgb = p.px[..., :3]
     lum = rgb.mean(axis=2)
-    k = 8  # against the pavement round about (worn paint, shadows)
+    k = 5  # against the pavement round about (worn paint, shadows)
     base = ndimage.median_filter(lum[::k, ::k], size=7, mode="nearest")
     base = np.kron(base, np.ones((k, k), np.float32))[: lum.shape[0], : lum.shape[1]]
     grey = rgb.max(axis=2) - rgb.min(axis=2) < 40.0
