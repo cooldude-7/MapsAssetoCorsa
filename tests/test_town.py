@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -272,3 +273,53 @@ def test_what_a_build_went_without_is_read_from_its_log(tmp_path: Path) -> None:
     )
     assert tw._went_without(log) == ("OSM fields, parking lots and bus stops unavailable",)
     assert tw._went_without(tmp_path / "none.log") == ()
+
+
+_CHILD = """
+import pathlib, sys
+out, track, how = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+print("warning  OSM signs and poles unavailable (no answer)")
+if how == "refuse":
+    print("error: there are no public streets in this area", file=sys.stderr)
+    sys.exit(1)
+if how == "crash":
+    raise RuntimeError("boom")
+if how == "hang":
+    import time
+    time.sleep(60)
+(out / track).mkdir()
+(out / track / (track + ".kn5")).write_bytes(b"k" * 1000)
+print("time     1.0 s")
+"""
+
+
+def _real_runs(tmp_path: Path, plan: dict, timeout_s: float = 60.0) -> dict:
+    """The real runner with a small stand-in program for the build."""
+    def command(sq: tw.Square, track: str) -> list[str]:
+        return [sys.executable, "-c", _CHILD, str(tmp_path), track, plan.get(sq.key, "ok")]
+
+    run = tw.subprocess_runner(tmp_path, "Test", (), low_priority=False, timeout_s=timeout_s,
+                               command=command)  # fmt: skip
+    return tw.build_town(_grid(2, 1), tmp_path, name="Test", town_id="test", runner=run,
+                         say=lambda text: None)  # fmt: skip
+
+
+def test_each_square_runs_in_a_program_of_its_own(tmp_path: Path) -> None:
+    state = _real_runs(tmp_path, {"r0c1": "crash"})
+    ok, bad = state["squares"]["r0c0"], state["squares"]["r0c1"]
+    assert ok["status"] == "built" and ok["kn5_mb"] == 0.0 and ok["seconds"] >= 0.0
+    assert ok["missing"] == ["OSM signs and poles unavailable"]
+    assert bad["status"] == "failed" and "logs/r0c1.log" in bad["error"]
+    log = (tmp_path / "test_town" / "logs" / "r0c1.log").read_text()
+    assert "RuntimeError: boom" in log  # what went wrong can be read afterwards
+    state = _real_runs(tmp_path, {})  # nothing to do for r0c0; r0c1 waits for --retry-failed
+    assert state["squares"]["r0c1"]["status"] == "failed"
+
+
+def test_a_refused_square_and_a_stuck_one(tmp_path: Path) -> None:
+    state = _real_runs(tmp_path, {"r0c0": "refuse", "r0c1": "hang"}, timeout_s=1.0)
+    assert state["squares"]["r0c0"]["status"] == "skipped"
+    assert state["squares"]["r0c0"]["error"] == "there are no public streets in this area"
+    stuck = state["squares"]["r0c1"]
+    assert stuck["status"] == "failed" and "stopped after" in stuck["error"]
+    assert stuck["seconds"] < 30.0  # it was stopped, not waited for

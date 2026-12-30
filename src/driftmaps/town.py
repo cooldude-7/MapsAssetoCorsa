@@ -205,13 +205,18 @@ def subprocess_runner(
     *,
     low_priority: bool = True,
     timeout_s: float = SQUARE_TIMEOUT_S,
+    command: Callable[[Square, str], list[str]] | None = None,
 ) -> Runner:
-    """Each square as `python -m driftmaps build --area ...` in a process of its own."""
+    """Each square as `python -m driftmaps build --area ...` in a process of its own.
+    `command`: another program to run instead (tests)."""
+
+    def build_command(sq: Square, track_id: str) -> list[str]:
+        return [sys.executable, "-m", "driftmaps", "build", "--area", sq.area_arg,
+                "--name", f"{name} {sq.key}", "--id", track_id, "--out", str(out_dir),
+                *build_args]  # fmt: skip
 
     def run(sq: Square, track_id: str, log: Path) -> SquareRun:
-        cmd = [sys.executable, "-m", "driftmaps", "build", "--area", sq.area_arg,
-               "--name", f"{name} {sq.key}", "--id", track_id, "--out", str(out_dir),
-               *build_args]  # fmt: skip
+        cmd = (command or build_command)(sq, track_id)
         kw: dict = {}
         if low_priority and sys.platform == "win32":
             kw["creationflags"] = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS
