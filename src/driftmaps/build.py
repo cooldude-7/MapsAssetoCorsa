@@ -2260,6 +2260,11 @@ def _photo_roads(geo: TrackGeometry, aerial: AerialGround, osm: NetworkData | No
     `centre0`: its stations before the photo moved them."""
     m, route = geo.model, geo.route
     photo = PhotoRoads(aerial)
+    lines = [_xz(geo.projection, w.lonlat) for w in (osm.ways if osm else ())
+             if w.tags.get("highway") and len(w.lonlat) >= 2]  # fmt: skip
+    if lines:
+        photo.roads = np.concatenate([shapely.get_coordinates(shapely.segmentize(
+            shapely.LineString(xz), 3.0)) for xz in lines])  # fmt: skip
     if geo.region == "na" and len(geo.way_id) == len(m):
         xz = m.centre[:, [0, 2]]
         photo.route_nodes_s = _nodes_s(geo)
