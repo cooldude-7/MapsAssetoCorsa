@@ -696,6 +696,8 @@ class BuildResult:
                     f"too far {pl['far']}, size {pl['size']}, budget {pl['budget']} "
                     f"({pl.get('mesh_bytes', 0) / 1e6:.1f} of "
                     f"{pl.get('budget_bytes', 0) / 1e6:.0f} MB)"
+                    + (f"; {pl['wall_photos']} walls in the colour of a street photo"
+                       if pl.get("wall_photos") else "")  # fmt: skip
                 )
             rails = ", ".join(f"{k} {v:.0f} m" for k, v in sorted(sc["barriers_m"].items()))
             lines.append(
@@ -2331,6 +2333,8 @@ def _wall_colours(geo: TrackGeometry, options: BuildOptions, sc: _Scenery) -> No
         return
     log.info("wall colours from street photos: %s in %.1f s", stats, time.perf_counter() - t0)
     sc.building_report["wall_photos"] = stats["measured"]
+    if stats["measured"] and MAPILLARY_ATTRIBUTION not in sc.attributions:
+        sc.attributions.append(MAPILLARY_ATTRIBUTION)
 
 
 def _network(
