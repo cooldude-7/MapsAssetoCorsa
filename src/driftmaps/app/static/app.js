@@ -4280,7 +4280,7 @@ function updateBuildPanel() {
   btn.textContent = busy ? "Creating map…" : "Create map";
   let hint;
   const tbt = state.mode === "tbt";
-  if (busy) hint = "You can keep exploring. The map is made while the app is open.";
+  if (busy) hint = "You can keep exploring, or close this tab: the map is made while the app's window is open. If that window is closed, the app asks whether to keep building, and the map can be continued.";
   else if (area) hint = state.area.hint();
   else if (tbt && !(state.tbt && state.tbt.legs.length)) hint = "Pick your road on the map first.";
   else if (!tbt && state.pins.length < 2) hint = "Click at least two points on the map first.";

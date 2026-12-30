@@ -1548,3 +1548,32 @@ def test_a_finished_build_teaches_the_time_left(env):
     finally:
         env.build.gate.set()
     env.client.wait_job(job_id)
+
+
+def test_closing_the_window_during_a_build_hands_over_and_the_copy_finishes_the_map(env):
+    from driftmaps.app import closeguard
+
+    env.build.gate = threading.Event()
+    start_named_build(env, "Cedar Run")
+    end = time.monotonic() + 5
+    while not env.build.calls and time.monotonic() < end:
+        time.sleep(0.01)
+    handed = []
+    assert closeguard.on_close(env.srv.app, spawn=lambda d: handed.append(d) or True) is True
+    assert handed == [env.settings.data_dir]
+    # The windowless copy: a new app on the same data folder, asked "keep building?" -> yes.
+    build2 = FakeBuild()
+    app2 = App(Settings(env.settings.data_dir, discover=lambda: env.ac), build_fn=build2)
+    asked, told, stopped = [], [], []
+    try:
+        closeguard.background(
+            app2, lambda: stopped.append(1), ask=lambda t: asked.append(t) or True,
+            tell=told.append, sleep=lambda s: time.sleep(0.01),
+        )  # fmt: skip
+        assert '"Cedar Run"' in asked[0] and len(build2.calls) == 1 and stopped == [1]
+        assert told == ['"Cedar Run" is ready. It is installed: look for it in Content Manager.']
+        assert (env.tracks / "dm_cedar_run" / MARKER_FILE).is_file()
+        assert app2.builds() == {"active": None, "unfinished": []}
+    finally:
+        env.build.gate.set()
+        app2.close()

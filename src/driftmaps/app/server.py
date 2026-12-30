@@ -106,6 +106,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -724,6 +725,7 @@ class App:
         self.port: int | None = None
         self.shutdown_hook: Callable[[], None] | None = None
         self.page_seen = threading.Event()  # the page has called the API since the start
+        self.last_call = 0.0  # time.monotonic() of the page's latest API call (0: none yet)
 
     @property
     def tiles(self) -> TileStore:
@@ -1300,6 +1302,8 @@ class App:
         conflict = folder_conflict(track_id, folders)
         if conflict:
             raise ApiError(409, conflict)
+        # Noted from now on, also while it waits in the queue: cut off, it can be continued.
+        self.unfinished.begin(track_id, name, {**body, "name": name, "track_id": track_id})
         job = self.jobs.submit(
             BuildRequest(
                 route_id=route_id,
@@ -1772,6 +1776,7 @@ class _Handler(BaseHTTPRequestHandler):
         segs = [urllib.parse.unquote(s) for s in path.split("/")[2:] if s]
         key = (method, segs[0] if segs else "", len(segs))
         app.page_seen.set()
+        app.last_call = time.monotonic()
         if key == ("GET", "status", 1):
             self._json(200, app.status())
         elif key == ("POST", "settings", 1):
@@ -2031,8 +2036,15 @@ def run(
     `after_update` (the installer restarted it) the page the user had open reloads itself, so
     the browser opens only if no page has called within AFTER_UPDATE_REOPEN_S.
     """
+    from driftmaps.app import closeguard
+
     settings = Settings(data_dir)
     _setup_logging(settings.data_dir)
+    # The copy started when the window was closed during a build (see closeguard): the app it
+    # replaces still holds the port for a moment.
+    background = closeguard.is_background()
+    if background and port is None:
+        closeguard.wait_for_old(lambda: running_instance(DEFAULT_PORT))
     if port is None:
         existing = running_instance(DEFAULT_PORT)
         if existing:
@@ -2062,6 +2074,12 @@ def run(
         timer.start()
     elif open_browser:
         threading.Timer(0.3, webbrowser.open, args=(url,)).start()
+    closeguard.install(app)  # Windows: closing the window during a build asks, never loses it
+    if background:
+        threading.Thread(
+            target=closeguard.background, args=(app, server.request_stop),
+            name="drift-maps-background", daemon=True,
+        ).start()  # fmt: skip
     app.updater.start_background_check()
     ahead = threading.Timer(PAINT_AHEAD_S, _paint_ahead, args=(app,))
     ahead.daemon = True
@@ -2070,5 +2088,7 @@ def run(
         server.serve_forever()
     except KeyboardInterrupt:
         _say("Stopping.")
+        if app.jobs.active():  # Ctrl+C during a build: say that it isn't lost
+            _say("A map was being made. Open the app again and click Continue this map.")
     finally:
         server.stop()
