@@ -10,19 +10,27 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 
 ## What's new in this version
 
-- **Intersections follow Ontario's rules.** Each type of intersection gets its full set: two traffic lights facing every
-  direction, a stop line, crosswalks at the corner and the right signs. Where the map or a photo shows how it really is, that wins.
-- **Road lines are whole.** No doubled lines, no odd gaps, and no paint running across another road.
-- **Fences make sense.** They join a house or another fence, and loose bits are left out.
-- **Street lights stand beside driveways**, not in them. Trees keep off the sidewalk.
-- **Free roam: missing houses are back.** Some rows of houses showed only as a flat photo on the ground.
-- **The settings panel scrolls**, so "Oakville and Burlington, ready ahead" is always within reach.
+**The maps**
 
-**Build your maps again** to get these fixes; maps you already have stay as they are. Files from the big Oakville and
+- **Stores look like stores.** Flat roofs, glass fronts facing the parking lot, and each shop's name on a plain sign. Before, many
+  were drawn as brick houses, and in free roam whole plazas were only a flat photo on the ground.
+- **Downtown main streets** have rows of brick shopfronts. Gas stations have a canopy with pumps under it.
+- **Parking lots are alive.** Parked cars where the aerial photo shows cars, better lined up stalls, light poles and grass islands.
+- **Oakville's side streets** have their black lantern street lights, green hydro boxes and fire hydrants.
+- **The sidewalk carries on across a bridge**, and the hole at the bridge's corner is closed.
+- Fixed: some roads could stop a build with an error.
+
+**The app**
+
+- **It says how long a map still takes.**
+- **Continue this map:** a build that was stopped or cut off goes on without downloading everything again.
+- **Finding the road can't hang any more.** It gives up after 40 seconds and offers to try again.
+- **Closing the window during a build** asks first.
+
+**Build your maps again** to get the new look; maps you already have stay as they are. Files from the big Oakville and
 Burlington download are kept and used.
 
-**New in 0.9.2:** download Oakville and Burlington once, ahead of time (about 30 GB, best overnight): click
-**Assetto Corsa found** at the top right, then **Download both towns**. New maps there then skip most of the wait.
+**New in 0.10.0:** intersections follow Ontario's rules, road lines are whole, and fences join a house or another fence.
 
 ---
 
