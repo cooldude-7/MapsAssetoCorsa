@@ -93,9 +93,13 @@ The first time, the app looks for Assetto Corsa. The top bar says **Assetto Cors
 4. **Name it.** Type a **Track name**. Trees, buildings, guardrails, the scenery density,
    **Drive it the other way** and **Install into Assetto Corsa when done** are under
    **More options** (all on by default).
-5. **Click "Create map".** A progress bar shows what it's doing. It takes a few minutes; the
-   first map in a new area takes longer because it downloads map and elevation data. Keep the
-   black window open until it's done.
+5. **Click "Create map".** A progress bar shows what it's doing and, under it, how long is
+   left ("about 12 minutes left"). The app learns that from the maps it has made on your PC, so
+   the first map says "Working out the time". The first map in a new area takes longer because
+   it downloads map and elevation data. Keep the black window open until it's done.
+   If a build is stopped or cut off (Cancel, a crash, the window closed), the page shows
+   **Continue this map**: one click builds it again as you asked for it. Everything it
+   downloaded is kept; the building steps themselves start again.
 6. **Drive it.** When it says **Installed!**, open Content Manager, go to **Drive**, pick the
    track by its name in the track list, choose your car and go. If Content Manager was already
    open and the track isn't there, close and reopen Content Manager.
@@ -118,8 +122,10 @@ anything.
 ## Quit, update, remove
 
 - **Quit:** close the black window (the X at its top right), or click in it and press
-  `Ctrl+C`. Closing only the browser tab does not stop the app. Closing the window during a
-  build stops that build.
+  `Ctrl+C`. Closing only the browser tab does not stop the app. If you close the window
+  while a map is being made, a message asks whether to keep making it in the background
+  (without a window; a message tells you when it's ready) or to stop. Either way the map can
+  be continued from the page later.
 - **Opened it twice?** Double-clicking the .exe while it's already running just opens the page
   again.
 - **Update:** download the new zip and extract it over the old folder (or into a new one).
@@ -151,8 +157,9 @@ AssettoCorsaMapGenerator, and choose **Allow** or **Restore**. Then extract the 
 
 ### Map servers busy, or the route won't load
 Road data comes from free, shared OpenStreetMap servers, and elevation from government data
-servers. They are sometimes busy or slow. Wait a minute and try again (move a point again or
-press **Create map** again). Also check that your internet works. Very long routes take longer;
+servers. They are sometimes busy or slow. "Finding the road" gives up after 40 seconds and
+says so: press **Try again** (the app keeps asking in the background meanwhile, so the second
+try is often instant). Also check that your internet works. Very long routes take longer;
 try a shorter one first.
 
 In Ontario you can skip the road servers: click the Assetto Corsa button at the top right, then

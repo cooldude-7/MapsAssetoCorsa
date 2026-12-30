@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 
 HISTORY_FILE = "build_times.json"
 MAX_RECORDS = 12  # builds remembered (newest last)
+STUCK_AFTER_S = 180.0  # a step this far over its usual time gets the advice to restart it
 MIN_STEP_S = 3.0  # steps shorter than this say nothing about the computer's speed
 ROUGH_AFTER_S, ROUGH_AFTER_P = 60.0, 0.25  # first map: a rough figure only after this much
 _COUNT_RE = re.compile(r"\((?:[a-z]+ )?(\d+) of (\d+)\)")  # "(photo 3 of 40)"
@@ -204,16 +205,15 @@ class Eta:
         return expected, [(label, p) for label, p, _t in _steps(newest)]
 
     def _download_rate(self) -> str:
-        """ "120 photos so far, about 9 a second" while a download counts up, else ""."""
+        """ ", about 9 photos a second" while a download counts up (the measured rate)."""
         if self._came is None:
             return ""
         n0, t0, n, t = self._came
-        text = f"{n} photos so far"
-        if n > n0 and t - t0 >= 2.0:
-            per_s = (n - n0) / (t - t0)
-            rate = f"{per_s:.0f} a second" if per_s >= 1.5 else f"{per_s * 60:.0f} a minute"
-            text += f", about {rate}"
-        return text
+        if n <= n0 or t - t0 < 2.0:
+            return ""
+        per_s = (n - n0) / (t - t0)
+        rate = f"{per_s:.0f} photos a second" if per_s >= 1.5 else f"{per_s * 60:.0f} a minute"
+        return f", about {rate}"
 
     def snapshot(self) -> dict[str, object]:
         now = self._clock() - self._t0
@@ -222,8 +222,9 @@ class Eta:
             progress = self._progress
             count, came = self._count, self._came
             rate = self._download_rate()
+        # "note": a second, quieter line (why there is no figure yet)
         out: dict[str, object] = {"text": "Working out the time…", "left_s": None, "slow": False,
-                                  "elapsed_s": int(now)}  # fmt: skip
+                                  "elapsed_s": int(now), "note": ""}  # fmt: skip
         if not marks:
             return out
         _p, t_step, label = marks[-1]
@@ -234,9 +235,8 @@ class Eta:
             counted = max(0.0, (of - n) * (count[4] - t0) / (n - n0) - (now - count[4]))
         if not self.history:
             if counted is None and (now < ROUGH_AFTER_S or progress < ROUGH_AFTER_P):
-                out["text"] = (
-                    "Working out the time… (the first map on this computer teaches the app "
-                    "how long each step takes)"
+                out["note"] = (
+                    "The first map on this computer teaches the app how long each step takes."
                 )
                 return out
             left = now * (1.0 - progress) / max(progress, 0.05)
@@ -262,8 +262,13 @@ class Eta:
         slow = counted is None and in_step > 1.5 * usual + 20.0
         left = rest + (counted if counted is not None else max(0.0, usual - in_step))
         out["left_s"], out["slow"] = int(left), slow
+        if slow and in_step > 3.0 * usual + STUCK_AFTER_S:
+            out["note"] = (
+                "If it stays here, press Cancel and then Continue this map: nothing it "
+                "downloaded is lost."
+            )
         if slow and came is not None:
-            out["text"] = f"Downloading ({rate}). Then {say_span(rest)} more"
+            out["text"] = f"Downloading{rate}. Then {say_span(rest)} more"
         elif slow:
             out["text"] = (
                 f"This step is taking longer than usual. Then {say_span(rest)} more"

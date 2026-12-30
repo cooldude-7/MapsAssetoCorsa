@@ -4414,7 +4414,11 @@ function renderEta(job) {
   el.hidden = !eta || !eta.text;
   if (el.hidden) return;
   const text = eta.text.charAt(0).toUpperCase() + eta.text.slice(1);
-  el.replaceChildren(h("strong", {}, text), ` · ${formatElapsed(eta.elapsed_s)}`);
+  el.replaceChildren(
+    h("strong", {}, text),
+    ` · ${formatElapsed(eta.elapsed_s)}`,
+    ...(eta.note ? [h("span", { class: "job-eta-note" }, eta.note)] : []),
+  );
 }
 
 function renderJob(job) {

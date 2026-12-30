@@ -44,7 +44,8 @@ def test_first_map_says_it_is_working_out_the_time_then_a_rough_figure():
     e.mark("Get ready", 0.0)
     clock.t += 30
     snap = e.snapshot()
-    assert snap["text"].startswith("Working out the time") and snap["left_s"] is None
+    assert snap["text"] == "Working out the time…" and snap["left_s"] is None
+    assert "first map on this computer" in snap["note"]
     assert snap["elapsed_s"] == 30
     e.mark("Shape", 0.5)
     clock.t += 270  # 300 s for half the bar
@@ -91,9 +92,7 @@ def test_one_slow_download_does_not_stretch_the_rest():
     e.mark("Download (303 photos downloaded)", 0.1)
     snap = e.snapshot()
     assert snap["slow"] is True and snap["left_s"] is not None
-    assert snap["text"] == (
-        "Downloading (303 photos so far, about 60 a minute). Then about 8 minutes more"
-    )
+    assert snap["text"] == "Downloading, about 60 a minute. Then about 8 minutes more"
     clock.t += 300  # 600 s where the record took 60
     e.mark("Shape", 0.4)
     assert e.snapshot()["text"] == "about 8 minutes left"  # median of (1, 1, 10) = 1
@@ -115,6 +114,7 @@ def test_a_stuck_step_says_so_instead_of_counting_down():
     clock.t += 900
     snap = e.snapshot()
     assert snap["slow"] and snap["text"].startswith("This step is taking longer than usual")
+    assert "press Cancel and then Continue this map" in snap["note"]  # what to do about it
 
 
 def test_history_file_round_trip_and_damage(tmp_path):

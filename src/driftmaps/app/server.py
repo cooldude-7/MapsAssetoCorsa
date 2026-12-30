@@ -2023,6 +2023,21 @@ def _paint_ahead(app: App) -> None:
         log.warning("couldn't paint the textures ahead", exc_info=True)
 
 
+def _open_server(settings: Settings, port: int | None, tries: int = 1) -> AppServer:
+    """The app on its port. The background copy tries for a while: the app whose window was
+    closed may hold the port a moment longer."""
+    for left in range(tries - 1, -1, -1):
+        app = App(settings)
+        try:
+            return AppServer(app, port)
+        except OSError:
+            app.close()
+            if not left:
+                raise
+            time.sleep(0.5)
+    raise OSError("no tries")  # not reached
+
+
 def run(
     port: int | None = None,
     open_browser: bool = True,
@@ -2043,8 +2058,8 @@ def run(
     # The copy started when the window was closed during a build (see closeguard): the app it
     # replaces still holds the port for a moment.
     background = closeguard.is_background()
-    if background and port is None:
-        closeguard.wait_for_old(lambda: running_instance(DEFAULT_PORT))
+    if background:
+        closeguard.wait_for_old(lambda: running_instance(port or DEFAULT_PORT))
     if port is None:
         existing = running_instance(DEFAULT_PORT)
         if existing:
@@ -2053,7 +2068,7 @@ def run(
                 webbrowser.open(existing)
             return
     try:
-        server = AppServer(App(settings), port)
+        server = _open_server(settings, port, tries=20 if background else 1)
     except OSError as exc:
         _say(f"Couldn't start the app on port {port}: {exc}")
         raise SystemExit(1) from None

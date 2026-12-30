@@ -652,6 +652,7 @@ kbd {
 .job-step { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .job-pct { color: var(--muted); font-variant-numeric: tabular-nums; }
 .job-eta { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+.job-eta-note { display: block; margin-top: 2px; font-size: 12px; }
 .job-eta strong { color: var(--text, inherit); font-weight: 600; }
 .progress { height: 8px; margin-top: 8px; border-radius: 999px; background: var(--panel-3); overflow: hidden; }
 .progress-bar {

@@ -51,18 +51,23 @@ def is_background(env: dict | None = None) -> bool:
 
 
 def child_command(
-    data_dir: Path | str, frozen: bool | None = None, executable: str | None = None
+    data_dir: Path | str,
+    port: int | None = None,
+    frozen: bool | None = None,
+    executable: str | None = None,
 ) -> list[str]:
-    """The command line of the windowless copy: the same app on the same data folder."""
+    """The command line of the windowless copy: the same app on the same data folder and
+    the same port (the open page keeps working)."""
     frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
     exe = executable or sys.executable
     head = [exe] if frozen else [exe, "-m", "driftmaps.app"]
-    return [*head, "--no-browser", "--data-dir", str(data_dir)]
+    where = ["--port", str(int(port))] if port else []
+    return [*head, "--no-browser", "--data-dir", str(data_dir), *where]
 
 
-def spawn_background(data_dir: Path | str) -> bool:
+def spawn_background(data_dir: Path | str, port: int | None = None) -> bool:
     """Start the windowless copy, detached from this console so it outlives the window."""
-    cmd = child_command(data_dir)
+    cmd = child_command(data_dir, port)
     env = {**os.environ, ENV_BACKGROUND: "1", "PYINSTALLER_RESET_ENVIRONMENT": "1"}
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
              "stderr": subprocess.DEVNULL, "close_fds": True}  # fmt: skip
@@ -79,13 +84,13 @@ def spawn_background(data_dir: Path | str) -> bool:
     return False
 
 
-def on_close(app: Any, spawn: Callable[[Path], bool] = spawn_background) -> bool:
+def on_close(app: Any, spawn: Callable[..., bool] = spawn_background) -> bool:
     """The window is closing: if a map is being built, hand over to a windowless copy.
     True if one was started."""
     if not any(hasattr(j.request, "track_id") for j in app.jobs.active()):
         return False
     log.info("the window was closed during a build: starting the background copy")
-    return bool(spawn(app.settings.data_dir))
+    return bool(spawn(app.settings.data_dir, getattr(app, "port", None)))
 
 
 def install(app: Any) -> bool:

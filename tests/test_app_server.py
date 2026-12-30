@@ -1559,8 +1559,8 @@ def test_closing_the_window_during_a_build_hands_over_and_the_copy_finishes_the_
     while not env.build.calls and time.monotonic() < end:
         time.sleep(0.01)
     handed = []
-    assert closeguard.on_close(env.srv.app, spawn=lambda d: handed.append(d) or True) is True
-    assert handed == [env.settings.data_dir]
+    assert closeguard.on_close(env.srv.app, spawn=lambda *a: handed.append(a) or True) is True
+    assert handed == [(env.settings.data_dir, env.srv.port)]
     # The windowless copy: a new app on the same data folder, asked "keep building?" -> yes.
     build2 = FakeBuild()
     app2 = App(Settings(env.settings.data_dir, discover=lambda: env.ac), build_fn=build2)

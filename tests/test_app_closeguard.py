@@ -15,8 +15,8 @@ from driftmaps.app.unfinished import Unfinished
 
 
 def test_the_copy_runs_the_same_app_on_the_same_data_folder():
-    cmd = closeguard.child_command("D:/maps data", frozen=True, executable="C:/acmg/App.exe")
-    assert cmd == ["C:/acmg/App.exe", "--no-browser", "--data-dir", "D:/maps data"]
+    cmd = closeguard.child_command("D:/maps", 8765, frozen=True, executable="C:/acmg/App.exe")
+    assert cmd == ["C:/acmg/App.exe", "--no-browser", "--data-dir", "D:/maps", "--port", "8765"]
     cmd = closeguard.child_command("/d", frozen=False, executable="/py")
     assert cmd == ["/py", "-m", "driftmaps.app", "--no-browser", "--data-dir", "/d"]
 
@@ -30,13 +30,13 @@ def test_the_mark_of_the_copy_is_read_once():
 def test_closing_the_window_hands_over_only_during_a_build(tmp_path):
     gate = threading.Event()
     q = JobQueue(lambda job: gate.wait(10) and {})
-    app = SimpleNamespace(jobs=q, settings=SimpleNamespace(data_dir=tmp_path))
+    app = SimpleNamespace(jobs=q, settings=SimpleNamespace(data_dir=tmp_path), port=8770)
     spawned = []
     try:
         assert closeguard.on_close(app, spawn=spawned.append) is False and spawned == []
         q.submit(BuildRequest(route_id="r", route=None, name="Cedar Run", track_id="dm_cedar_run"))
-        assert closeguard.on_close(app, spawn=lambda d: spawned.append(d) or True) is True
-        assert spawned == [tmp_path]
+        assert closeguard.on_close(app, spawn=lambda *a: spawned.append(a) or True) is True
+        assert spawned == [(tmp_path, 8770)]  # the same data folder and the same port
     finally:
         gate.set()
         q.close(5)
