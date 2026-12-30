@@ -198,7 +198,8 @@ class AreaBuild:
         share = max(self.plan.spec.km2 / 4.0, 0.25)
         size = int(BUILDING_BYTES * share)
         out = BuildingOptions(max_buildings=int(7000 * share), budget_bytes=size,
-                              town_budget_bytes=size, collide_within_m=4.5)  # fmt: skip
+                              town_budget_bytes=size, budget_km=math.inf,
+                              collide_within_m=4.5)  # fmt: skip
         if self.plan.street_km / self.plan.spec.km2 >= TOWN_KM_PER_KM2:
             # A plaza among its parking lots has few neighbours, but it is no barn.
             out = dataclasses.replace(out, urban_min_neighbours=0, urban_town=0.5)
