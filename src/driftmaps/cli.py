@@ -596,6 +596,69 @@ def build(
             typer.echo(f"install  {tc.install_app(Path(ac_tracks).parent.parent, force=force)}")
 
 
+@app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def town(
+    ctx: typer.Context,
+    name: str = typer.Option(..., help="The town's name; each square is shown as NAME r0c1."),
+    corner: str = typer.Option(
+        None, help="LAT,LON of the grid's south-west corner (with --grid)."
+    ),
+    grid: str = typer.Option(
+        None, help="COLSxROWS squares, west to east and south to north, for example 3x2."
+    ),
+    area: str = typer.Option(
+        None, help="Instead of --corner and --grid: LAT,LON,LAT,LON, a box the grid covers."
+    ),
+    square: str = typer.Option("1km", help="Side of one square: 400m to 2.5km."),
+    town_id: str = typer.Option(
+        None, "--id", help="Folder name prefix (default: made from the name)."
+    ),
+    out: Path = typer.Option(Path("out/tracks"), help="Folder to write the squares into."),
+    retry_failed: bool = typer.Option(False, help="Also build the squares that failed before."),
+    redo_incomplete: bool = typer.Option(
+        False, help="Also build again the squares that were built without some data "
+        "(a server did not answer).",
+    ),
+    only: list[str] = typer.Option(None, help="Build only this square (r0c1). Repeatable."),
+    status: bool = typer.Option(False, help="Only show what is built; build nothing."),
+    min_free_gb: float = typer.Option(
+        2.0, min=0.0, help="Before each square, wait until this much memory is free. 0: never."
+    ),
+) -> None:
+    """A town in pieces: build a grid of free roam squares one after another. Every square is
+    a free roam map of its own; a stopped run continues with the same command. Options after
+    `--` go to each square's `build` (for example `-- --detail high --offline`).
+    They are not yet joined into one map in the game: docs/OPEN_WORLD.md."""
+    from driftmaps import town as tw
+    from driftmaps.ac.track_files import make_track_id, validate_track_id
+
+    tid = validate_track_id(town_id or make_track_id(name))
+    try:
+        if status:
+            state = tw.load_state(out / f"{tid}_town")
+            if state is None:
+                raise tw.TownError(f"nothing has been built in {out / f'{tid}_town'} yet")
+        else:
+            tgrid = tw.grid_from_args(corner, grid, area, square)
+            state = tw.build_town(
+                tgrid, out, name=name, town_id=tid, build_args=list(ctx.args),
+                retry_failed=retry_failed, redo_incomplete=redo_incomplete,
+                only=only or None, min_free_gb=min_free_gb,
+                say=typer.echo,
+            )  # fmt: skip
+    except tw.TownError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1) from None
+    except KeyboardInterrupt:
+        raise typer.Exit(130) from None
+    typer.echo(tw.summary(state))
+    edges = tw.edge_summary(tw.edge_report(out, state))
+    if edges:
+        typer.echo(edges)
+    if not status and any(r["status"] == "failed" for r in state["squares"].values()):
+        raise typer.Exit(1)  # for scripts: not every square is there
+
+
 # ---------------------------------------------------------------------------------------------
 # Offline road data
 # ---------------------------------------------------------------------------------------------

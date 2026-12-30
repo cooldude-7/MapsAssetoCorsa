@@ -242,6 +242,61 @@ def test_streets_end_at_barriers(built):
         assert max(x, z) == pytest.approx(320.0, abs=8.0)
 
 
+def test_cut_street_ends_are_written_for_the_neighbouring_square(built):
+    """`data/acmg_edges.json` (read by `driftmaps.town`): one entry per barrier, on the
+    square's edge, in degrees and metres above sea level, not in this map's own frame."""
+    text = (built.track_dir / "data" / "acmg_edges.json").read_text(encoding="utf-8")
+    ends = json.loads(text)["ends"]
+    kn5 = read_kn5(built.track_dir / f"{TRACK_ID}.kn5")
+    blocks = [n for n in kn5.iter_nodes() if n.name.startswith("edge_block")]
+    assert len(ends) == len(blocks) >= 4
+    assert sum(e["spine"] for e in ends) == 2
+    half = 320.0
+    for e in ends:
+        x, y = PROJ.to_xy(np.array([e["lon"], e["lat"]]))
+        assert max(abs(x), abs(y)) == pytest.approx(half, abs=3.0), e  # 1-2 m inside
+        out = np.radians(e["heading_deg"])  # points out of the square
+        assert x * np.sin(out) + y * np.cos(out) > 0.8 * half
+        assert 3.0 <= e["half_width_m"] <= e["outer_m"] and abs(e["slope"]) < 0.2
+        assert np.isfinite(e["height_m"])
+
+
+def test_two_neighbouring_squares_cut_the_same_streets(dem, tmp_path):
+    """Two squares of a grid (`driftmaps.town`), each built on its own: the edge report finds
+    Main Street and both halves of Twin Avenue on both sides of the shared edge, a few metres
+    apart at most. They do not meet exactly yet (docs/OPEN_WORLD.md); when they do, tighten."""
+    from driftmaps import town as tw
+
+    lon, lat = PROJ.to_lonlat(np.array([-550.0]), np.array([-300.0]))
+    grid = tw.TownGrid(float(lat[0]), float(lon[0]), 600.0, 2, 1)
+
+    def run(sq, track, log):
+        options = BuildOptions(
+            name=track, track_id=track, cache_dir=tmp_path / "cache",
+            elevation_sources={"hills": dem}, elevation_chain=["hills"], trees=False,
+            buildings=False, places=False, osm_barriers=(), offline=True,
+        )  # fmt: skip
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            build_area(sq.spec, tmp_path, options, osm=town())
+        return tw.SquareRun(0, 1.0)
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(area_mod, "AREA_RINGS", ((8.0, 3.0), (60.0, 10.0), (200.0, 40.0)))
+    try:
+        state = tw.build_town(grid, tmp_path, name="Pair", town_id="dm_pair", runner=run,
+                              say=lambda text: None)  # fmt: skip
+    finally:
+        mp.undo()
+    assert [r["status"] for r in state["squares"].values()] == ["built", "built"]
+    (edge,) = tw.edge_report(tmp_path, state)
+    print("\nEDGE", edge)
+    assert (edge["a"], edge["b"]) == ("r0c0", "r0c1")
+    assert edge["streets_a"] == edge["streets_b"] == edge["on_both"] >= 3
+    assert edge["worst_plan_m"] < 4.5 and edge["worst_height_m"] < 0.5
+    assert edge["worst_width_m"] < 0.6
+
+
 def _centre(built) -> np.ndarray:
     p = built.geometry.projection.to_xy(np.array([[ORIGIN[1], ORIGIN[0]]]))[0]
     return np.array([p[0], -p[1]])

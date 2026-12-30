@@ -57,6 +57,7 @@ terrain carries on beyond them.
 | `geometry/area_network.py` | hooks for `build_network`: heights, lines, who stops at a junction |
 | `geometry/area_furniture.py` | the furniture planner once per stroke, merged |
 | `geometry/surface_check.py` | drives every lane and reports gaps, steps, holes and terrain on the road |
+| `town.py` | a grid of squares built one after another, and whether neighbours meet |
 | `app/static/area.js` | the box tool in the app |
 
 `data/acmg_nav.json` comes from `nav_export.py`, the same writer as for A to B maps. Hooks in
@@ -65,6 +66,8 @@ shared files are marked `# free roam`.
 ## Limits and budgets
 
 - Square side 0.4 km to 2.5 km; the app warns above 4.2 km2. Everything is loaded at once.
+  Bigger than one square: `drift-maps town` builds a grid of squares, each a map of its own
+  (docs/OPEN_WORLD.md).
 - Meshes, markings and photo tiles are cut on a 250 m grid, so tile loading can be added.
 - Budgets for 2 x 2 km: 24,000 trees, 7,000 buildings (48 MB), scaled down with the area.
 - Only ground inside the hidden walls is physical; the ground beyond is drawn only.

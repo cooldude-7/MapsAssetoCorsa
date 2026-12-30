@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import json
 import math
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -44,6 +45,7 @@ from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tan
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.surface_check import TriangleField
 from driftmaps.geometry.terrain import TerrainExtra, TerrainOptions
+from driftmaps.parallel import on_threads
 
 __all__ = ["AreaBuild", "Stations", "area_terrain_options", "edge_barriers", "plan_area_drape"]
 
@@ -379,6 +381,9 @@ class AreaBuild:
                                    driving_side=geo.driving_side, places=places)  # fmt: skip
         open_lots(nav)
         nav_export.write_nav(data_dir / nav_export.NAV_FILE, nav)
+        ends = street_ends(net, geo)  # for `driftmaps.town`: do neighbouring squares meet?
+        (data_dir / EDGES_FILE).write_text(json.dumps({"version": 1, "ends": ends}, indent=0),
+                                           encoding="utf-8", newline="\n")  # fmt: skip
 
     def stats(self, net: RoadNetwork) -> dict[str, object]:
         return street_stats(self.plan, net) | {"lap_m": round(self.lap_m)}
@@ -640,25 +645,37 @@ def plan_area_drape(
     # One photo per grid square, shared by its physical and its seen part.
     rects = list({id(t.rect): t.rect for t in plan.tiles}.values())
     photos = dict(zip((id(r) for r in rects), ground.rects(rects), strict=True))
-    done: dict[int, tuple[np.ndarray, np.ndarray | None]] = {}
+
+    # Each photo's own work. The pavement around it is cut out here, one at a time; the image
+    # work then runs several photos at once (it is the longest step of an area build), and a
+    # photo as it was fetched is let go as soon as its turn is over.
+    def finish(job: tuple[Rect, shapely.Geometry | None]):
+        r, local = job
+        img = photos.pop(id(r))
+        if local is not None:
+            img = erase_ghosts(img, r, local)
+            if lawn is not None:
+                img = lawn_fill(img, r, lawn)
+        rgb = summer_colours(img) if ground.o.colours == "summer" else img[..., :3].copy()
+        mask = None
+        if ground.o.detail and local is not None:
+            small = Image.fromarray(img, "RGBA").resize((MASK_PX, MASK_PX), Image.BILINEAR)
+            mask = _mask(np.asarray(small))
+        return rgb, mask
+
+    jobs = []
+    for r in rects:
+        if photos[id(r)] is None:
+            continue
+        local = None
+        if r.u1 - r.u0 < 2.0 * TILE_M:
+            local = shapely.make_valid(clip_box(paved, r.u0 - 8, r.v0 - 8, r.u1 + 8, r.v1 + 8))
+        jobs.append((r, local))
+    done = dict(zip((id(j[0]) for j in jobs), on_threads(finish, jobs), strict=True))
     for t in plan.tiles:
-        img = photos[id(t.rect)]
-        if img is None:
+        if id(t.rect) not in done:
             plan.failed += 1
             continue
-        if id(t.rect) not in done:
-            r = t.rect
-            if r.u1 - r.u0 < 2.0 * TILE_M:
-                local = clip_box(paved, r.u0 - 8, r.v0 - 8, r.u1 + 8, r.v1 + 8)
-                img = erase_ghosts(img, r, shapely.make_valid(local))
-                if lawn is not None:
-                    img = lawn_fill(img, r, lawn)
-            rgb = summer_colours(img) if ground.o.colours == "summer" else img[..., :3].copy()
-            mask = None
-            if ground.o.detail and r.u1 - r.u0 < 2.0 * TILE_M:
-                small = Image.fromarray(img, "RGBA").resize((MASK_PX, MASK_PX), Image.BILINEAR)
-                mask = _mask(np.asarray(small))
-            done[id(t.rect)] = (rgb, mask)
         t.rgb, t.mask = done[id(t.rect)]
     return plan
 
@@ -708,6 +725,36 @@ def _jersey(a: np.ndarray, b: np.ndarray, height: Callable, facing: np.ndarray) 
     mesh = MeshData(v, np.zeros_like(v), np.concatenate(uv), np.zeros_like(v),
                     np.concatenate(tri).reshape(-1))  # fmt: skip
     return compute_tangents(compute_normals(mesh))
+
+
+EDGES_FILE = "acmg_edges.json"
+
+
+def street_ends(net: RoadNetwork, geo) -> list[dict]:
+    """Every street end that is cut (the same ends `edge_barriers` closes), in numbers that do
+    not depend on this map's own origin: where (lon, lat), how high above sea level, how wide,
+    which way out (degrees east of north) and how steep (rise per metre, outwards)."""
+    found: list[tuple[RoadModel, int, bool]] = [(net.model, 0, True), (net.model, -1, True)]
+    for sr in net.side_roads:
+        found += [(sr.model, i, False)
+                  for (kind, _), i in ((sr.start, 0), (sr.end, -1)) if kind == "cut"]  # fmt: skip
+    out = []
+    for m, i, spine in found:
+        if len(m.centre) < 2:
+            continue
+        p, q = m.centre[i], m.centre[1 if i == 0 else -2]
+        lon, lat = geo.projection.to_lonlat(float(p[0]), float(-p[2]))
+        run = float(np.hypot(p[0] - q[0], p[2] - q[2]))
+        out.append({
+            "lon": round(float(lon), 8), "lat": round(float(lat), 8),
+            "height_m": round(float(p[1]) + float(geo.z_ref), 3),
+            "half_width_m": round(float(np.atleast_1d(m.half_width)[i]), 3),
+            "outer_m": round(float(np.atleast_1d(m.outer)[i]), 3),
+            "heading_deg": round(float(np.degrees(np.arctan2(p[0] - q[0], q[2] - p[2]))) % 360, 1),
+            "slope": round((float(p[1]) - float(q[1])) / max(run, 1e-6), 4),
+            "spine": spine,
+        })  # fmt: skip
+    return out
 
 
 def edge_barriers(net: RoadNetwork, height: Callable) -> tuple[list[ScenePiece], int]:
