@@ -73,6 +73,21 @@ def test_walls_take_the_colour_two_photos_agree_on():
     assert shops[1].mesh is None and len(shops[1].wall_u0) == 4  # its windows fit the new wall
 
 
+def test_the_shops_of_a_row_are_measured_one_by_one():
+    b = _shop("t:row", -9.0, 9.0)
+    b.ground_edges = tuple(bool(np.allclose(b.ring[[i, (i + 1) % 4], 1], -12.0)) for i in range(4))
+    i = b.ground_edges.index(True)
+    p, q = b.ring[i], b.ring[(i + 1) % 4]
+    mid = 0.5 * (p + q)
+    b.row = ((p, mid, "brick_tan"), (mid, q, "brick_tan"))
+    photos, at = [_photo("a", "one"), _photo("b", "two")], np.array([[-0.4, 0.0], [0.4, 0.0]])
+    got = wall_colours([b], photos, at, lambda ps: {p.id: _picture(RED, WHITE) for p in ps})
+    assert set(got) == {1, 2}
+    paint_walls([b], got, RGB)
+    west = {min(p[0], q[0]): s for p, q, s in b.row}
+    assert west == {-9.0: "brick_red", 0.0: "render_white"}
+
+
 def test_a_wall_the_map_describes_keeps_its_style():
     shop = _shop("t:l", -9.0, 9.0)
     shop.wall_tagged = True

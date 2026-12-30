@@ -61,6 +61,32 @@ def test_every_shop_of_a_row_gets_a_front_and_neighbours_differ():
     assert np.array_equal(mesh.positions, again.positions)  # the same on every build
 
 
+def _block(z=12, n=6):
+    """A main street's block that the map draws as one building, 8 m high, with `n` shops."""
+    shops = [(np.array([-24.0 + 8 * i, z + 2.0]), {"shop": "books", "name": f"Shop {i}"})
+             for i in range(n)]  # fmt: skip
+    return _place([_fp("t:b", -28, z, 8 * n, 18, peak_m=8.0)], shops=shops)["t:b"]
+
+
+def test_a_block_drawn_as_one_building_is_a_row_of_different_shops():
+    b = _block()
+    styles = [s for _, _, s in b.row]
+    assert len(styles) == 6 and all(p != q for p, q in zip(styles[:-1], styles[1:], strict=True))
+    wall = extrude_building(b)
+    tri = wall.positions[wall.indices.reshape(-1, 3)]
+    v = wall.uvs[wall.indices.reshape(-1, 3)][..., 1].mean(axis=1)
+    front = np.all(np.abs(tri[..., 2] - 12.0) < 0.01, axis=1) & (tri[..., 1].min(axis=1) > 103.0)
+    for p, q, style in b.row:  # each shop's wall upstairs is its own band of the atlas
+        lo, hi = sorted((p[0], q[0]))
+        here = front & (tri[..., 0].min(axis=1) > lo - 0.01) & (tri[..., 0].max(axis=1) < hi + 0.01)
+        v0, v1 = band_v(style)
+        assert here.any() and np.all((v[here] > v0) & (v[here] < v1))
+    mesh = fa.facade_mesh([b])
+    assert sum(len(_cells(mesh, n)) for n in ("sash", "sash_dark", "arched")) >= 12
+    assert not _block(z=40).row  # a plaza behind its lot stays one building
+    assert not _block(n=1).row
+
+
 def test_quads_face_out_of_the_wall_and_read_the_right_way_round():
     b = _row(1)["t:0"]
     mesh = fa.facade_mesh([b])

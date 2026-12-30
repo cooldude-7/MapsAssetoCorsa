@@ -452,6 +452,7 @@ _STORE_AMENITIES = _RETAIL_AMENITIES | {"car_wash", "ice_cream", "food_court", "
 _STORE_MIN_M2 = 40.0
 _STORE_SOFT_M2 = 400.0
 _STORE_TOWER_M = 14.0
+_ROW_M = 14.0  # a main street's shops stand this close to the middle of the street (ASSUMED)
 _BY_SHOPS = "driftmaps:by_shops"  # a tag: typed from the shops in it (`as_store`)
 _FLATS_M, _FLAT_BLOCK_M, _BLOCK_MIN_M2 = 11.0, 8.5, 350.0  # `_by_roof`
 _LEVEL_M = 2.0  # a roof whose lidar heights lie this close together (p10 to p90) is flat
@@ -779,6 +780,7 @@ class Building:
     doors: tuple[Door, ...] = ()
     wall_u0: tuple[float, ...] | None = None
     street_y: tuple[tuple[float, float] | None, ...] = ()  # shop fronts: the ground before it
+    row: tuple[tuple[np.ndarray, np.ndarray, str], ...] = ()  # (from, to, wall style) per shop
     wall_tagged: bool = False  # the map says what the wall is: photos don't change it
     # Commercial use ("retail", "industrial", "institutional", "office", "apartments" or ""),
     # the band of the ground storey (storefronts, loading docks) on the ring edges flagged in
@@ -1533,6 +1535,51 @@ def _place_doors(
         b.doors = tuple(doors.get(b.id, ()))
 
 
+def _split_row(b: Building) -> None:
+    """Sources draw a main street's block as one footprint, but it is a row of shops, each with
+    a front of its own: every unit gets its own wall (`Building.row`), for the storeys above
+    it too. Only right at a street with two or more shops known; a plaza stays one building."""
+    from driftmaps.geometry.storefronts import front_units, shop_name
+
+    units = front_units(b)
+    if len(units) < 2 or len({shop_name(t) for _, t in b.shops} - {None, ""}) < 2:
+        return
+    row, last = [], ""
+    for k, (_, start, along, _, w) in enumerate(units):
+        style = b.wall_style if k == 0 else _pick(
+            [s for s in _SHOP_ROW_WALLS if s[0] != last], _u01(b.id, k, "row"))  # fmt: skip
+        row.append((start, start + w * along, style))
+        last = style
+    b.row = tuple(row)
+    for part in b.levels:
+        part.row = b.row
+
+
+def row_pieces(b: Building, a: np.ndarray, d: np.ndarray, length: float) -> list:
+    """The wall from `a` along the unit vector `d` cut at the shops of `b.row` that it stands
+    on or right behind: [(from, to, style or None)] in metres."""
+    n = np.array([-d[1], d[0]])
+    got = []
+    for p, q, style in b.row:
+        if abs((p - a) @ n) < 0.6 and abs((q - a) @ n) < 0.6 and (q - p) @ d > 0:
+            x0, x1 = max(0.0, float((p - a) @ d)), min(length, float((q - a) @ d))
+            if x1 - x0 > 0.05:
+                got.append((x0, x1, style))
+    if not got:
+        return []
+    out, x = [], 0.0
+    for x0, x1, style in sorted(got):
+        if x0 > x + 0.05:
+            out.append((x, x0, None))
+        out.append((x if x0 <= x + 0.05 else x0, x1, style))
+        x = x1
+    if length > x + 0.05:
+        out.append((x, length, None))
+    else:
+        out[-1] = (out[-1][0], length, out[-1][2])
+    return out
+
+
 def _at_street_level(b: Building, ground: Callable[[np.ndarray], np.ndarray]) -> None:
     """Shops stand level with the sidewalk before their front, not with the ground under the
     middle of the building; the roof stays where it is."""
@@ -2042,6 +2089,9 @@ def place_buildings(
 
     for b in out:
         _at_street_level(b, ground)
+        if (b.use == "retail" and not b.wall_tagged
+                and any_lines[int(any_tree.nearest(b.polygon))].distance(b.polygon) <= _ROW_M):
+            _split_row(b)  # fmt: skip
 
     # Byte budget: the street front always (within `frontage_m` of the drivable edge), then
     # the rest nearest the road relative to size first, within the town or country budget.
@@ -2273,10 +2323,12 @@ def _walls(b: Building, ring: np.ndarray, rows: np.ndarray, size: int) -> MeshDa
             k0, k1 = int(dist[i] // blank) + 1, int(math.ceil((dist[i] + length) / blank))
             cuts[1:1] = [k * blank - dist[i] for k in range(k0, k1)
                          if 0.01 < k * blank - dist[i] < length - 0.01]  # fmt: skip
-        for (lo, hi, f_lo, f_hi), (x0, x1) in itertools.product(rows, itertools.pairwise(cuts)):
+        pieces = row_pieces(b, a, d, length) if b.row else []
+        pieces = pieces or [(x0, x1, None) for x0, x1 in itertools.pairwise(cuts)]
+        for (lo, hi, f_lo, f_hi), (x0, x1, own) in itertools.product(rows, pieces):
             low = (bool(b.ground_style) and b.ground_y + 1e-6 < hi <= first + 1e-6
                    and bool(ground[edge[i]]))  # fmt: skip
-            vt, vb = (g_top, g_bot) if low else (v_top, v_bot)
+            vt, vb = (g_top, g_bot) if low else band_v(own, size) if own else (v_top, v_bot)
             if lo >= max(ya, yb) - 1e-9:
                 break
             y0, y1 = ya + (yb - ya) * x0 / length, ya + (yb - ya) * x1 / length
@@ -2290,7 +2342,10 @@ def _walls(b: Building, ring: np.ndarray, rows: np.ndarray, size: int) -> MeshDa
             xyz[:, 2] = a[1] + uv_[:, 0] * d[1]
             xyz[:, 1] = uv_[:, 1]
             u = (s0[i] + uv_[:, 0]) / ATLAS_U_M
-            if fronts[edge[i]] and not low:
+            if own and not low:
+                if own in WINDOWED:
+                    u = (WINDOW_ZONE_M + 0.2 + uv_[:, 0] - x0) / ATLAS_U_M
+            elif fronts[edge[i]] and not low:
                 u = (WINDOW_ZONE_M + 0.2 + uv_[:, 0] - x0
                      + (dist[i] + x0 + 1e-6) % blank) / ATLAS_U_M  # fmt: skip
             if full and lo >= b.eave_y - 1e-6 and e_len[i] <= _GABLE_BLANK_M:

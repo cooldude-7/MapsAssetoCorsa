@@ -108,7 +108,7 @@ class _Quads:
 
 
 def _main_street(b: Building) -> bool:
-    return b.eave_h >= MAIN_STREET_M or b.use != "retail"
+    return b.eave_h >= MAIN_STREET_M or b.use != "retail" or bool(b.row)
 
 
 def _fronts(b: Building, q: _Quads) -> None:
@@ -117,7 +117,8 @@ def _fronts(b: Building, q: _Quads) -> None:
         return
     main = _main_street(b)
     pool = [*_HERITAGE, *_PLAIN[:3]] if main and b.town else list(_PLAIN)
-    one = len({s[1].get("name") for s in b.shops}) <= 1 and len(units) > 1 and b.area_m2 > 600.0
+    names = {s[1].get("name") for s in b.shops}
+    one = (len(names) == 1 or not names and not main) and len(units) > 1 and b.area_m2 > 600.0
     last = ""
     for k, (i, start, along, n, w) in enumerate(units):
         right = along  # left to right for who stands in front of the wall
@@ -141,6 +142,9 @@ def _fronts(b: Building, q: _Quads) -> None:
             cloths = list(AWNINGS)
             cloth = cloths[int(_u01(b.id, k, "cloth") * len(cloths))]
             _awning(q, c, right, n, 0.88 * w, top - GROUND_STOREY_M, f"awning_{cloth}")
+    if b.row:
+        _row_tops(b, q)
+        return
     if main and b.roof.rise <= 0.0:
         _cornices(b, q)
     # The storeys above: `buildings._walls` leaves the painted band of these walls blank.
@@ -153,10 +157,44 @@ def _fronts(b: Building, q: _Quads) -> None:
         length = float(np.linalg.norm(d))
         right = d / length
         n = np.array([-right[1], right[0]])
+        if b.row:
+            continue
         if b.eave_h >= MAIN_STREET_M:
             _upstairs(b, ring[i], right, n, length, q, kind)
         for part in b.levels:  # higher parts whose wall stands on this one
             _part_windows(b, part, ring[i], right, n, length, q)
+
+
+def _row_tops(b: Building, q: _Quads) -> None:
+    """Windows and a cornice for every shop of a row, up to the roof that stands over it."""
+    from driftmaps.geometry.buildings import row_pieces
+
+    for level in (b, *b.levels):
+        r = np.asarray(level.ring, np.float64)
+        for i in range(len(r)):
+            d = r[(i + 1) % len(r)] - r[i]
+            length = float(np.linalg.norm(d))
+            if length < 2.0:
+                continue
+            right = d / length
+            n = np.array([-right[1], right[0]])
+            for x0, x1, style in row_pieces(level, r[i], right, length):
+                if style is None or x1 - x0 < 1.5:
+                    continue
+                key = min((float(np.linalg.norm(p - r[i] - x0 * right)), k)
+                          for k, (p, _, _) in enumerate(b.row))[1]  # fmt: skip
+                a, e = r[i] + x0 * right, r[i] + x1 * right
+                covered = any(p.polygon.distance(shapely.Point(0.5 * (a + e))) < 0.5
+                              for p in b.levels if p is not level
+                              and p.base_y > level.base_y)  # fmt: skip
+                if level is not b or b.eave_h >= MAIN_STREET_M:
+                    kind = ("sash", "sash_dark", "arched")[int(_u01(b.id, key, "sash") * 3)]
+                    _upstairs(level, a, right, n, x1 - x0, q, kind)
+                if not covered:
+                    cell = _trim(b.id, key)
+                    y = level.eave_y
+                    q.ledge(a, e, right, n, y - 0.32, y + 0.06, 0.22, cell)
+                    q.ledge(a, e, right, n, y - 0.46, y - 0.32, 0.11, cell)
 
 
 def _part_windows(b: Building, part: Building, a, right, n, length: float, q: _Quads) -> None:
@@ -198,14 +236,18 @@ _TRIMS = (("trim_stone", 30), ("trim_white", 25), ("trim_cream", 20), ("trim_bla
           ("trim_brown", 10))  # fmt: skip
 
 
-def _cornices(b: Building, q: _Quads) -> None:
-    ring = np.asarray(b.ring, np.float64)
-    u, cell = _u01(b.id, "trim"), _TRIMS[0][0]
+def _trim(*key: object) -> str:
+    u = _u01(*key, "trim")
     for name, share in _TRIMS:
         if u < share / 100.0:
-            cell = name
-            break
+            return name
         u -= share / 100.0
+    return _TRIMS[0][0]
+
+
+def _cornices(b: Building, q: _Quads) -> None:
+    ring = np.asarray(b.ring, np.float64)
+    cell = _trim(b.id)
     for i in sorted({s[0] for s in front_units(b)}):
         a, e = ring[i], ring[(i + 1) % len(ring)]
         right = (e - a) / float(np.linalg.norm(e - a))
@@ -342,7 +384,7 @@ def _upstairs(b: Building, a, right, n, length: float, q: _Quads, kind: str | No
         return
     pitch = min(pitch * 1.25, (length - 0.7) / m)
     for lo, hi in zip(ys[:-1], ys[1:], strict=True):
-        if lo < b.ground_y + GROUND_STOREY_M - 0.1:
+        if (b.ground_style and lo < b.ground_y + GROUND_STOREY_M - 0.1) or hi - lo < 2.2:
             continue
         tall = min(h, 0.62 * (hi - lo))
         y = lo + 0.24 * (hi - lo) + 0.12

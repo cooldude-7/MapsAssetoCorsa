@@ -16,8 +16,8 @@ wall is sampled on a grid of points above the storefront and below the eave. Of 
 
 A colour counts when two photos agree on it (`AGREE`), or a single one is very clear.
 `wall_colours` returns the colours, `paint_walls` gives each building the nearest wall style of
-its kind (brick tones, painted walls; siding on houses). Buildings no photo
-shows, and those whose wall the map describes, keep what they had.
+its kind (brick tones, painted walls; siding on houses). The shops of a row are measured
+one by one. Buildings no photo shows, and those whose wall the map describes, keep what they had.
 """
 
 from __future__ import annotations
@@ -93,14 +93,47 @@ class _Walls:
     length: np.ndarray
 
 
+@dataclass
+class _Shop:
+    """One shop of a row (`Building.row`), looked at like a building."""
+
+    of: int  # building index
+    unit: int
+    polygon: shapely.Polygon
+    eave_h: float
+    ground_y: float
+    use: str
+    category: str
+
+
+def shops_of(buildings: Sequence[Building]) -> list[_Shop]:
+    """The shops of all rows; `wall_colours` numbers them after the buildings."""
+    out = []
+    for k, b in enumerate(buildings):
+        for u, (p, q, _) in enumerate(b.row):
+            mid = shapely.Point(0.5 * (p + q))
+            top = max([b.eave_y, *(v.eave_y for v in b.levels if v.polygon.distance(mid) < 0.6)])
+            out.append(_Shop(k, u, b.polygon, top - b.ground_y, b.ground_y, b.use, b.category))
+    return out
+
+
 def _walls(buildings: Sequence[Building]) -> _Walls:
     own, a, b = [], [], []
+    shop = len(buildings)
+    for h in buildings:
+        for p, q, _ in h.row:
+            own.append(np.array([shop]))
+            a.append(np.asarray(p, np.float64)[None])
+            b.append(np.asarray(q, np.float64)[None])
+            shop += 1
     for k, h in enumerate(buildings):
         if h.canopy is not None or h.category == "shed" or h.area_m2 < 40.0:
             continue
         ring = np.asarray(h.ring, np.float64)
         nxt = np.roll(ring, -1, axis=0)
         keep = np.linalg.norm(nxt - ring, axis=1) >= MIN_WALL_M
+        if h.row and h.ground_edges is not None:  # its fronts are the shops' above
+            keep &= ~np.asarray(h.ground_edges, bool)
         own.append(np.full(int(keep.sum()), k))
         a.append(ring[keep])
         b.append(nxt[keep])
@@ -122,7 +155,8 @@ def pick_points(
     w = _walls(buildings)
     if not len(points) or not len(w.owner):
         return []
-    big = np.array([b.category == "commercial" for b in buildings])[w.owner]
+    big = np.array([b.category == "commercial" for b in [*buildings, *shops_of(buildings)]])
+    big = big[w.owner]
     mid = 0.5 * (w.a + w.b)
     near = cKDTree(mid).query(xz)[0] <= REACH_M[1]
     shop = (cKDTree(mid[big]).query(xz)[0] <= 30.0) if big.any() else np.zeros(len(xz), bool)
@@ -157,7 +191,7 @@ def _rays(points: np.ndarray, eye: np.ndarray) -> np.ndarray:
     return np.stack([d[:, 0], -d[:, 2], d[:, 1]], axis=1)  # east, north, up
 
 
-def _views(photos: Sequence[StreetPhoto], at: np.ndarray, buildings: Sequence[Building],
+def _views(photos: Sequence[StreetPhoto], at: np.ndarray, buildings: Sequence[Building | _Shop],
            w: _Walls) -> list[tuple[int, int, int, float]]:  # fmt: skip
     """(photo, building, wall, score): which photo shows which wall, and how large."""
     mid = 0.5 * (w.a + w.b)
@@ -174,7 +208,7 @@ def _views(photos: Sequence[StreetPhoto], at: np.ndarray, buildings: Sequence[Bu
     ij, dist, cos = ij[ok], dist[ok], cos[ok]
     if not len(ij):
         return []
-    polys = np.array([b.polygon.buffer(-0.4) for b in buildings])
+    polys = np.array([b.polygon.buffer(-0.4) for b in buildings if not isinstance(b, _Shop)])
     tree = shapely.STRtree(polys)
     lines = shapely.linestrings(np.stack([at[ij[:, 0]], mid[ij[:, 1]]], axis=1))
     hit, _ = tree.query(lines, predicate="intersects")
@@ -317,11 +351,12 @@ def wall_colours(
     buildings: Sequence[Building], photos: Sequence[StreetPhoto], at: np.ndarray,
     images: Callable[[list[StreetPhoto]], dict[str, np.ndarray]], most: int = MAX_PHOTOS,
 ) -> dict[int, WallColour]:  # fmt: skip
-    """Building index -> its wall's colour. `at`: the photos' places (XZ); `images(photos)`
-    gives the pictures by photo id."""
+    """Building index (or, after the last building, `shops_of` index) -> its wall's
+    colour. `at`: the photos' places (XZ); `images(photos)` gives the pictures by photo id."""
     w = _walls(buildings)
     if not len(w.owner) or not len(photos):
         return {}
+    buildings = [*buildings, *shops_of(buildings)]
     views = _views(photos, np.asarray(at, np.float64), buildings, w)
     weight = np.array([3.0 if b.category == "commercial" else 1.0 for b in buildings])
     chosen = _choose(views, weight, most)
@@ -415,7 +450,19 @@ def paint_walls(
     from driftmaps.geometry.buildings import _wall_starts
 
     stats = {"measured": len(colours), "changed": 0}
+    shops = shops_of(buildings)
     for k, c in sorted(colours.items()):
+        if k >= len(buildings):
+            shop = shops[k - len(buildings)]
+            b = buildings[shop.of]
+            p, q, was = b.row[shop.unit]
+            new = nearest_style(c.lab, [n for n in _BRICKS + _PAINTED if n in rgb], rgb)
+            stats["changed"] += new != was
+            b.row = (*b.row[: shop.unit], (p, q, new), *b.row[shop.unit + 1 :])
+            for part in b.levels:
+                part.row = b.row
+            b.mesh = None
+            continue
         b = buildings[k]
         names = [n for n in _choices(b) if n in rgb]
         if not names:
