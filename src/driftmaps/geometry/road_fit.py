@@ -1273,7 +1273,7 @@ def _travelled(fit: RoadFit, tracks, r, s, oneway) -> None:
         hw = float(fit.half[i])
         ye = sorted(float(o[i]) for c, o, _ in at if c == "yellow" and np.isfinite(o[i]))
         wh = [(float(o[i]), int(k[i])) for c, o, k in at if c == "white" and np.isfinite(o[i])]
-        wh.sort()
+        wh = sorted(w for w in wh if abs(w[0]) < hw + 1.0)  # (the rest is a sidewalk's edge)
         if ow[i]:
             start = hw if not ye or hw - ye[-1] > 1.2 else ye[-1]
             cnt, end = _zones(start, [(start - o, k) for o, k in wh[::-1] if o < start - 1.0],

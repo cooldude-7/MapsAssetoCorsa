@@ -27,6 +27,7 @@ from driftmaps.geometry.road_fit import (
     _open_out,
     _painted,
     _together,
+    _travelled,
     _turn_lane,
     _unbuilt,
     _uncrossed,
@@ -625,3 +626,12 @@ def test_a_road_far_beside_the_maps_line_is_found_by_its_yellow_line(taken):
     else:
         assert np.allclose(fit.shift[mid], 6.0, atol=0.5) and fit.measured[mid].all()
         assert np.allclose(fit.half[mid], 5.5, atol=0.6)
+
+
+def test_a_sidewalks_edge_is_no_lane():
+    n = ROWS
+    s = np.arange(n) * 0.5
+    fit = RoadFit(np.full(n, 4.9), np.zeros(n), np.ones(n, bool), np.ones(n, bool), [])
+    tracks = [line(-0.9, colour="yellow"), line(-7.7), line(-10.7)]
+    _travelled(fit, tracks, s, s, np.zeros(n))
+    assert (fit.n_right == 1).all() and (fit.n_left == 1).all()
