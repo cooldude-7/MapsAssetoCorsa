@@ -432,7 +432,10 @@ def plan_water(
             mine = _merged([np.asarray(g.coords) for _, p in lines
                             for g in shapely.get_parts(shapely.LineString(p).intersection(part))
                             if g.geom_type == "LineString" and g.length > 3.0])  # fmt: skip
-            got = _river_levels(part, mine, height, min((b.level for b in into), default=None))
+            own = height(_inside_points(part, SAMPLES))
+            own = np.median(own[np.isfinite(own)]) if np.isfinite(own).any() else np.inf
+            below = [b.level for b in into if b.level < own + 0.5]  # (not a mill pond above it)
+            got = _river_levels(part, mine, height, min(below, default=None))
             if got is None:
                 skip("no_ground")
                 continue
@@ -454,10 +457,15 @@ def plan_water(
             band = shapely.union_all(_polygons(got[0].difference(taken)))
             if band.area < 4.0:
                 continue
-            into = [b.level for b in bodies if b.polygon.distance(band) < MOUTH_M]
+            on = np.flatnonzero(shapely.dwithin(band, shapely.points(got[1]), 1.0))
+            # Only what it runs into holds it up, not the pond or creek it comes from.
+            end = shapely.Point(got[1][on[-1] if len(on) else -1])
+            into = [float(b.height(np.array([[end.x, end.y]]))[0]) for b in bodies
+                    if b.polygon.distance(end) < MOUTH_M]  # fmt: skip
             lev = np.maximum(got[2], min(into)) if into else got[2]
             bodies.append(WaterBody(p.id, "river" if kind == "river" else "creek", band,
-                                    float(lev.min()), p.tags, got[1], lev))  # fmt: skip
+                                    float(lev[on if len(on) else slice(None)].min()), p.tags,
+                                    got[1], lev))  # fmt: skip
             taken = shapely.union(taken, band)
     shores = []
     for p in osm.shores:
