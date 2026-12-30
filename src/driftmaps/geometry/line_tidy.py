@@ -354,12 +354,15 @@ def _one_rhythm(lines: list[PaintLine], s: np.ndarray) -> None:
     """Where one broken line takes over from another, two dashes can almost touch: one goes."""
     whites = _whites(lines)
     pieces = [(p, a, b) for p in whites for a, b in painted_runs(p.keep, s, 0.1)]
+    starts = np.array([s[a] for _, a, _ in pieces])
+    ends = np.array([s[b] for _, _, b in pieces])
     for p, a, b in pieces:
         if s[b] - s[a] > DASH_M or not p.keep[a:b].all():
             continue
-        for q, c, d in pieces:
-            near = abs(s[c] - s[b]) < 3.0 or abs(s[a] - s[d]) < 3.0
-            if q is p or not near or not q.keep[c:d].any():
+        # (only the pieces that begin or end within 3 m: all pairs took seconds on a long road)
+        for j in np.nonzero((np.abs(starts - s[b]) < 3.0) | (np.abs(s[a] - ends) < 3.0))[0]:
+            q, c, d = pieces[j]
+            if q is p or not q.keep[c:d].any():
                 continue
             if abs(q.offset[c] - p.offset[a]) < MEET_M and s[d] - s[c] >= s[b] - s[a]:
                 p.keep[a:b] = False
@@ -402,6 +405,7 @@ def clear_of_lines(
     along the lines `others`, painted already."""
     if others.is_empty:
         return list(lines)
+    shapely.prepare(others)  # (many points against one big shape: seconds instead of a minute)
     out = []
     for p in lines:
         if p.colour == "white":
@@ -423,6 +427,7 @@ def clear_of_islands(
     curb itself, seen from the air: all of it goes, not only the hidden pieces."""
     if islands.is_empty:
         return list(lines)
+    shapely.prepare(islands)  # (as above)
     out = []
     for p in lines:
         at = xz + left * np.asarray(p.offset)[:, None]
