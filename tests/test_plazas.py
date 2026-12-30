@@ -242,7 +242,7 @@ def test_a_plazas_own_road_has_no_boulevard():
     grass = _network().urban_bands["boulevard"].intersection(shapely.box(90, 40, 110, 110))
     assert grass.area > 50.0
     net = _network(lambda xz, half: True)
-    assert not net.side_roads[0].urban.any()
+    assert not net.side_roads[0].urban.any() and net.side_roads[0].shoulder == 0.0
     deep = shapely.box(90, 40, 110, 110)
     assert net.urban_bands["boulevard"].intersection(deep).area == 0.0
 

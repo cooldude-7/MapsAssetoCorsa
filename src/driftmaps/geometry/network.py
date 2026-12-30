@@ -1441,6 +1441,7 @@ def build_network(
     owners: list[CentreLine] = []
     built: dict[int, int] = {}
     curbed: list[np.ndarray | None] = [None] * len(raw)
+    level: set[int] = set()  # roads with pavement right beside them, no shoulder
     if urban is not None:
         curbed = area_urban  # free roam
         if area_urban is None:
@@ -1451,6 +1452,7 @@ def build_network(
             if t.get("highway") == "service" and curbed[k] is not None and curbed[k].any() and (
                     bare(m0.centre[:, [0, 2]], m0.half_width)):  # fmt: skip
                 curbed[k] = np.zeros(len(m0), bool)
+                level.add(k)
     for i in order:
         r, m0 = raw[i], models0[i]
         xz = m0.centre[:, [0, 2]]
@@ -1481,6 +1483,8 @@ def build_network(
         urban_flags = curbed[i]
         if urban_flags is not None and paved and float(np.mean(urban_flags)) > 0.5:
             shoulder = 0.0  # curbed: the urban section takes the shoulder's place
+        if i in level:
+            shoulder = 0.0
         ow = is_oneway(tags)
         along = bool(r["along"][len(r["along"]) // 2])
         oneway = 0 if ow == 0 else (ow if along else -ow)
