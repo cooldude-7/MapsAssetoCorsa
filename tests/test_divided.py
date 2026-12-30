@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import shapely
 
+from driftmaps.build import _tapered
 from driftmaps.geometry.divided import (
     carriageway,
     carriageway_key,
@@ -125,3 +126,38 @@ def test_network_builds_the_median_and_a_junction_across_both_carriageways():
     assert not any(it.ref == f"junction:{w_nodes[10]}" and it.kind.startswith("sign:stop")
                    and math.hypot(it.xz[0] - 100.0, it.xz[1] + 7.0) < 4.0
                    for it in net.planned_items)  # fmt: skip
+
+
+def test_a_road_narrows_beside_a_median_without_a_step():
+    s = np.arange(0.0, 101.0)
+    wide = np.full(101, 7.5)
+    half = _tapered(s, wide, np.where((s >= 40) & (s <= 60), 6.8, 7.5))
+    assert np.allclose(half[40:61], 6.8) and np.allclose(half[[0, 100]], 7.5)
+    assert np.abs(np.diff(half)).max() < 0.1
+
+
+def test_a_carriageways_lines_run_on_between_two_entrances():
+    """The piece between two entrances 25 m apart lies "inside one intersection": it had no
+    lane line at all."""
+    east = {"highway": "primary", "name": "Main Road", "oneway": "yes", "lanes": "2"}
+    xs = np.array([0.0, 60, 90, 115, 160, 200])
+    ways = [
+        NetWay(1, (1, 2, 3, 4, 5, 6), np.stack([xs, 0 * xs], 1), east),
+        NetWay(2, (16, 15, 14, 13, 12, 11), np.stack([xs[::-1], np.full(6, -14.0)], 1), dict(east)),
+        NetWay(3, (13, 21), np.array([[90, -14], [90, -60.0]]), {"highway": "service"}),
+        NetWay(4, (14, 22), np.array([[115, -14], [115, -60.0]]), {"highway": "service"}),
+    ]  # fmt: skip
+    model = _model(_line(0.0), 3.6)
+    n = len(model)
+    net = build_network(
+        model, ways, route_nodes=[*range(1, 7)], route_segments={(k, k + 1) for k in range(1, 6)},
+        route_highway=["primary"] * n, route_oneway=np.ones(n, np.int64),
+        dtm=lambda xz: np.zeros(len(np.asarray(xz).reshape(-1, 2))),
+        options=NetworkOptions(radius_m=120.0), route_way_id=np.ones(n, np.int64),
+        route_way_tags={1: east},
+    )  # fmt: skip
+    white = [p.mesh for p in net.pieces if p.material == "paint_white"]
+    mid = np.concatenate([m.positions[m.triangles].mean(axis=1) for m in white])
+    x = np.sort(mid[np.abs(mid[:, 2] + 14.0) < 0.5][:, 0])
+    assert ((x > 92) & (x < 113)).any()
+    assert np.diff(x[(x > 20) & (x < 180)]).max() < 16.0

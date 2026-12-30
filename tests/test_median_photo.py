@@ -101,6 +101,26 @@ def test_a_turn_lane_gets_its_line_and_arrows(dashes):
     assert max(p.bounds[2] for p in arrows) == pytest.approx(N - 1 - 6.0, abs=2.5)
 
 
+def test_a_turn_lanes_line_is_painted_once():
+    cws = _pair()
+    (st,) = divided.median_strips(cws)
+    px, off = _photo(_flat(2.4), _flat(0.8), lines=[(-2.4, range(N))])
+    read = median_photo.follow(px, off, st.gap)
+    turn: list = []
+    first = _bay_paint(st, read, cws, shapely.Polygon(), None, turn)
+    assert turn and first
+    # The road's own line runs there already: only the arrows are left to paint.
+    own = shapely.LineString([(0, 3.7), (N, 3.7)])
+    arrows = _bay_paint(st, read, cws, shapely.Polygon(), own, [])
+    assert arrows and all(p.centroid.y > 4.5 for p in arrows)
+    # No turn lane leads onto a bridge; one behind it is no concern.
+    ahead, behind = shapely.box(N + 2, -3.5, N + 60, 3.5), shapely.box(-60, -3.5, -2, 3.5)
+    assert _bay_paint(st, read, cws, shapely.Polygon(), None, [], ahead) == []
+    assert _bay_paint(st, read, cws, shapely.Polygon(), None, [], behind)
+    # Another pair of carriageways holding the same lane adds nothing.
+    assert _bay_paint(st, read, cws, shapely.Polygon(), None, turn) == []
+
+
 def test_no_turn_lane_beside_a_median_that_fills_the_gap():
     cws = _pair()
     (st,) = divided.median_strips(cws)

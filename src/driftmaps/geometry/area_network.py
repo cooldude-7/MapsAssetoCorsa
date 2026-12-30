@@ -583,21 +583,12 @@ class AreaNetwork:
     ) -> AreaHeight:
         return AreaHeight(route, self.lines, planes)
 
-    def side_lines(
-        self, sr: SideRoad, carriage, others, side_cut, height, batch, right_hand: bool, graph
-    ) -> None:
-        """`network._side_lines` for each stretch of the street with the same lanes, tested
-        only against what is near it."""
+    def side_paint(self, sr: SideRoad, right_hand: bool, graph) -> list[tuple]:
+        """(piece of the street, `network._side_paint`) for each stretch with the same lanes."""
         m = sr.model
         if len(m) < 2:
-            return
-        lo, hi = sr.xz.min(axis=0) - 25.0, sr.xz.max(axis=0) + 25.0
-        view = shapely.box(*lo, *hi)
-        if not hasattr(self, "_tree") or self._tree_of is not carriage:
-            self._tree, self._tree_of = shapely.STRtree(carriage), carriage
-        near = set(self._tree.query(view).tolist())
-        local = [c if k in near else shapely.Polygon() for k, c in enumerate(carriage)]
-        block = clip_box(others, *lo, *hi)
+            return []
+        out = []
         for a, b, tags in _spans(sr, graph):
             ow = is_oneway(tags)
             part = RoadModel(
@@ -610,9 +601,25 @@ class AreaNetwork:
                 urban=None if sr.urban is None else sr.urban[a : b + 1],
                 fit=None if sr.fit is None else sr.fit.part(a, b),
             )  # fmt: skip
-            netmod._side_lines(
-                piece, carriage[sr.index], local, block, side_cut, height, batch, right_hand
-            )
+            out.append((piece, netmod._side_paint(piece, right_hand)))
+        return out
+
+    def side_lines(self, sr: SideRoad, parts, carriage, others, side_cut, height, batch) -> None:
+        """`network._side_lines` for each of the `side_paint` pieces, tested only against what
+        is near the street."""
+        if not parts:
+            return
+        lo, hi = sr.xz.min(axis=0) - 25.0, sr.xz.max(axis=0) + 25.0
+        view = shapely.box(*lo, *hi)
+        if not hasattr(self, "_trees"):
+            self._trees = {}
+        if id(carriage) not in self._trees:  # (the list is kept too: its id stays taken)
+            self._trees[id(carriage)] = (shapely.STRtree(carriage), carriage)
+        near = set(self._trees[id(carriage)][0].query(view).tolist())
+        local = [c if k in near else shapely.Polygon() for k, c in enumerate(carriage)]
+        block = clip_box(others, *lo, *hi)
+        for piece, plines in parts:
+            netmod._side_lines(piece, plines, local, block, side_cut, height, batch)
 
 
 def _centre_line(tags: Mapping[str, str], oneway: int, m: RoadModel) -> bool:
