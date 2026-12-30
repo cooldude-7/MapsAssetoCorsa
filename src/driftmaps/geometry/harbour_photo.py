@@ -46,7 +46,9 @@ BOAT_LIGHT = 150.0  # brightness of its middle (0..255); concrete and planks are
 BOAT_LIGHT_WATER = 160.0
 BOAT_BLUE = 32.0  # ... or a blue or green cover: this much more of it than of red
 BOAT_STEP = 26.0  # lighter than what is around it by this much
-YARD_BOATS, YARD_M = 4, 18.0  # on land boats stand together: this many others this close
+YARD_BOATS, YARD_M = 4, 18.0  # on land boats stand together: this many others this close ...
+BOAT_ENDS = 20.0  # ... with an end to them: a footpath or a kerb goes on (`SeenBoat.ends`)
+DOCK_CLEAR = 1.8  # a dock stands out from the water beside it this many times the noise in both
 
 
 class Clock:
@@ -92,6 +94,7 @@ class SeenBoat:
     length: float
     rgb: tuple[int, int, int]  # its middle
     score: float
+    ends: float = 99.0  # its middle is lighter than the ground before bow and stern by this much
 
     def footprint(self, wide: float = BOAT_WIDE) -> shapely.Polygon:
         return oriented(self.x, self.z, self.angle, self.length, self.length * wide)
@@ -291,13 +294,46 @@ def _opened(m: np.ndarray, k: int) -> np.ndarray:
     return m
 
 
+def _clear(bar: Bar, tiles: list[tuple]) -> float:
+    """How plainly a bar stands out from the water on its better side: the step in brightness
+    over the noise in both (the less of infrared and visible light). Sun glitter on waves makes
+    bars too, but they are as rough as the water around them."""
+    a, b = np.array(bar.a), np.array(bar.b)
+    d = (b - a) / bar.length
+    n = np.array([-d[1], d[0]])
+    mid = a + d * np.arange(0.3, bar.length - 0.2, 0.3)[:, None]
+    m = (a + b) / 2
+    off = min(tiles, key=lambda t: max(abs(m - t[1] - t[0].shape[0] * t[2] / 2)))
+    px, origin, res = off
+
+    def at(across: np.ndarray) -> np.ndarray:
+        p = (mid[:, None] + n * np.asarray(across)[None, :, None] - origin) / res
+        c = np.floor(p).astype(int).reshape(-1, 2)
+        c = c[((c >= 0) & (c < px.shape[0])).all(axis=1)]
+        return px[c[:, 1], c[:, 0]].astype(np.float32)
+
+    def noise(v: np.ndarray) -> np.ndarray:
+        return 1.48 * np.median(np.abs(v - np.median(v, axis=0)), axis=0)
+
+    inside = at(np.linspace(-1, 1, 5) * max(bar.width / 2 - 0.3, 0.05))
+    if not len(inside):
+        return 99.0  # its middle is in no photo square: long, not glitter
+    best = np.full(2, -9.0)
+    for side in (-1, 1):
+        beside = at(side * (bar.width / 2 + np.array([0.6, 0.85, 1.1, 1.35, 1.6])))
+        if len(beside):
+            step = np.median(inside, axis=0) - np.median(beside, axis=0)
+            best = np.maximum(best, step / (noise(inside) + noise(beside) + 4.0))
+    return float(best.min())
+
+
 def docks_seen(aerial, water: shapely.Geometry, boats: shapely.Geometry | None = None,
                res: float = RES_M, *, near: shapely.Geometry | None = None,
                late: Callable[[], bool] = lambda: False) -> list[Bar]:  # fmt: skip
     """The straight docks the photo shows on `water`, without what lies in `boats`; those
     nearest `near` first, until it is `late`."""
     inner = water.buffer(-0.5)
-    pts = []
+    pts, tiles = [], []
     for px, ox, oz, core in _tiles(aerial, inner, res, near, late):
         m = _solid_on_water(px, _within(inner, px.shape, ox, oz, res))
         if boats is not None and not boats.is_empty:
@@ -305,6 +341,9 @@ def docks_seen(aerial, water: shapely.Geometry, boats: shapely.Geometry | None =
         m = m.astype(np.uint8)
         m &= ~ndimage.binary_dilation(_opened(m, max(3, round(DOCK_WIDE_M / res))), iterations=3)
         rows, cols = np.nonzero(m & _within(core, px.shape, ox, oz, res))
+        if len(rows):
+            look = np.stack([px[..., 3], px[..., :3].mean(axis=2)], axis=2).astype(np.uint8)
+            tiles.append((look, np.array([ox, oz]), res))
         pts.append(np.stack([ox + (cols + 0.5) * res, oz + (rows + 0.5) * res], axis=1))
     p = np.concatenate(pts) if pts else np.empty((0, 2))
     if not len(p):
@@ -318,7 +357,7 @@ def docks_seen(aerial, water: shapely.Geometry, boats: shapely.Geometry | None =
     for q in np.split(p[order], np.flatnonzero(np.diff(lab[order])) + 1):
         if len(q) * res * res >= 2.5:
             out += _bars(q, res, late=late)
-    return _joined(out)
+    return [b for b in _joined(out) if _clear(b, tiles) > DOCK_CLEAR]
 
 
 def _joined(bars: list[Bar]) -> list[Bar]:
@@ -450,6 +489,21 @@ def _medians(a: np.ndarray, rows: np.ndarray, cols: np.ndarray, k: int) -> np.nd
     return np.median(a.ravel()[(rows * a.shape[1] + cols)[:, None] + near[None, :]], axis=1)
 
 
+def _ends(lum: np.ndarray, r: int, c: int, t: float, long: float, res: float) -> float:
+    """How much lighter a boat's middle is than the lighter of the two places past its ends."""
+    along = np.array([math.sin(t), math.cos(t)]) / res  # rows, columns
+    side = np.array([math.cos(t), -math.sin(t)]) / res
+    wide = np.linspace(-0.3, 0.3, 5) * long * BOAT_WIDE
+
+    def seen(far: np.ndarray) -> float:
+        q = np.array([r, c]) + far[:, None, None] * along + wide[None, :, None] * side
+        q = np.clip(np.rint(q).astype(int), 0, np.array(lum.shape) - 1)
+        return float(np.median(lum[q[..., 0], q[..., 1]]))
+
+    past = long / 2 + np.array([0.3, 0.6, 0.9])
+    return seen(np.linspace(-0.3, 0.3, 9) * long) - max(seen(past), seen(-past))
+
+
 def boats_seen(aerial, zone: shapely.Geometry, *, water: bool = False,
                off: shapely.Geometry | None = None, res: float = BOAT_RES_M,
                near: shapely.Geometry | None = None,
@@ -501,12 +555,15 @@ def boats_seen(aerial, zone: shapely.Geometry, *, water: bool = False,
                 continue
             win = px[max(r - 2, 0) : r + 3, max(c - 2, 0) : c + 3, :3]
             rgb = tuple(int(v) for v in np.median(win.reshape(-1, 3), axis=0))
-            got.append((SeenBoat(x, z, t, long, rgb, float(best[r, c])), slim))
+            ends = _ends(lum, r, c, t, long, res)
+            got.append((SeenBoat(x, z, t, long, rgb, float(best[r, c]), ends), slim))
         out += [b for b, _ in got if core.contains(shapely.Point(b.x, b.z))]
     while not water and out:
         at = np.array([[b.x, b.z] for b in out])
-        near = [len(q) - 1 for q in cKDTree(at).query_ball_point(at, YARD_M)]
-        keep = [b for b, n in zip(out, near, strict=True) if n >= YARD_BOATS]
+        plain = np.array([b.ends > BOAT_ENDS for b in out])
+        by = cKDTree(at).query_ball_point(at, YARD_M)
+        keep = [b for b, q, p in zip(out, by, plain, strict=True)
+                if plain[q].sum() - p >= YARD_BOATS]  # fmt: skip
         if len(keep) == len(out):
             break
         out = keep
