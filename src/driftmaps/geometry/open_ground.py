@@ -325,10 +325,12 @@ POOL_RES_M = 0.4
 
 def pool_pixels(px: np.ndarray) -> np.ndarray:
     """Pixels (..., 4) in a pool's turquoise: blue and green well over red, and dark in the near
-    infrared, which paint, tarpaulins and blue cars are not."""
+    infrared, which paint, tarpaulins and blue cars are not. In the spring photos most pools
+    are covered or dark: only the open blue ones are recognized."""
     r, g, b, n = (px[..., k] for k in range(4))
-    return (g > 1.18 * r) & (b > 1.15 * r) & (g > 70) & (b < 1.35 * g) & (n < 0.8 * g) & (
-        n < 1.05 * r)  # fmt: skip
+    pale = (g > 1.18 * r) & (b > 1.15 * r) & (n < 0.8 * g) & (n < 1.05 * r)
+    deep = (g > 1.26 * r) & (b > 1.2 * r) & (b > 0.9 * g) & (n < 1.1 * b)
+    return (g > 48) & (b < 1.4 * g) & (pale | deep)
 
 
 def photo_pools(
@@ -550,10 +552,9 @@ class _Planner:
                 green = ndimage.binary_opening(photo.classes(p.px)["veg"], iterations=2)
                 if green.any():
                     lawn = photo.band_mask_polygon(green & p.inside(part), p.x0, p.z0, p.res)
-                    lawn = lawn.buffer(0.4).simplify(0.4)
-                    g = part.difference(_union([q for q in _polys(lawn) if q.area > 5.0]))
-                    # What is left of a front lawn's rim is no pavement.
-                    g = g.buffer(-0.5, quad_segs=1).buffer(0.5, quad_segs=1).intersection(part)
+                    # Real lawns only: a hedge, a planter or a tree is no gap in the pavement.
+                    lawn = lawn.buffer(-0.7, quad_segs=2).buffer(1.1, quad_segs=2).simplify(0.3)
+                    g = part.difference(_union([q for q in _polys(lawn) if q.area > 8.0]))
             for q in _polys(g, 1.5):
                 if not touch.dwithin(q, 0.6):
                     continue

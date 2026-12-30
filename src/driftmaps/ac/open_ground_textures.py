@@ -5,9 +5,11 @@ painted here like all others. Tiling, planar UVs, `TILE_M` metres per repeat; BC
 from __future__ import annotations
 
 import functools
+import math
 
 import numpy as np
 from PIL import Image
+from scipy import ndimage
 
 from driftmaps.ac.model import Texture
 from driftmaps.ac.saved import saved
@@ -18,7 +20,7 @@ __all__ = ["TILE_M", "open_ground_texture"]
 
 TILE_M = {
     "dm_og_slabs": 3.0,  # sidewalk concrete in 1.5 m slabs
-    "dm_og_pavers": 1.6,
+    "dm_og_pavers": 1.2,
     "dm_og_wood": 1.4,  # a boardwalk: planks across v
     "dm_og_trail": 3.0,  # trodden earth
     "dm_og_screenings": 2.0,  # the fine limestone of park paths
@@ -82,38 +84,54 @@ def _wood(size: int = 256) -> Image.Image:
     return _to_image(rgb * (1 - 0.65 * np.exp(-((d / 0.006) ** 2)))[:, None, None])
 
 
+def _mown(size: int, rgb, seed: int, contrast: float) -> np.ndarray:
+    """Short grass: `grass_texture` without its bare spots and wide patches."""
+    lum = np.asarray(grass_texture(size, seed=seed), np.float32).mean(axis=2)
+    wide = ndimage.gaussian_filter(lum, size / 24, mode="wrap")
+    lum = contrast * (lum - wide) / lum.mean() + 0.25 * contrast * (wide / wide.mean() - 1)
+    return np.array(rgb, np.float32) * (1 + lum[..., None])
+
+
 def _green(size: int = 256) -> Image.Image:
-    base = np.asarray(grass_texture(size, seed=314), np.float32)
-    lum = base.mean(axis=2, keepdims=True) / base.mean()
-    return _to_image(np.array([100, 130, 62], np.float32) * (1 + 0.35 * (lum - 1)))
+    return _to_image(_mown(size, (100, 130, 62), 314, 0.35))
 
 
 def _fairway(size: int = 512) -> Image.Image:
-    base = np.asarray(grass_texture(size, seed=315), np.float32)
-    lum = base.mean(axis=2, keepdims=True) / base.mean()
-    base = np.array([86, 114, 54], np.float32) * (1 + 0.4 * (lum - 1))
     at = np.arange(size) / size
     # The mower turns at the ends: a light stripe and a dark one, soft at the joint.
-    stripe = 1 + 0.055 * np.clip(6.0 * np.sin(2 * np.pi * at), -1, 1)
+    stripe = 1 + 0.07 * np.clip(6.0 * np.sin(2 * np.pi * at), -1, 1)
+    base = _mown(size, (86, 114, 54), 315, 0.5)
     return _to_image(base * stripe[None, :, None].astype(np.float32))
 
 
-def _flowers(size: int = 256) -> Image.Image:
-    """Bark mulch, half covered by low plants, with blossoms in drifts of one colour."""
+def _flowers(size: int = 512) -> Image.Image:
+    """Bark mulch under clumps of low plants, every clump in blossom of one colour."""
     rng = _rng(316)
-    mulch = _grain(size, (92, 68, 48), 317, 0.10, 0.22)
-    leaf = _grain(size, (62, 92, 42), 318, 0.12, 0.20)
-    where = _spectral_noise((size, size), rng, beta=1.6, min_cycles=4.0)
-    cover = np.clip(2.5 * (where + 0.35), 0, 1)[..., None]
-    rgb = mulch * (1 - cover) + leaf * cover
+    rgb = _grain(size, (92, 68, 48), 317, 0.10, 0.22)
+    leaf = _grain(size, (62, 96, 42), 318, 0.10, 0.25)
     kinds = np.array([[206, 60, 72], [232, 190, 64], [236, 232, 224], [150, 92, 170],
                       [226, 120, 60]], np.float32)  # fmt: skip
-    drift = _spectral_noise((size, size), rng, beta=2.4, min_cycles=2.0)
-    kind = np.clip(((drift + 1.5) / 3.0 * len(kinds)).astype(int), 0, len(kinds) - 1)
-    dots = _spectral_noise((size, size), rng, beta=0.6, cutoff=0.35)
-    bloom = (dots > 1.15) & (cover[..., 0] > 0.5)
-    rgb[bloom] = kinds[kind[bloom]]
-    return _to_image(rgb).resize((2 * size, 2 * size), Image.LANCZOS)
+    n = 9  # clumps along a side
+    at = np.arange(size)
+    y, x = np.meshgrid(at, at, indexing="ij")
+
+    def blob(cx: float, cy: float, r: float) -> np.ndarray:  # 1 in the middle, 0 at the rim
+        dx = (x - cx + size / 2) % size - size / 2
+        dy = (y - cy + size / 2) % size - size / 2
+        return 1.0 - np.hypot(dx, dy) / r
+
+    for row in range(n):
+        for col in range(n):
+            cx, cy = ((np.array([col, row]) + 0.5 + rng.uniform(-0.18, 0.18, 2)) * size / n)
+            r = size / n * rng.uniform(0.46, 0.60)
+            b = blob(cx, cy, r)
+            rgb[b > 0] = (leaf * (0.75 + 0.4 * np.clip(b, 0, 1))[..., None])[b > 0]
+            colour = kinds[(row // 2) % len(kinds)]
+            for _ in range(26):
+                a, d = rng.uniform(0, 2 * np.pi), r * 0.85 * math.sqrt(rng.random())
+                f = blob(cx + d * math.cos(a), cy + d * math.sin(a), size * 0.0075)
+                rgb[f > 0] = colour * rng.uniform(0.85, 1.08)
+    return _to_image(rgb)
 
 
 def _pool(size: int = 256) -> Image.Image:
@@ -121,7 +139,7 @@ def _pool(size: int = 256) -> Image.Image:
     rng = _rng(319)
     ripple = _spectral_noise((size, size), rng, beta=2.0, min_cycles=3.0)
     net = np.exp(-((ripple / 0.16) ** 2))
-    rgb = np.array([72, 158, 176], np.float32) * (1 + 0.03 * ripple[..., None])
+    rgb = np.array([76, 150, 166], np.float32) * (1 + 0.03 * ripple[..., None])
     return _to_image(rgb + 26.0 * net[..., None])
 
 
