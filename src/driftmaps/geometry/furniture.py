@@ -1610,15 +1610,7 @@ def _fit_poles(plan: SignalPlan, surface: DrivableSurface | None) -> None:
             where = "median" if pole.median else "right"
             if not pole.heads and not pole.median and pole.corner is not None:
                 where = "left"  # a far-left corner's own pole
-            planned = pole.xz
             pole.xz = _off_surface(pole.xz, pole.origin, surface, pole.axis, where)
-            if pole.heads and pole.edge is not None and surface.signs is not surface:
-                # Where the only free ground lies beyond a second road (a service road along
-                # the street), the arm ends beside the lanes: the pole stands on the grass
-                # between the curb and the sidewalk instead, as the real ones do.
-                r = np.array([-pole.axis[1], pole.axis[0]])
-                if float((pole.xz - pole.origin) @ r) - pole.edge > MAX_ARM_M:
-                    pole.xz = _off_surface(planned, pole.origin, surface.signs, pole.axis, where)
             if pole.median and (surface.distance(pole.xz[None, :])[0] < CLEARANCE_M
                                 or _beside_primary(pole, plan.poles)):  # fmt: skip
                 pole.median = False

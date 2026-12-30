@@ -443,21 +443,3 @@ def test_the_second_head_is_not_nearer_than_the_first_when_the_crosswalk_is_clos
         assert any(np.allclose(f, -t) for f in host.side)  # carries it, no pole beside it
         assert (float(host.xz @ t) > 4.6) == moved
         assert len([p for p in poles if not p.post]) == 4
-
-
-def test_a_pole_stands_on_the_boulevard_where_a_service_road_runs_along_the_street():
-    """Beside the street: 6 m of grass, then a service road. Behind that road the arm would
-    end 9 m beside the lanes; the pole stands on the grass between the two instead."""
-    road = shapely.box(-60, -7, 60, 7).union(shapely.box(-7, -60, 7, 7))
-    grass = shapely.box(-60, 7, 60, 13)
-    service = shapely.box(-60, 13, 60, 20)
-    whole = shapely.union_all([road, grass, service])
-    far = SignalPlan([_right_pole()])
-    fu._fit_poles(far, DrivableSurface(whole, road.union(service), [], []))
-    assert _off_x(far.poles)["sig:1:0"][0] > 21.0  # (nothing but pavement: behind it all)
-    plan = SignalPlan([_right_pole()])
-    fu._fit_poles(plan, DrivableSurface(whole, road.union(service), [], [], "right", grass))
-    right, along = _off_x(plan.poles)["sig:1:0"]
-    assert 8.0 < right < 12.0 and along == pytest.approx(12.0, abs=1.0)
-    ((arm, _),) = plan.poles[0].arm_heads(plan.poles[0].xz)
-    assert right - arm == pytest.approx(5.0)  # the head hangs over its lane
