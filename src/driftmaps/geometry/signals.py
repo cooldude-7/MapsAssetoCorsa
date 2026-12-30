@@ -82,6 +82,8 @@ MIN_ARM_M = 4.5  # the shortest arm drawn
 MEDIAN_POLE_M = 1.0  # a median pole stands this far left of the lanes beyond the junction
 FAR_LEFT_M = 14.0  # a corner farther left of the lanes is out of a driver's sight
 NEAREST_M = 13.0  # heads stand 12 m or more past the stop line (OTM Book 12, [TOR-SIG] 3.6.1)
+HOST_SHIFT_M = 3.0  # a corner pole moves this far along to carry another approach's head
+HOST_SPARE_M = 1.0  # ... and this much more: moving off the pavement can bring it back
 STOP_BEHIND_M = 2.7  # the stop line's middle, behind the middle of a crosswalk
 HEADS_APART_M = 4.0  # between the two heads of an approach, across
 SIDE_ARM_M = (2.5, 6.0)  # arm of a far-left head: none for less than this, never longer
@@ -366,6 +368,7 @@ def plan_junction(
         return [], 0.0
     corners: list[SignalPole] = []
     second: list[tuple[SignalPole, SignalApproach, np.ndarray | None, np.ndarray]] = []
+    nearest: dict[int, float] = {}  # per corner pole: how near to the centre its heads may be
     for k, leg in enumerate(legs):
         if not leg.arrives:
             continue
@@ -394,6 +397,8 @@ def plan_junction(
         if spot is not None:  # its nose starts behind the far crosswalk
             spot = c + t * max(a, (far.crosswalk or 0.0) + 3.0) + r * spot
         second.append((pole, leg, spot, c + t * a - r * left if seen else pole.xz))
+        nearest[id(pole)] = (-math.inf if leg.crosswalk is None
+                             else NEAREST_M - leg.crosswalk - STOP_BEHIND_M)  # fmt: skip
     poles = list(corners)
     # Secondary heads: in the far median, else on the far-left corner's pole or one of their own.
     for pole, leg, spot, corner in second:
@@ -403,6 +408,14 @@ def plan_junction(
             near = [q for q in corners if np.hypot(*(q.xz - corner)) <= 6.0
                     and float((q.xz - corner) @ t) > -2.0]  # (not much nearer to the drivers)
             host = min(near, key=lambda q: float(np.hypot(*(q.xz - corner))), default=None)
+            # The crossing street's pole may stand too near this approach's stop line (a
+            # crosswalk close to the junction): it stands a little farther along then, its
+            # own arm square to its street as before, or the head gets a pole of its own.
+            short = 0.0 if host is None else nearest[id(pole)] - float((host.xz - c) @ t)
+            if short > HOST_SHIFT_M:
+                host = None
+            elif short > 0.0:
+                host.xz = host.xz + t * (short + HOST_SPARE_M)
         if host is None:
             at = corner if spot is None else spot
             ref = f"{pole.ref}{'s' if spot is None else 'm'}"

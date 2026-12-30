@@ -257,12 +257,14 @@ from driftmaps.geometry.barriers import (
     steel_texture,
 )
 from driftmaps.geometry.bridges import (
+    DECK_WALK_M,
     BridgeOptions,
     BridgePlan,
     bridge_pieces,
     bridge_spans,
     deck_ceiling,
     deck_half_width,
+    deck_walks,
     plan_bridge,
     terrain_through_deck,
 )
@@ -2163,6 +2165,11 @@ def _route_section(geo: TrackGeometry, walks: SidewalkIndex | None) -> None:
     walk_w = np.array([sidewalk_width(t.get("highway", "")) for t in tags])
     geo.section = RouteSection(urban, left, right, walk_w, paths, m.s)
     m.shoulder = np.where(urban, geo.section.width(), m.shoulder)
+    # A deck the sidewalk reaches is wide enough to carry it across (geometry.bridges).
+    for s0, s1, on_left, on_right in deck_walks(m, geo.section.walk_left, geo.section.walk_right):
+        if on_left or on_right:
+            deck = m.bridge & (m.s >= s0 - 1e-6) & (m.s <= s1 + 1e-6)
+            m.shoulder = np.where(deck, np.maximum(m.shoulder, DECK_WALK_M), m.shoulder)
 
 
 def _xz(projection: LocalProjection, lonlat: np.ndarray) -> np.ndarray:
@@ -2661,7 +2668,11 @@ def _bridges(
     ground = _ground_fn(terrain, road_height)
     for k, (m, spans) in enumerate(roads):
         first = m is geo.model
-        pieces, made = bridge_pieces(m, spans, ground, bopt, tag="" if first else f"X{k}")
+        walks = None
+        if first and geo.section is not None:  # the sidewalk goes on across the deck
+            walks = (geo.section.walk_left, geo.section.walk_right)
+        pieces, made = bridge_pieces(m, spans, ground, bopt, tag="" if first else f"X{k}",
+                                     walks=walks)  # fmt: skip
         sc.pieces += pieces
         if first:
             sc.plans = made

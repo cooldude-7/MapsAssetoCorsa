@@ -116,3 +116,25 @@ def test_bridge_keeps_terrain_below_the_deck():
     h = terrain.height_at(np.array([[150.0, 0.0], [150.0, 2.0]]))
     assert np.isfinite(h).all()  # terrain carries on under the deck
     assert (h <= -OPTS.bridge_clearance_m + 1e-6).all()
+
+
+def test_ground_at_a_bridge_corner_follows_the_edge_down_to_the_deck():
+    # Before the bridge the road's edge lies 4.5 m out and 0.22 m up (a sidewalk's back); on
+    # the deck it is the deck's corner at the road's height. The ground cut along the edge
+    # between them must come down with it, not stand 0.2 m high at the corner.
+    xz = np.stack([np.arange(0.0, 301.0), np.zeros(301)], axis=1)
+    bridge = (xz[:, 0] > 120) & (xz[:, 0] < 180)
+    model = model_from(xz, bridge=bridge)
+    rm = build_road_meshes(model)
+    out = np.where(bridge, 4.5, 8.0)[:, None]
+    lift = np.where(bridge, 0.0, 0.22)
+    left = np.stack([xz[:, 0], lift, -out[:, 0]], axis=1)
+    right = np.stack([xz[:, 0], lift, out[:, 0]], axis=1)
+    assert rm.left_outer[0, 2] < 0  # (left is -z here)
+    terrain = build_terrain(model, left, right, lambda p, far: np.full(len(p), 0.3), OPTS)
+    p = terrain.positions
+    for x0, x1 in ((120.0, 121.0), (180.0, 179.0)):  # ground station -> deck station
+        t = (p[:, 0] - x0) / (x1 - x0)
+        on = (t > 0.02) & (t <= 1.0) & (np.abs(np.abs(p[:, 2]) - (8.0 - 3.5 * t)) < 0.02)
+        assert on.sum() >= 4
+        assert np.abs(p[on, 1] - 0.22 * (1.0 - t[on])).max() < 0.05

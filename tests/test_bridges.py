@@ -12,6 +12,8 @@ from scipy.spatial import cKDTree
 from driftmaps.ac.model import MAX_MESH_VERTICES
 from driftmaps.geometry.barriers import plan_barriers
 from driftmaps.geometry.bridges import (
+    DECK_WALK_M,
+    WALK_CURB_M,
     BridgeOptions,
     _deck,
     _pier,
@@ -20,6 +22,7 @@ from driftmaps.geometry.bridges import (
     bridge_spans,
     deck_ceiling,
     deck_half_width,
+    deck_walks,
     plan_bridge,
     terrain_through_deck,
 )
@@ -294,3 +297,46 @@ def test_no_strip_of_ground_across_the_road_in_the_metre_before_a_bridge():
         quad = np.stack([roads.left_outer[k], roads.right_outer[k],
                          roads.right_outer[k + 1], roads.left_outer[k + 1]])[:, [0, 2]]  # fmt: skip
         assert shapely.area(shapely.intersection(tris, shapely.Polygon(quad))).sum() < 0.05
+
+
+def test_a_sidewalk_that_reaches_a_deck_goes_on_across_it_behind_a_curb():
+    m = valley_model()
+    x = m.centre[:, 0]
+    walk_right = ~m.bridge & (x > 150) & (x < 400)  # the street has one on the right only
+    none = np.zeros(len(m), bool)
+    assert deck_walks(m, none, walk_right) == [(*bridge_spans(m)[0], False, True)]
+    assert deck_walks(m, none, none)[0][2:] == (False, False)
+    m.shoulder = np.where(m.bridge, DECK_WALK_M, 4.5)  # (the builder widens the deck for it)
+    pieces, _ = bridge_pieces(m, bridge_spans(m), valley_ground(), walks=(none, walk_right))
+    by = {p.name: p for p in pieces}
+    assert "1ROAD_walk_bridge00_L" not in by and "1KERB_curb_bridge00_L" not in by
+    walk, curb = by["1ROAD_walk_bridge00_R"], by["1KERB_curb_bridge00_R"]
+    assert walk.physical and curb.physical and walk.material == "walk"
+    for piece in (walk, curb):  # nothing looks down
+        assert (face_normals(piece.mesh)[:, 1] > 0.5).all()
+    i = nearest(m, walk.mesh.positions)
+    rel = walk.mesh.positions - m.centre[i]
+    off = np.einsum("ij,ij->i", rel, m.left[i])
+    on = m.bridge[i] & (x[i] > 210) & (x[i] < 290)
+    # On the deck: from the curb's back to the railing, a curb's height above the asphalt.
+    assert off[on].max() == pytest.approx(-(3.5 + WALK_CURB_M), abs=0.02)
+    assert off[on].min() == pytest.approx(-(3.5 + DECK_WALK_M), abs=0.02)
+    assert rel[on, 1].min() == pytest.approx(0.15, abs=0.01)
+    assert rel[on, 1].max() < 0.22
+    # Before and after it: concrete over the boulevard, to where the street's sidewalk is.
+    assert x[i].min() < 202 and x[i].max() > 298
+    assert off[~m.bridge[i]].min() > -(3.5 + 2.45)
+    # The curb is the street's: gutter, a sloped face, 0.15 m up, from the stations beside.
+    c = curb.mesh.positions
+    j = nearest(m, c)
+    coff = np.einsum("ij,ij->i", c - m.centre[j], m.left[j])
+    assert coff.max() == pytest.approx(-3.8, abs=0.02)
+    assert coff.min() > -(3.5 + WALK_CURB_M) - 0.02
+    assert x[j].min() == 204.0 and x[j].max() == 296.0
+
+
+def test_no_sidewalk_on_a_deck_that_was_not_widened_for_it():
+    m = valley_model()
+    walk = ~m.bridge
+    pieces, _ = bridge_pieces(m, bridge_spans(m), valley_ground(), walks=(walk, walk))
+    assert not [p for p in pieces if "walk" in p.name or "KERB" in p.name]

@@ -418,3 +418,28 @@ def test_two_left_turn_lanes_get_a_head_of_their_own_on_the_median():
     alone, both = boxes([]), boxes([np.array([-1.0, 0.0])])
     assert len(both) > len(alone)
     assert min(both) < min(alone) - 0.8  # north of it: left of eastbound drivers
+
+
+def test_the_second_head_is_not_nearer_than_the_first_when_the_crosswalk_is_close():
+    """A T junction: the side street's pole carries the main street's second head. With the
+    main street's crosswalk close to the junction the stop line is close too, and that pole
+    stands farther along the street: both heads 12 m and more past the stop line."""
+    main = {"highway": "secondary", "lanes": "2", "name": "Elm Street"}
+    side = {"highway": "residential", "name": "Fir Lane"}
+
+    def legs(crosswalk):
+        return [SignalApproach(np.array([-1.0, 0.0]), 5.5, main, crosswalk=crosswalk),
+                SignalApproach(np.array([1.0, 0.0]), 5.5, main, crosswalk=12.0),
+                SignalApproach(np.array([0.0, 1.0]), 3.0, side, crosswalk=10.0)]  # fmt: skip
+
+    t = np.array([1.0, 0.0])  # the traffic that arrives on leg 0
+    for crosswalk, moved in ((12.0, False), (5.5, True)):
+        poles, _ = plan_junction(7, np.zeros(2), legs(crosswalk))
+        stop = -(crosswalk + 2.7)
+        past = [float(h @ t) - stop for p in poles for h, ht in head_places(p, p.xz)
+                if float(ht @ t) > 0.9]  # fmt: skip
+        assert len(past) == 2 and min(past) >= (13.0 if moved else 12.0)
+        host = next(p for p in poles if p.heads and abs(p.axis[1]) > 0.9)  # the side street's
+        assert any(np.allclose(f, -t) for f in host.side)  # carries it, no pole beside it
+        assert (float(host.xz @ t) > 4.6) == moved
+        assert len([p for p in poles if not p.post]) == 4

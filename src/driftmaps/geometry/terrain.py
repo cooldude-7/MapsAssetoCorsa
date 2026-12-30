@@ -496,7 +496,8 @@ def build_terrain(
         across *= DECK_SIDE_M / np.maximum(np.linalg.norm(across, axis=1), 1e-9)[:, None]
         deck = footprint_polygon(left_outer + across, right_outer - across, seg)
         hole = shapely.set_precision(shapely.union(hole, deck), HOLE_GRID_M)
-    patch = terrain_patches(hole, pts, heights, simplices[short & ~keep], edge)
+    patch = terrain_patches(hole, pts, heights, simplices[short & ~keep], edge,
+                            _deck_end_outline(model, left_outer, right_outer))  # fmt: skip
     keep &= short
     tris = simplices[keep]
     if patch is not None:
@@ -527,6 +528,23 @@ def build_terrain(
         delaunay=tri,
         kept=keep,
     )
+
+
+def _deck_end_outline(
+    model: RoadModel, left_outer: np.ndarray, right_outer: np.ndarray, step_m: float = 0.5
+) -> np.ndarray:
+    """Points (K, 3) along the road's edge between the last station on the ground and the
+    first one on a bridge. The edge comes in there from the sidewalk's back, 0.2 m above the
+    road, to the deck's corner at the road's height, and the ground cut along it took the
+    sidewalk's height all the way: it stood up through the deck's corner."""
+    out = [np.zeros((0, 3))]
+    for k in np.flatnonzero(model.bridge[:-1] != model.bridge[1:]):
+        g, d = (k, k + 1) if model.bridge[k + 1] else (k + 1, k)  # ground, deck
+        for edge in (left_outer, right_outer):
+            n = max(1, math.ceil(float(np.linalg.norm(edge[d] - edge[g])) / step_m))
+            t = np.linspace(0.0, 1.0, n + 1)[1:, None]
+            out.append(edge[g] + t * (edge[d] - edge[g]))
+    return np.concatenate(out)
 
 
 def _shading(
