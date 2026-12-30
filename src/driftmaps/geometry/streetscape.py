@@ -541,9 +541,35 @@ BANDS: tuple[tuple[str, str, int], ...] = (
 PATH_BAND = ("path", "path")  # the asphalt paths beside the roads (name, mesh material)
 
 
-def walk_area(bands: Mapping[str, shapely.Geometry] | None) -> shapely.Geometry | None:
-    """The sidewalks and paths of a network's `urban_bands`."""
-    got = [g for k in ("walk", "path") if (g := (bands or {}).get(k)) is not None]
+def route_walks(model, section: RouteSection | None) -> list[shapely.Geometry]:
+    """The sidewalks and paths beside the route's own curbs, which are not in the network's
+    `urban_bands`."""
+    if section is None or len(section.urban) != len(model):
+        return []
+    from driftmaps.geometry.road import footprint_polygon
+
+    n = len(model)
+    seg = section.urban[:-1] & section.urban[1:]
+    near = np.broadcast_to(section_offsets(section.walk_w)[0][4], (n,)) + model.half_width
+    out = []
+    for sgn, side in ((1.0, "left"), (-1.0, "right")):
+        walk, path = getattr(section, f"walk_{side}"), getattr(section, f"path_{side}")
+        on = walk | (path > 0)
+        wide = path + np.where(walk, section.walk_w, 0.0)
+        a = near + getattr(section, f"shift_{side}")
+        lines = [model.centre + model.left * (sgn * d)[:, None] for d in (a, a + wide)]
+        g = footprint_polygon(*(lines if sgn < 0 else lines[::-1]), seg & on[:-1] & on[1:])
+        if not g.is_empty:
+            out.append(g)
+    return out
+
+
+def walk_area(
+    bands: Mapping[str, shapely.Geometry] | None, route: Sequence[shapely.Geometry] = ()
+) -> shapely.Geometry | None:
+    """The sidewalks and paths of a network's `urban_bands`, with those of the `route`
+    (`route_walks`)."""
+    got = [g for k in ("walk", "path") if (g := (bands or {}).get(k)) is not None] + list(route)
     return shapely.union_all(got) if len(got) > 1 else (got[0] if got else None)
 
 

@@ -362,6 +362,7 @@ from driftmaps.geometry.streetscape import (
     RouteSection,
     SidewalkIndex,
     UrbanContext,
+    route_walks,
     sidewalk_width,
     walk_area,
     walk_sides,
@@ -2383,6 +2384,16 @@ def _off_driveways(
     return out
 
 
+def _driveway_footprints(buildings: Sequence[Building]) -> list[tuple]:
+    """What `build_driveways` infers driveways to. Not to a house with a lawn all round in the
+    photo, nor to what was drawn as a shed or a pavilion, whatever its outline is tagged."""
+    out = []
+    for b in buildings:
+        kind = "lawn" if b.drives is not None and not b.drives.strips else b.kind
+        out.append((b.polygon, "shed" if b.category == "shed" else kind, _garage_fronts(b)))
+    return out
+
+
 def _driveways(
     net: RoadNetwork,
     m: RoadModel,
@@ -2395,11 +2406,7 @@ def _driveways(
 ) -> RoadMeshes:
     """OSM and inferred driveways (they need the placed buildings) with their mailboxes; the
     route meshes are rebuilt when driveway mouths cut its edge lines or shoulders."""
-    footprints = [
-        (b.polygon, "lawn" if b.drives is not None and not b.drives.strips else b.kind,
-         _garage_fronts(b)) for b in sc.buildings
-    ]  # fmt: skip
-    res = build_driveways(net, footprints, ground, options.network_options)
+    res = build_driveways(net, _driveway_footprints(sc.buildings), ground, options.network_options)
     net.driveways = res.driveways
     net.planned_items = _off_driveways(net.planned_items, net, res.mouths) + res.items
     net.stats.update(res.stats)
@@ -3160,7 +3167,8 @@ def _street_objects(geo: TrackGeometry, plan: FurniturePlan, surface: DrivableSu
         covered=lidar.covered if lidar is not None else None,
         dense=lidar.dense if lidar is not None else None,
         medians=net.medians if net is not None else (),
-        walks=walk_area(net.urban_bands) if net is not None else None,
+        walks=walk_area(net.urban_bands if net is not None else None,
+                        route_walks(geo.model, geo.section)),
         keep_off=net.driveway_area if net is not None else None,
         junctions=net.junction_xz if net is not None else None,
         houses=[p for p in (_footprint_polygon(fp, geo.projection) for fp in (
@@ -3286,7 +3294,8 @@ def _street_trees(geo: TrackGeometry, ground, options, track_id: str, sc: _Scene
         houses += sc.roadside.plan.fence_area()
         low_leaves = sc.roadside.low_leaves(lidar.covered) if lidar is not None else None
     houses = [p for p in houses if p is not None and not p.is_empty]
-    walks = walk_area(net.urban_bands) if net is not None else None
+    walks = walk_area(net.urban_bands if net is not None else None,
+                      route_walks(geo.model, geo.section))  # fmt: skip
     clear = options.verge_m + TREE_WALL_MARGIN_M
     sc.trees, stats = refine_trees(
         sc.trees, (sc.street or {}).get("streets", ()), surface,

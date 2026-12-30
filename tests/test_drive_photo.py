@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import shapely
@@ -121,3 +123,16 @@ def test_each_home_of_a_row_has_its_own_driveway_or_none():
     assert spots[1] is None and spots[2] is None
     assert spots[0][0] == pytest.approx(-12.5, abs=0.5)
     assert spots[3][0] == pytest.approx(10.3, abs=0.6)
+
+
+def test_no_driveway_is_inferred_to_a_shed_or_pavilion():
+    """Its outline may be tagged like a house's ("yes")."""
+    from driftmaps.build import _driveway_footprints
+
+    def house(category, drives=None):
+        return SimpleNamespace(polygon=shapely.box(0, 0, 9, 9), kind="yes", category=category,
+                               drives=drives, front_normal=None, doors=())  # fmt: skip
+
+    bare = SimpleNamespace(strips=())
+    rows = _driveway_footprints([house("house"), house("shed"), house("house", bare)])
+    assert [r[1] for r in rows] == ["yes", "shed", "lawn"]
