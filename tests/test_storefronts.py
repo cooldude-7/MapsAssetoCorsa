@@ -344,3 +344,13 @@ def test_a_corner_shop_opens_on_both_streets():
     assert sum(_place([shop])["t:c"].ground_edges) == 1
     side = np.array([[18.0, 0.0], [18.0, 120.0]])
     assert sum(_place([shop], roads=[side])["t:c"].ground_edges) == 2
+
+
+def test_piers_stop_at_the_shop_floor_of_a_tall_store():
+    def pier_top(peak_m):
+        tags = {"building": "retail"}
+        b = _place([_fp("t:s", _rect(-30, 40, 60, 9), tags, peak_m=peak_m)], shops=SHOPS)["t:s"]
+        return pilasters(b).positions[:, 1].max() - b.ground_y
+
+    assert pier_top(6.0) > 5.0
+    assert pier_top(12.0) < 4.0
