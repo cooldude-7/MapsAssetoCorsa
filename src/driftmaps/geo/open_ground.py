@@ -16,7 +16,7 @@ OSM data is (c) OpenStreetMap contributors, ODbL 1.0 (`overpass.OSM_ATTRIBUTION`
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -109,6 +109,14 @@ class OpenPath:
 
 
 @dataclass(frozen=True)
+class Thing:
+    kind: str  # bench, waste_basket, picnic_table
+    lon: float
+    lat: float
+    tags: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class OpenGround:
     areas: tuple[OpenArea, ...] = ()
     paths: tuple[OpenPath, ...] = ()
@@ -174,6 +182,36 @@ def parse(*payloads: Mapping) -> OpenGround:
     return OpenGround(tuple(areas), tuple(paths), counts)
 
 
+def build_things_query(tile: tuple[int, int], timeout_s: int = 60) -> str:
+    """Overpass QL for one tile's benches, bins and picnic tables."""
+    w, s_ = tile[0] * TILE_DEG, tile[1] * TILE_DEG
+    bb = f"({_fmt(s_)},{_fmt(w)},{_fmt(s_ + TILE_DEG)},{_fmt(w + TILE_DEG)})"
+    return (f'[out:json][timeout:{int(timeout_s)}];\n(\n'
+            f'  node["amenity"~"^(bench|waste_basket)$"]{bb};\n'
+            f'  node["leisure"="picnic_table"]{bb};\n);\nout body;\n')  # fmt: skip
+
+
+def parse_things(*payloads: Mapping) -> tuple[Thing, ...]:
+    found: dict[int, Thing] = {}
+    for payload in payloads:
+        for el in payload.get("elements") or ():
+            tags = {str(k): str(v) for k, v in (el.get("tags") or {}).items()}
+            kind = tags.get("amenity") or tags.get("leisure") or ""
+            if el.get("type") == "node" and kind in ("bench", "waste_basket", "picnic_table"):
+                found[int(el["id"])] = Thing(kind, float(el["lon"]), float(el["lat"]), tags)
+    return tuple(found[k] for k in sorted(found))
+
+
+def fetch_things(
+    route_lonlat: npt.ArrayLike, *, cache_dir: Path | str | None = None,
+    around_m: float = AROUND_M, mirrors: Sequence[str] | None = None, offline: bool = False,
+    **post_kwargs,
+) -> tuple[Thing, ...]:  # fmt: skip
+    """The mapped benches, bins and picnic tables near the line, as `fetch_open_ground`."""
+    return parse_things(*_tiles(build_things_query, route_lonlat, cache_dir, around_m, mirrors,
+                                offline, post_kwargs))  # fmt: skip
+
+
 def fetch_open_ground(
     route_lonlat: npt.ArrayLike, *, cache_dir: Path | str | None = None,
     around_m: float = AROUND_M, mirrors: Sequence[str] | None = None, offline: bool = False,
@@ -181,10 +219,19 @@ def fetch_open_ground(
 ) -> OpenGround:  # fmt: skip
     """The open ground near the (N, 2) lon/lat route line. `offline=True` reads only the
     cache. A tile that cannot be had is left out; OverpassError when none can."""
+    return parse(*_tiles(build_query, route_lonlat, cache_dir, around_m, mirrors, offline,
+                         post_kwargs))  # fmt: skip
+
+
+def _tiles(
+    build: Callable[[tuple[int, int]], str], route_lonlat, cache_dir, around_m: float, mirrors,
+    offline: bool, post_kwargs: Mapping,
+) -> list[Mapping]:  # fmt: skip
+    """The answers to `build`'s query for the tiles near the line, from the cache if there."""
     cache = Path(cache_dir) if cache_dir is not None else default_cache_dir()
 
     def load(tile: tuple[int, int]) -> Mapping | OverpassError:
-        query = build_query(tile)
+        query = build(tile)
         key = query_cache_key(query)
         path = cache / "overpass" / f"{key}.json.gz"
         payload = _read_gz_json(path)
@@ -204,4 +251,4 @@ def fetch_open_ground(
     good = [g for g in got if not isinstance(g, OverpassError)]
     if got and not good:
         raise next(g for g in got if isinstance(g, OverpassError))
-    return parse(*good)
+    return good

@@ -330,3 +330,27 @@ def test_a_street_tree_stands_in_an_opening_in_the_pavement():
     assert np.ptp(p[:, 0]) >= og.PIT_M - 0.01 and p[:, 0].mean() == pytest.approx(10.0, abs=0.3)
     up = p[:, 1] - (50.0 + 0.02 * p[:, 0])
     assert np.allclose(up, og.LIFT_M + og.PIT_LIFT_M, atol=2e-3)
+
+
+def test_benches_stand_beside_the_walk_and_not_in_a_tree():
+    lon, lat = PROJ.to_lonlat(np.array([0.0, 40.0, 0.0]), np.array([-6.0, -30.0, 30.0]))
+    kinds = ("bench", "waste_basket", "picnic_table")
+    nodes = [{"type": "node", "id": k, "lon": float(a), "lat": float(b),
+              "tags": {"leisure" if t == "picnic_table" else "amenity": t}}
+             for k, (a, b, t) in enumerate(zip(lon, lat, kinds, strict=True))]  # fmt: skip
+    things = osm.parse_things({"elements": nodes}, {"elements": nodes})
+    assert [t.kind for t in things] == list(kinds)
+    walk = shapely.box(-110, 5.0, 110, 6.8)
+
+    def ground(p):
+        return 50.0 + 0.02 * np.asarray(p)[:, 0]
+
+    meshes, made = og.stand_things(things, PROJ, [], ground, walk, [], np.array([[40.1, 30.0]]),
+                                   shapely.box(-100, -100, 100, 100))  # fmt: skip
+    assert made == {"bench": 1, "picnic_table": 1, "left_out": 1}  # the bin is in a tree
+    wall = next(m for m in meshes if m.name.startswith("1WALL_ground"))
+    assert wall.material == "hidden" and wall.flags["is_renderable"] is False
+    seen = [m.mesh.positions for m in meshes if m.material == "atlas"]
+    z = np.concatenate(seen)[:, 2]
+    bench = z[z > 0]
+    assert bench.min() > 6.8 and bench.max() < 8.2  # moved off the walk it was mapped on

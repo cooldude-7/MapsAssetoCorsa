@@ -215,7 +215,7 @@ from driftmaps.geo.mapillary import (
     resolve_token,
     take_revoked_notice,
 )
-from driftmaps.geo.open_ground import OpenGround, fetch_open_ground
+from driftmaps.geo.open_ground import OpenGround, Thing, fetch_open_ground, fetch_things
 from driftmaps.geo.overpass import (
     OSM_ATTRIBUTION,
     NetworkData,
@@ -333,6 +333,7 @@ from driftmaps.geometry.open_ground import (
     OpenGroundBuild,
     add_open_ground,
     plan_open_ground,
+    stand_things,
     tree_pits,
 )
 from driftmaps.geometry.open_ground import summary as open_ground_summary
@@ -617,6 +618,7 @@ class BuildOptions:
     # Paths, squares, golf courses and pools (geometry.open_ground), with `places`.
     # `osm_ground`: the OSM data (None: fetched, failing soft).
     osm_ground: OpenGround | None = None
+    osm_things: Sequence[Thing] | None = None  # benches, bins, picnic tables
     # Fences, long grass, wood edges, tree lines and boxes beside the road
     # (geometry.roadside). `roadside_osm`: the OSM data (None: fetched, failing soft).
     roadside: bool = True
@@ -3218,6 +3220,43 @@ def _open_ground(geo, terrain, ground, aerial, corridor, options, sc) -> OpenGro
     ))  # fmt: skip
 
 
+def _on_the_pavement(geo, net, roads, ground, options, sc) -> None:
+    """The street trees' openings, and the mapped benches, bins and picnic tables."""
+    og = sc.open_ground
+    paving = [p.mesh for p in net.urban_pieces if p.name.startswith("1ROAD_fr_net")
+              ] if net is not None else []  # fmt: skip
+    paving += [*roads.urban.get("front", ()), *(
+        g.mesh for g in og.meshes if g.material in ("concrete", "pavers", "wood"))]
+    trees = sc.trees.xz if sc.trees is not None else np.zeros((0, 2))
+    things = options.osm_things
+    if things is None:
+        try:
+            things = fetch_things(_route_lonlat(geo, wide=True), cache_dir=options.cache_dir,
+                                  offline=options.offline)  # fmt: skip
+        except _DATA_ERRORS as e:
+            log.info("no benches from OSM: %s", _short(e))
+            things = ()
+    solid = [b.polygon for b in sc.buildings]
+    if net is not None:
+        solid += [d.polygon for d in (*net.driveways, *net.decks)]
+    if sc.places is not None:
+        solid += sc.places.taken
+    if sc.roadside is not None:
+        solid += sc.roadside.plan.fence_area()
+    posts = [trees, *(it.position[::2] for it in (
+        *sc.street_items, *(sc.furniture.items if sc.furniture is not None else ())))]
+    near = shapely.LineString(geo.near_model.centre[:, [0, 2]]).buffer(150.0, quad_segs=4)
+    meshes, made = stand_things(things, geo.projection, paving, ground, og.walked, solid,
+                                np.vstack([p for p in posts if len(p)] or [np.zeros((0, 2))]),
+                                near)  # fmt: skip
+    og.meshes += meshes
+    og.built.update({k: n for k, n in made.items() if k != "left_out"})
+    if made["left_out"]:
+        og.skipped["bench or bin:in_the_way"] += made["left_out"]
+    if len(trees):
+        og.meshes += tree_pits(trees[sc.trees.height > 2.5], paving)
+
+
 def _places_summary(pl: dict) -> str:
     built = pl.get("built") or {}
     kinds = ", ".join(f"{k} {v}" for k, v in built.items() if not k.startswith("photo:"))
@@ -4247,13 +4286,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             else:
                 _trees(geo, lidar.tree_canopy(canopy), options, track_id, sc, lidar.crowns(),
                        lidar, objects, item_ground)  # fmt: skip
-        if sc.open_ground is not None and sc.trees is not None:
-            paving = [p.mesh for p in net.urban_pieces if p.name.startswith("1ROAD_fr_net")
-                      ] if net is not None else []  # fmt: skip
-            paving += [*roads.urban.get("front", ()), *(
-                g.mesh for g in sc.open_ground.meshes if g.material in ("concrete", "pavers"))]
-            grown = sc.trees.height > 2.5
-            sc.open_ground.meshes += tree_pits(sc.trees.xz[grown], paving)
+        if sc.open_ground is not None:
+            _on_the_pavement(geo, net, roads, ground, options, sc)
         if sc.parked is not None:  # no car under a tree trunk or through a fence
             fenced = sc.roadside.plan.fence_area() if sc.roadside is not None else ()
             sc.parked.finish(sc.trees.xz if sc.trees is not None else None, fenced)

@@ -26,6 +26,9 @@ Lawns, parks and meadows keep the photo: it shows their real colour, and up clos
 shader lays grass over it. What a car can reach (`corridor`) is `1ROAD` physics, the rest is
 visual only.
 
+**Benches, bins and picnic tables** (`stand_things`) stand where they are mapped, beside the
+sidewalk or path if the map puts them on it.
+
 **Tree pits** (`tree_pits`): a street tree in the pavement stands in an opening with mulch.
 """
 
@@ -42,14 +45,15 @@ import shapely.ops
 from scipy import ndimage
 
 from driftmaps.ac.open_ground_textures import TILE_M, open_ground_texture
-from driftmaps.ac.scene import Scene, ks_per_pixel
-from driftmaps.geo.open_ground import OpenGround, OpenPath
+from driftmaps.ac.scene import HIDDEN_WALL_FLAGS, Scene, ks_per_pixel
+from driftmaps.geo.open_ground import OpenGround, OpenPath, Thing
 from driftmaps.geometry import place_photo as photo
 from driftmaps.geometry.places import Drape
 from driftmaps.geometry.primitives import MeshData, merge
 
 __all__ = ["GroundContext", "GroundMesh", "OpenGroundBuild", "add_open_ground",
-           "photo_pools", "plan_open_ground", "tree_pits"]  # fmt: skip
+           "photo_pools", "plan_open_ground", "stand_things",
+           "tree_pits"]  # fmt: skip
 
 LIFT_M = 0.05  # above the terrain, as the parking lots
 EDGE_LIFT_M = 0.012  # at the edge of a road's own surfaces: no step there
@@ -116,6 +120,7 @@ class OpenGroundBuild:
     skipped: Counter = field(default_factory=Counter)
     solid: shapely.Geometry = field(default_factory=shapely.Polygon, repr=False)  # no plants here
     covered: shapely.Geometry = field(default_factory=shapely.Polygon, repr=False)  # all of it
+    walked: shapely.Geometry = field(default_factory=shapely.Polygon, repr=False)  # + roads
     path_m: float = 0.0
     moved: list[float] = field(default_factory=list, repr=False)
     seconds: float = 0.0
@@ -670,6 +675,10 @@ class _Planner:
                                                              "lod_out": LOD_M}))  # fmt: skip
         self.out.solid = _union(self.solid)
         self.out.covered = _union(self.laid)
+        roads = self.ctx.paved
+        if self.ctx.fronts is not None:
+            roads = roads.difference(self.ctx.fronts)
+        self.out.walked = _union([roads, self.out.solid])
         return self.out
 
 
@@ -731,6 +740,108 @@ def plan_open_ground(data: OpenGround, ctx: GroundContext) -> OpenGroundBuild:
     return out
 
 
+THING_SIDE_M = 2.0  # a bench mapped on the sidewalk moves at most this far off it
+
+
+def stand_things(
+    things: Sequence[Thing], projection, pavement: Sequence[MeshData],
+    ground: Callable[[np.ndarray], np.ndarray], walked: shapely.Geometry,
+    solid: Sequence[shapely.Geometry], posts: np.ndarray, near: shapely.Geometry,
+) -> tuple[list[GroundMesh], Counter]:  # fmt: skip
+    """The mapped benches, bins and picnic tables in `near`: on the `pavement` meshes or the
+    `ground`, off what is `walked` or driven on, away from `solid` shapes and `posts` (trees,
+    lamps ...; XZ). A bench looks where its `direction` says, else at the walk beside it."""
+    from driftmaps.geometry.place_props import PropSet
+
+    made: Counter = Counter()
+    if not things:
+        return [], made
+    xz = _xz(projection, np.array([[t.lon, t.lat] for t in things]))
+    pavement = [m for m in pavement if m is not None and len(m.indices)]
+    tri = np.concatenate([m.positions[m.triangles] for m in pavement]) if pavement else None
+    tree = shapely.STRtree(shapely.polygons(tri[:, :, [0, 2]])) if pavement else None
+
+    def height(p: np.ndarray) -> np.ndarray:
+        out = np.array(ground(p), float)
+        for i, q in enumerate(shapely.points(p) if tree is not None else ()):
+            for t in tree.query(q, predicate="intersects"):
+                a, b, c = tri[t]
+                n = np.cross(b - a, c - a)
+                if abs(n[1]) > 1e-9:
+                    out[i] = a[1] - (p[i] - a[[0, 2]]) @ n[[0, 2]] / n[1]
+        return out
+
+    pr = PropSet(height)
+    shapely.prepare(walked)
+    shapely.prepare(near)
+    blocks = shapely.STRtree(solid)
+    placed = np.asarray(posts, float).reshape(-1, 2)
+    room = {"bench": 0.45, "waste_basket": 0.4, "picnic_table": 1.1}
+    cells: dict[tuple, list[MeshData]] = defaultdict(list)
+    for t, at in zip(things, xz, strict=True):
+        r = room[t.kind]
+        p = shapely.Point(at)
+        if not near.contains(p):
+            continue
+        if walked.distance(p) < r:
+            zone = walked.intersection(p.buffer(8.0)).buffer(r + 0.02, quad_segs=4)
+            q = shapely.ops.nearest_points(zone.boundary, p)[0]
+            if q.distance(p) > THING_SIDE_M or walked.distance(q) < r:
+                made["left_out"] += 1
+                continue
+            p = q
+        c = np.array([p.x, p.y])
+        if len(blocks.query(p, predicate="dwithin", distance=r)) or (
+            len(placed) and np.hypot(*(placed - c).T).min() < r + 0.35
+        ):
+            made["left_out"] += 1
+            continue
+        face = None
+        try:
+            d = np.radians(float(t.tags.get("direction", "")))
+            face = np.array([np.sin(d), -np.cos(d)])
+        except ValueError:
+            if not walked.is_empty:
+                v = np.asarray(shapely.ops.nearest_points(walked, p)[0].coords[0]) - c
+                if np.hypot(*v) > 1e-6:
+                    face = v / np.hypot(*v)
+        face = np.array([0.0, 1.0]) if face is None else face
+        side = np.array([-face[1], face[0]])
+        y = float(height(c[None])[0])
+
+        def v3(q: np.ndarray, h: float) -> np.ndarray:
+            return np.array([q[0], h, q[1]])
+
+        if t.kind == "bench":
+            pr.bench(c, side, -face, y)
+            pr.hidden(v3(c, y + 0.45), (1.8, 0.9, 0.5), face)
+        elif t.kind == "waste_basket":
+            pr.block(v3(c, y + 0.42), (0.5, 0.84, 0.5), face, "dark")
+            pr.block(v3(c, y + 0.87), (0.56, 0.06, 0.56), face, "galv")
+            pr.hidden(v3(c, y + 0.5), (0.5, 1.0, 0.5), face)
+        else:
+            pr.block(v3(c, y + 0.74), (1.8, 0.05, 0.75), face, "wood")
+            for s in (-0.7, 0.7):
+                pr.block(v3(c + face * s, y + 0.44), (1.8, 0.05, 0.28), face, "wood")
+                pr.beam(v3(c + side * s - face * 0.7, y), v3(c + side * s + face * 0.2, y + 0.74),
+                        0.07, "wood")  # fmt: skip
+                pr.beam(v3(c + side * s + face * 0.7, y), v3(c + side * s - face * 0.2, y + 0.74),
+                        0.07, "wood")  # fmt: skip
+            pr.hidden(v3(c, y + 0.4), (1.8, 0.8, 1.6), face)
+        placed = np.concatenate([placed, c[None]])
+        made[t.kind] += 1
+        for key in ("atlas", "hidden"):
+            cells[(key, *np.floor(c / CELL_M).astype(int).tolist())] += pr.parts[key]
+            pr.parts[key].clear()
+    out = []
+    for k, ((key, *_), ms) in enumerate(sorted(cells.items(), key=lambda kv: kv[0])):
+        hidden = key == "hidden"
+        out.append(GroundMesh(f"1WALL_ground_{k:03d}" if hidden else f"ground_things_{k:03d}", key,
+                              merge(ms), dict(HIDDEN_WALL_FLAGS) if hidden else {
+                                  "lod_out": 250.0}))  # fmt: skip
+    return out, made
+
+
 PIT_M = 1.1
 PIT_LIFT_M = 0.012
 
@@ -786,10 +897,10 @@ def tree_pits(xz: np.ndarray, pavement: Sequence[MeshData]) -> list[GroundMesh]:
 
 
 def _material(scene: Scene, key: str, ext: str) -> int:
-    if key == "atlas":
+    if key in ("atlas", "hidden"):
         from driftmaps.geometry.places import _material as place_material
 
-        return place_material(scene, "atlas", ext)
+        return place_material(scene, key, ext)
     name, stem, _ = MATERIALS[key]
     for i, mat in enumerate(scene.materials):
         if mat.name == name:
@@ -807,7 +918,8 @@ def add_open_ground(scene: Scene, build: OpenGroundBuild, ext: str,
                     add: Callable[..., None]) -> None:  # fmt: skip
     """Adds the meshes to `scene`; `add` as for `places.add_places`."""
     for gm in build.meshes:
-        add(gm.mesh, gm.name, _material(scene, gm.material, ext), "open_ground", **gm.flags)
+        add(gm.mesh, gm.name, _material(scene, gm.material, ext), 
+            "scenery_collision" if gm.name.startswith("1WALL") else "open_ground", **gm.flags)
 
 
 def summary(stats: Mapping) -> str:
