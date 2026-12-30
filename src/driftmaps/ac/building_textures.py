@@ -689,12 +689,6 @@ def _doors(shape, rng, px_per_m: float) -> np.ndarray:
 # with long ribbon windows, offices of glass curtain wall)
 # ---------------------------------------------------------------------------------------------
 
-_SIGN_COLOURS = (
-    _rgb(178, 34, 38), _rgb(236, 236, 230), _rgb(28, 64, 132), _rgb(232, 186, 42),
-    _rgb(30, 110, 64), _rgb(40, 40, 44), _rgb(214, 96, 30), _rgb(110, 30, 90),
-)  # fmt: skip
-
-
 def _house_windows(shape, rng) -> np.ndarray:
     """The `HOUSE_WINDOWS` side by side, each as tall as the band, and the `HOUSE_TRIM` colours."""
     h, w = shape
@@ -769,7 +763,7 @@ def _periodic_x(w: int, period_px: float) -> np.ndarray:
 
 def _storefront(shape, rng, px_per_m: float) -> np.ndarray:
     """A plaza's ground storey: units 5-9 m wide between EIFS piers, each with aluminium-framed
-    glazing over a dark kick plate, a glass door, and a sign fascia (0.65 m) on top."""
+    glazing over a dark kick plate, a glass door, and a plain fascia (0.65 m) on top."""
     h, w = shape
 
     def py(m: float) -> int:  # metres above the storey floor -> row
@@ -805,20 +799,10 @@ def _storefront(shape, rng, px_per_m: float) -> np.ndarray:
         rgb[tr + t : h, dx : dx + t] = frame
         rgb[tr + t : h, dx + dw - t : dx + dw] = frame
         rgb[py(1.05) : py(1.0), dx : dx + dw] = _rgb(190, 190, 190)
-        # Sign: a coloured panel on the fascia with "lettering".
-        sx0 = x0 + int(rng.uniform(0.05, 0.25) * unit)
-        sx1 = x1 - int(rng.uniform(0.05, 0.25) * unit)
+        # The fascia over the glass: a plain panel. The shops' real names hang above it
+        # (`geometry.storefronts`); made-up lettering here would show beside them.
         s_top, s_bot = py(fascia_lo + 0.58), py(fascia_lo + 0.08)
-        bg = _SIGN_COLOURS[int(rng.integers(len(_SIGN_COLOURS)))]
-        rgb[s_top:s_bot, sx0:sx1] = bg
-        ink = _rgb(240, 240, 236) if bg.mean() < 140 else _rgb(30, 30, 34)
-        lx = sx0 + max(2, int(0.2 * px_per_m))
-        l_top, l_bot = s_top + max(1, (s_bot - s_top) // 4), s_bot - max(1, (s_bot - s_top) // 4)
-        while lx < sx1 - int(0.3 * px_per_m):
-            lw = int(rng.uniform(0.18, 0.32) * px_per_m)
-            if rng.random() < 0.85:
-                rgb[l_top:l_bot, lx : lx + lw] = ink
-            lx += lw + max(1, int(0.08 * px_per_m))
+        rgb[s_top:s_bot, x0:x1] *= 0.94
         x = x1 + pier
     rgb[: max(1, int(0.08 * px_per_m))] *= 0.8  # coping line at the top
     return rgb
