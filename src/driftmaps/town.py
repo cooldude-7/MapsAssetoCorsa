@@ -25,7 +25,8 @@ from pathlib import Path
 
 from driftmaps.geo.area import M_PER_DEG, AreaSpec
 
-__all__ = ["Square", "SquareRun", "TownError", "TownGrid", "build_town", "free_memory_gb"]
+__all__ = ["Square", "SquareRun", "TownError", "TownGrid", "build_town", "edge_report",
+           "free_memory_gb"]
 
 STATE_VERSION = 1
 STATE_FILE = "town.json"
@@ -393,6 +394,92 @@ def summary(state: dict) -> str:
     if count[TODO] or count[FAILED]:
         more = " (add --retry-failed for the failed ones)" if count[FAILED] else ""
         lines.append("next     run the same command again to continue" + more)
+    return "\n".join(lines)
+
+
+EDGES_FILE = "data/acmg_edges.json"  # written by `geometry.area.AreaBuild.write_files`
+EDGE_NEAR_M = 3.0  # a street end this near the shared line belongs to it
+MEET_PLAN_M, MEET_HEIGHT_M, MEET_WIDTH_M = 0.05, 0.02, 0.05  # "they meet": within these
+
+
+def _ends(out_dir: Path, rec: dict) -> list[dict] | None:
+    try:
+        text = (out_dir / rec["track"] / EDGES_FILE).read_text(encoding="utf-8")
+        return list(json.loads(text)["ends"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def edge_report(out_dir: Path, state: dict) -> list[dict]:
+    """Do the streets of neighbouring squares meet? One entry per shared edge with both
+    squares built: how many streets each side cuts there, how many are found on both sides,
+    and how far those are apart (metres: in plan, in height, in asphalt half width) and how
+    much their slopes differ. Nothing is changed; this only measures."""
+    g = state["grid"]
+    grid = TownGrid(g["south"], g["west"], g["square_m"], g["cols"], g["rows"])
+    recs = state["squares"]
+    k_lon = M_PER_DEG * math.cos(math.radians(grid.south))
+    report = []
+    for sq in grid.squares():
+        east, north = grid.square(sq.row, sq.col + 1), grid.square(sq.row + 1, sq.col)
+        for other, line, axis in ((east, sq.spec.east, "lon"), (north, sq.spec.north, "lat")):
+            a, b = recs.get(sq.key), recs.get(other.key)
+            if not a or not b or a["status"] != BUILT or b["status"] != BUILT:
+                continue
+            ea, eb = _ends(Path(out_dir), a), _ends(Path(out_dir), b)
+            if ea is None or eb is None:
+                continue
+            scale = k_lon if axis == "lon" else M_PER_DEG
+            along, k_along = ("lat", M_PER_DEG) if axis == "lon" else ("lon", k_lon)
+            lo, hi = ((sq.spec.south, sq.spec.north) if axis == "lon"
+                      else (sq.spec.west, sq.spec.east))  # fmt: skip
+
+            def near(ends: list[dict], line=line, axis=axis, scale=scale, lo=lo, hi=hi,
+                     along=along) -> list[dict]:  # fmt: skip
+                return [e for e in ends if abs(e[axis] - line) * scale <= EDGE_NEAR_M
+                        and lo <= e[along] <= hi]  # fmt: skip
+
+            na, nb = near(ea), near(eb)
+            pairs, free = [], list(nb)
+            for e in na:
+                def gap(f: dict, e=e, along=along, k_along=k_along) -> float:
+                    return abs(f[along] - e[along]) * k_along
+
+                best = min(free, key=gap, default=None)
+                if best is not None and gap(best) <= EDGE_NEAR_M:
+                    free.remove(best)
+                    plan = math.hypot((best["lon"] - e["lon"]) * k_lon,
+                                      (best["lat"] - e["lat"]) * M_PER_DEG)  # fmt: skip
+                    pairs.append({
+                        "plan_m": round(plan, 3),
+                        "height_m": round(abs(best["height_m"] - e["height_m"]), 3),
+                        "width_m": round(abs(best["half_width_m"] - e["half_width_m"]), 3),
+                        "slope": round(abs(best["slope"] + e["slope"]), 4),  # both point out
+                    })  # fmt: skip
+            entry = {"a": sq.key, "b": other.key, "streets_a": len(na), "streets_b": len(nb),
+                     "on_both": len(pairs)}  # fmt: skip
+            for key in ("plan_m", "height_m", "width_m", "slope"):
+                entry[f"worst_{key}"] = max((p[key] for p in pairs), default=None)
+            entry["meet"] = bool(pairs) and len(pairs) == len(na) == len(nb) and all(
+                p["plan_m"] <= MEET_PLAN_M and p["height_m"] <= MEET_HEIGHT_M
+                and p["width_m"] <= MEET_WIDTH_M for p in pairs)  # fmt: skip
+            report.append(entry)
+    return report
+
+
+def edge_summary(report: Sequence[dict]) -> str:
+    lines = []
+    for e in report:
+        if not e["streets_a"] and not e["streets_b"]:
+            lines.append(f"edge     {e['a']} | {e['b']}: no street crosses")
+            continue
+        text = (f"edge     {e['a']} | {e['b']}: {e['streets_a']} and {e['streets_b']} street "
+                f"ends, {e['on_both']} on both sides")  # fmt: skip
+        if e["on_both"]:
+            text += (f"; apart up to {e['worst_plan_m']:.2f} m in plan, "
+                     f"{e['worst_height_m']:.2f} m in height, {e['worst_width_m']:.2f} m in "
+                     f"width: {'they meet' if e['meet'] else 'they do NOT meet yet'}")  # fmt: skip
+        lines.append(text)
     return "\n".join(lines)
 
 

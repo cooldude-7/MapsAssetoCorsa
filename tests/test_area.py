@@ -242,6 +242,25 @@ def test_streets_end_at_barriers(built):
         assert max(x, z) == pytest.approx(320.0, abs=8.0)
 
 
+def test_cut_street_ends_are_written_for_the_neighbouring_square(built):
+    """`data/acmg_edges.json` (read by `driftmaps.town`): one entry per barrier, on the
+    square's edge, in degrees and metres above sea level, not in this map's own frame."""
+    text = (built.track_dir / "data" / "acmg_edges.json").read_text(encoding="utf-8")
+    ends = json.loads(text)["ends"]
+    kn5 = read_kn5(built.track_dir / f"{TRACK_ID}.kn5")
+    blocks = [n for n in kn5.iter_nodes() if n.name.startswith("edge_block")]
+    assert len(ends) == len(blocks) >= 4
+    assert sum(e["spine"] for e in ends) == 2
+    half = 320.0
+    for e in ends:
+        x, y = PROJ.to_xy(np.array([e["lon"], e["lat"]]))
+        assert max(abs(x), abs(y)) == pytest.approx(half, abs=3.0), e  # 1-2 m inside
+        out = np.radians(e["heading_deg"])  # points out of the square
+        assert x * np.sin(out) + y * np.cos(out) > 0.8 * half
+        assert 3.0 <= e["half_width_m"] <= e["outer_m"] and abs(e["slope"]) < 0.2
+        assert np.isfinite(e["height_m"])
+
+
 def _centre(built) -> np.ndarray:
     p = built.geometry.projection.to_xy(np.array([[ORIGIN[1], ORIGIN[0]]]))[0]
     return np.array([p[0], -p[1]])

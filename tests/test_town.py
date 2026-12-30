@@ -206,3 +206,40 @@ def test_the_command_shows_the_state(tmp_path: Path) -> None:
     res = CliRunner().invoke(app, ["town", "--name", "Test", "--id", "test", "--out",
                                    str(tmp_path)])  # fmt: skip
     assert res.exit_code == 1 and "--corner" in res.output
+
+
+def _end(lat: float, lon: float, h: float, slope: float = 0.0, hw: float = 3.5) -> dict:
+    return {"lon": lon, "lat": lat, "height_m": h, "half_width_m": hw, "outer_m": hw + 2.0,
+            "heading_deg": 90.0, "slope": slope, "spine": False}  # fmt: skip
+
+
+def _write_ends(tmp_path: Path, key: str, ends: list[dict]) -> None:
+    (tmp_path / f"test_{key}" / "data").mkdir()
+    (tmp_path / f"test_{key}" / tw.EDGES_FILE).write_text(json.dumps({"ends": ends}))
+
+
+def test_the_edge_report_says_whether_neighbours_meet(tmp_path: Path) -> None:
+    g = _grid(2, 2)
+    state = _build(tmp_path, FakeBuilds(tmp_path), grid=g)
+    line = g.lon_line(1)  # between r0c0 and r0c1
+    mid = g.lat_line(0) + 0.5 * g.dlat
+    m = 1.0 / tw.M_PER_DEG  # one metre north, in degrees
+    _write_ends(tmp_path, "r0c0", [_end(mid, line, 100.0, 0.02), _end(mid + 200 * m, line, 90.0),
+                                   _end(mid, g.lon_line(0), 80.0)])  # fmt: skip
+    _write_ends(tmp_path, "r0c1", [_end(mid, line, 100.0, -0.02),
+                                   _end(mid + 200 * m, line, 90.31, hw=4.0)])  # fmt: skip
+    _write_ends(tmp_path, "r1c0", [])
+    report = {(e["a"], e["b"]): e for e in tw.edge_report(tmp_path, state)}
+    side = report["r0c0", "r0c1"]
+    assert (side["streets_a"], side["streets_b"], side["on_both"]) == (2, 2, 2)
+    assert side["worst_height_m"] == pytest.approx(0.31) and side["worst_width_m"] == 0.5
+    assert side["worst_slope"] == 0.0 and side["meet"] is False
+    up = report["r0c0", "r1c0"]
+    assert (up["streets_a"], up["streets_b"], up["on_both"], up["meet"]) == (0, 0, 0, False)
+    assert ("r0c1", "r1c1") not in report  # r1c1 has no record of its street ends
+    text = tw.edge_summary(list(report.values()))
+    assert "do NOT meet" in text and "no street crosses" in text
+    (tmp_path / "test_r0c1" / tw.EDGES_FILE).write_text(json.dumps({"ends": [
+        _end(mid, line, 100.01, -0.02), _end(mid + 200 * m, line, 90.0)]}))  # fmt: skip
+    again = {(e["a"], e["b"]): e for e in tw.edge_report(tmp_path, state)}
+    assert again["r0c0", "r0c1"]["meet"] is True

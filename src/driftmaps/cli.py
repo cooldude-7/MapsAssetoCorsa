@@ -647,6 +647,9 @@ def town(
     except KeyboardInterrupt:
         raise typer.Exit(130) from None
     typer.echo(tw.summary(state))
+    edges = tw.edge_summary(tw.edge_report(out, state))
+    if edges:
+        typer.echo(edges)
 
 
 # ---------------------------------------------------------------------------------------------
