@@ -134,6 +134,18 @@ def test_levels_fall_down_the_river_and_meet_the_lake(plan):
     assert plan.skipped == {"no_open_creek": 1}
 
 
+def test_a_creek_out_of_a_pond_falls_away_from_it():
+    data = {"elements": [
+        _way(1, _box(CREEK_X - 20, -190, CREEK_X + 20, -150), natural="water", water="pond"),
+        _way(2, [(CREEK_X, -150), (CREEK_X, 60)], waterway="stream"),
+    ]}  # fmt: skip
+    p = plan_water(gw.parse_water(data), PROJ, _ground, ROUTE)
+    pond = p.level_at([[CREEK_X, -170.0]])[0]
+    foot = p.level_at([[CREEK_X, 50.0]])[0]
+    assert foot == pytest.approx(_ground(np.array([[CREEK_X, 50.0]]))[0], abs=0.4)
+    assert pond > foot + 1.0
+
+
 def test_falling_never_rises():
     y = np.array([5.0, 4.0, 4.6, 3.0, 3.5, 1.0])
     out = _falling(y, np.ones(6))

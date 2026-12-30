@@ -24,6 +24,8 @@ __all__ = ["WaterDeck", "open_ground", "water_decks"]
 MIN_WATER_M = 4.0  # a bridge over less water than this stays a culvert in a bank
 MIN_RISE_M = 1.6  # ... and one lower than this above it (the slab is 1 m)
 MAX_HALF_M = 16.0
+JOIN_M = 2.0  # this much wider than the rest of the bridge: another street joins
+BANK_M = 6.0  # ... and the bank stays this far around it
 
 
 @dataclass
@@ -60,24 +62,36 @@ def _over_water(m: RoadModel, flag: np.ndarray, water: WaterPlan) -> np.ndarray:
     return out
 
 
-def _half_width(m: RoadModel, flag: np.ndarray, foot: shapely.Geometry) -> np.ndarray:
-    """How far the street reaches from its centre line on the bridge (the farther side)."""
+def _reach(m: RoadModel, k: np.ndarray, foot: shapely.Geometry) -> np.ndarray:
+    """(2, len(k)): how far the street's surfaces reach at stations `k`, left and right."""
     offs = np.arange(0.0, MAX_HALF_M, 0.25)
-    half = m.outer.copy()
-    k = np.flatnonzero(flag)
-    reach = np.zeros(len(k))
     left = m.left[k][:, [0, 2]]
     near = foot.intersection(shapely.LineString(m.centre[k][:, [0, 2]]).buffer(MAX_HALF_M))
     shapely.prepare(near)
+    out = []
     for side in (1.0, -1.0):
         q = m.centre[k][:, None, [0, 2]] + side * offs[None, :, None] * left[:, None, :]
         on = shapely.contains_xy(near, q[..., 0], q[..., 1])
         on[:, offs <= 1.0] = True
         first_off = np.where(on.all(axis=1), len(offs) - 1, (~on).argmax(axis=1) - 1)
-        reach = np.maximum(reach, offs[first_off] + 0.25)
-    typical = float(np.median(reach))  # (a side street at the bridge's end is no deck)
-    half[k] = np.maximum(half[k], np.minimum(reach, typical + 0.5))
-    return half
+        out.append(offs[first_off] + 0.25)
+    return np.array(out)
+
+
+def _deck(m: RoadModel, flag: np.ndarray, foot: shapely.Geometry, water: WaterPlan):
+    """(flag, half width) of a street's deck. On dry ground the bank stays where another street
+    joins and at the ends of the street, where the next one goes on."""
+    k = np.flatnonzero(flag)
+    reach = _reach(m, k, foot)
+    typical = np.median(reach, axis=1)[:, None]
+    joins = m.s[k[(reach > typical + JOIN_M).any(axis=0)]]
+    keep = np.concatenate([joins, m.s[[0, -1]]])
+    solid = (np.abs(m.s[:, None] - keep[None, :]) < BANK_M).any(axis=1)
+    wet = shapely.dwithin(water.polygon, shapely.points(m.centre[:, [0, 2]]), 2.0)
+    flag = _over_water(m, flag & (~solid | wet), water)
+    half = m.outer.copy()
+    half[k] = np.maximum(half[k], np.minimum(reach, typical + 0.5).max(axis=0))
+    return flag, half
 
 
 def water_decks(net, water: WaterPlan, low_bridges) -> list[WaterDeck]:
@@ -97,9 +111,10 @@ def water_decks(net, water: WaterPlan, low_bridges) -> list[WaterDeck]:
         if not flag.any() or len(flag) != len(sr.model):
             continue
         flag = _over_water(sr.model, flag, water)
+        if flag.any():
+            flag, half = _deck(sr.model, flag, net.footprint, water)
         if not flag.any():
             continue
-        half = _half_width(sr.model, flag, net.footprint)
         m = dataclasses.replace(sr.model, bridge=flag,
                                 shoulder=np.maximum(half - sr.model.half_width, 0.0))  # fmt: skip
         out.append(WaterDeck(m))
