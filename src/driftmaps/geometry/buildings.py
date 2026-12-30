@@ -449,6 +449,7 @@ _STORE_AMENITIES = _RETAIL_AMENITIES | {"car_wash", "ice_cream", "food_court", "
 _STORE_MIN_M2 = 40.0
 _STORE_SOFT_M2 = 400.0
 _STORE_TOWER_M = 14.0
+_SHELTER_MAX_M2 = 80.0  # an untyped building this small inside a parking lot is a shelter
 _CANOPY_TOP_M = 5.4  # a fuel canopy's deck top without a measured height (4.5 m clear)
 _FUEL_NEAR_M = 40.0  # a roof this close to a fuel station's point is its canopy, with pumps
 _USE_PARAPET_M = {"retail": 0.9, "industrial": 0.6, "institutional": 0.9, "office": 1.0,
@@ -1575,6 +1576,8 @@ def place_buildings(
     retail_land = [g for g, t in areas or () if t.get("landuse") in ("retail", "commercial")]
     land_tree = shapely.STRtree(retail_land) if retail_land else None
     held: dict[str, tuple] = {}  # footprint id -> the shops inside it
+    lot_list = [g for g in lots or () if not g.is_empty]
+    lot_tree = shapely.STRtree(lot_list) if lot_list else None
     rep["stores"] = rep["canopies"] = 0
 
     def as_store(fp: Footprint, poly: shapely.Polygon) -> Footprint:
@@ -1588,9 +1591,17 @@ def place_buildings(
                     if grown.contains(shapely.Point(shop_pts[i][0]))]  # fmt: skip
         if mine:
             held[fp.id] = tuple(mine)
+        t = fp.tags
+        if (fp.kind == "yes" and not mine and poly.area <= _SHELTER_MAX_M2
+                and lot_tree is not None and not (t.get("shop") or t.get("amenity"))):
+            pt = poly.representative_point()
+            if any(lot_list[i].contains(pt) for i in lot_tree.query(pt)):
+                # A small nameless building in the middle of a parking lot: a cart corral
+                # or a shelter, open on posts, not a brick shed.
+                return dataclasses.replace(
+                    fp, tags={**t, "building": "roof", "driftmaps:shelter": "yes"})
         if fp.kind != "yes" or poly.area < _STORE_MIN_M2:
             return fp
-        t = fp.tags
         own = bool(t.get("shop")) or t.get("amenity") in _STORE_AMENITIES
         land = land_tree is not None and any(
             retail_land[i].contains(poly.representative_point()) for i in land_tree.query(poly))
@@ -1713,8 +1724,6 @@ def place_buildings(
     any_lines = road_lines + local_lines
     any_tree = shapely.STRtree(any_lines)
 
-    lot_list = [g for g in lots or () if not g.is_empty]
-    lot_tree = shapely.STRtree(lot_list) if lot_list else None
     around = _area_tags([c[2] for c in cand], areas or ())
     farm_share = _farm_share([c[2] for c in cand], landcover)
     out: list[Building] = []
@@ -1750,7 +1759,8 @@ def place_buildings(
         )
         if is_roof:  # a canopy's deck at its lidar height; a fuel station's clears 4.2 m+
             top = med if src_l == "lidar" and med is not None else (fp.peak_m or 0.0)
-            fuel = fp.tags.get("amenity") == "fuel" or (shop_tree is not None and any(
+            fuel = fp.tags.get("amenity") == "fuel" or (
+                shop_tree is not None and "driftmaps:shelter" not in fp.tags and any(
                 shop_pts[i][1].get("amenity") == "fuel" and poly.distance(
                     shapely.Point(shop_pts[i][0])) <= _FUEL_NEAR_M
                 for i in shop_tree.query_ball_point(centre, hl + hw + _FUEL_NEAR_M)))

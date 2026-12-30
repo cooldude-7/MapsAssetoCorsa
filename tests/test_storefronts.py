@@ -300,3 +300,17 @@ def test_stores_take_no_house_out_of_the_budget():
     both = _place([*houses, store], options=o)
     assert "t:s" in both and 0 < len(alone) < 12
     assert set(alone) == set(both) - {"t:s"}
+
+
+def test_a_small_nameless_building_inside_a_parking_lot_is_an_open_shelter():
+    lot = shapely.box(-60, 30, 60, 120)
+    corral = _fp("t:c", _rect(-6, 70, 12, 5), peak_m=2.8)
+    fuel = [(np.array([0.0, 60.0]), {"amenity": "fuel"})]
+    b = _place([corral], lots=[lot], shops=fuel)["t:c"]
+    assert b.canopy is not None and len(b.canopy.columns) == 4 and len(b.canopy.pumps) == 0
+    assert b.eave_h <= 3.0 and not b.collide
+    assert _place([corral])["t:c"].canopy is None  # no lot around it: as before
+    kiosk = [(np.array([0.0, 72.0]), {"shop": "kiosk", "name": "Keys"})]
+    assert _place([corral], lots=[lot], shops=kiosk)["t:c"].canopy is None
+    edge = _fp("t:e", _rect(-6, 122, 12, 5), peak_m=2.8)  # beside the lot, not in it
+    assert _place([edge], lots=[lot])["t:e"].canopy is None
