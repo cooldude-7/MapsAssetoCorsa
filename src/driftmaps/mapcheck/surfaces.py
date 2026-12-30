@@ -81,6 +81,11 @@ def deck(ctx: Ctx) -> dict[str, list[dict]]:
             road - 0.05,
         )
         over = g - lim[:, None]
+        # Before the deck the ground beside the road lies as high as its sidewalk, as anywhere.
+        before = (s < plan.face0) | (s > plan.face1)
+        off = np.abs(pts[:, :, [0, 2]] - 0.5 * (pts[:, :1, [0, 2]] + pts[:, -1:, [0, 2]]))
+        beside = np.linalg.norm(off, axis=2) > _interp(m, m.half_width, s)[:, None]
+        over[before[:, None] & beside] = np.nan
         if not np.isfinite(over).any():  # no ground near it at all
             continue
         k = np.nanargmax(np.where(np.isfinite(over), over, -9).max(1))

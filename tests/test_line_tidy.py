@@ -73,6 +73,9 @@ def test_the_gutter_is_no_second_line():
     assert paint_at(tidy([bike, gutter]), 150) == [-5.2]
     assert paint_at(tidy([bike, gutter], curbed=False), 150) == [-6.4, -5.2]
     assert paint_at(tidy([gutter]), 150) == [-6.4]  # the only one there: an edge line
+    curb = white(np.where((S > 80) & (S < 100), -6.2, -6.8), solid())
+    assert tidy([curb]) == []
+    assert paint_at(tidy([curb], curbed=False), 150) == [-6.8]
 
 
 def test_of_two_lines_on_each_other_the_one_that_goes_on_stays():
@@ -98,6 +101,16 @@ def test_two_lines_meet_without_a_step():
     assert np.isfinite(at).all()
     assert np.abs(np.diff(at)).max() < 0.1
     assert at[0] == 0.0 and at[-1] == 1.0
+
+
+def test_a_line_keeps_to_the_asphalt_where_the_road_narrows():
+    half = np.interp(S, [100, 150], [7.0, 6.2])
+    n = len(S)
+    line = white(-6.5, solid())
+    (p,) = tidy_lines([line], S, half, np.zeros(n, bool), np.ones(n), ())
+    assert p.keep.all() and p.offset[50] == -6.5
+    assert (np.abs(p.offset) + 0.06 < half).all()
+    assert tidy_lines([white(-7.8, solid())], S, half, np.ones(n, bool), np.ones(n), ()) == []
 
 
 def test_no_scraps():

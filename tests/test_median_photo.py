@@ -113,6 +113,10 @@ def test_a_turn_lanes_line_is_painted_once():
     own = shapely.LineString([(0, 3.7), (N, 3.7)])
     arrows = _bay_paint(st, read, cws, shapely.Polygon(), own, [])
     assert arrows and all(p.centroid.y > 4.5 for p in arrows)
+    # No turn lane leads onto a bridge; one behind it is no concern.
+    ahead, behind = shapely.box(N + 2, -3.5, N + 60, 3.5), shapely.box(-60, -3.5, -2, 3.5)
+    assert _bay_paint(st, read, cws, shapely.Polygon(), None, [], ahead) == []
+    assert _bay_paint(st, read, cws, shapely.Polygon(), None, [], behind)
     # Another pair of carriageways holding the same lane adds nothing.
     assert _bay_paint(st, read, cws, shapely.Polygon(), None, turn) == []
 

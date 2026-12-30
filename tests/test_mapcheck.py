@@ -96,6 +96,14 @@ def test_ground_in_a_bridge():
         assert kinds(surfaces.deck(scene(tris, plans=[deck]))) == want
 
 
+def test_ground_as_high_as_the_sidewalk_before_a_bridge():
+    deck = SimpleNamespace(s0=80.0, s1=120.0, face0=81.0, face1=119.0, solid=False, thickness=1.0)
+    beside = {**ASPHALT, "1GRASS_t000": quad(60, 4.1, 79, 30, 0.3)}
+    assert kinds(surfaces.deck(scene(beside, plans=[deck]))) == {}
+    on_it = {**ASPHALT, "1GRASS_t000": quad(60, 3.0, 79, 30, 0.3)}
+    assert kinds(surfaces.deck(scene(on_it, plans=[deck]))) == {"terrain_in_bridge": 1}
+
+
 def test_paint_on_the_road_only():
     def with_paint(*q):
         return scene({**ASPHALT, **{f"paint_white_c{i:03d}": p for i, p in enumerate(q)}})

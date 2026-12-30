@@ -2233,6 +2233,7 @@ def _medians(
             + [(k, q) for k, q, h in zip(of_key, asphalt_q, hidden, strict=False) if not h],
             [] if bay_paint is None else bay_paint,
             road_lines, [] if turn_lines is None else turn_lines,
+            _union(list(asphalt_q[_seg_any(model.bridge, len(asphalt_q))])),
         )  # fmt: skip
         strips = strips.difference(known)
     if strips.is_empty:
@@ -2248,6 +2249,12 @@ def _medians(
     return out
 
 
+def _seg_any(flag: np.ndarray, n: int) -> np.ndarray:
+    """(n,) segments with the per-station `flag` at either end."""
+    flag = np.broadcast_to(np.asarray(flag, bool), n + 1)
+    return flag[:-1] | flag[1:]
+
+
 def _real_medians(
     cws: Sequence[object],
     photo: PhotoRoads,
@@ -2259,6 +2266,7 @@ def _real_medians(
     paint: list[shapely.Geometry],
     road_lines: shapely.Geometry | None = None,
     turn_lines: list[shapely.Geometry] | None = None,
+    bridge: shapely.Geometry | None = None,
 ) -> tuple[list[tuple[shapely.Polygon, str]], shapely.Geometry]:
     """(medians as the photo shows them, the ground they were looked for on). The rest of that
     ground is "paved". A real median may lie on the two roads' own asphalt, which the map has a
@@ -2304,7 +2312,7 @@ def _real_medians(
                     out.append((p, kind))
             real.append(whole)
         known.append(ground)
-        paint += _bay_paint(st, read, cws, crossing, road_lines, turn_lines)
+        paint += _bay_paint(st, read, cws, crossing, road_lines, turn_lines, bridge)
     if not known:
         return [], shapely.Polygon()
     ground, kept = _union(known), _union(real)
@@ -2323,6 +2331,7 @@ BAY_LINE_M = 0.12
 BAY_SOLID_M = 45.0  # its line where the photo shows none: solid this far back, dashed before
 BAY_DASH_M = (3.0, 3.0)
 BAY_EASE_ROWS = 21
+BAY_BRIDGE_M = 10.0
 
 
 def _white_lines(roads: Sequence[tuple[RoadModel, Sequence[PaintLine]]]) -> shapely.Geometry:
@@ -2347,12 +2356,12 @@ ROAD_LINE_SHARE = 0.7  # a road line beside this much of a turn lane is that lan
 
 def _bay_paint(
     st, read, cws, crossing: shapely.Geometry, road_lines: shapely.Geometry | None = None,
-    turn_lines: list[shapely.Geometry] | None = None,
+    turn_lines: list[shapely.Geometry] | None = None, bridge: shapely.Geometry | None = None,
 ) -> list[shapely.Geometry]:  # fmt: skip
     """The white line between a left-turn lane beside the real median (`divided.Strip`,
     `median_photo.MedianRead`) and its road's through lanes, and the lane's arrows. No second
     line where the road has it already (`road_lines`); the lines painted here go to
-    `turn_lines`."""
+    `turn_lines`. A strip that leads onto the route's `bridge` is no turn lane."""
     lines: list[shapely.Geometry] = []
     arrows: list[shapely.Geometry] = []
     # (Two pairs of carriageways can hold one bay: the next one's lines stop at the last one's.)
@@ -2383,6 +2392,11 @@ def _bay_paint(
         ahead = float(np.sign(np.median(np.einsum("ij,ij->i", cw.travel[k], along)))) or 1.0
         for i0, i1 in _runs((width >= BAY_MIN_M) & (width <= BAY_MAX_M)):
             if i1 - i0 < BAY_LEN_M:
+                continue
+            end = i1 if ahead > 0 else i0
+            if bridge is not None and shapely.dwithin(
+                bridge, shapely.Point(st.mid[end]), st.gap[end] / 2.0 + BAY_BRIDGE_M
+            ):
                 continue
             rows = np.arange(i0, i1 + 1)
             at, solid = median_photo.line_beside(read, edge, i0, i1)

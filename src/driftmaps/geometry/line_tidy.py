@@ -2,12 +2,14 @@
 rules, the aerial photo, or both): a driver sees whole lines, one where there should be one.
 
 `tidy_lines`, in this order:
-- the pale gutter along a curb, read as a second line outside a bike lane's, is no line;
+- the pale gutter along a curb, read as a second line outside a bike lane's, is no line, nor is the
+  curb itself;
 - of two white lines closer than `DOUBLE_M` the one that runs on is painted, not both;
 - a broken lane line stays broken: a solid piece between two dashes is worn paint, a crack or
   a queue of cars (solid lines lead up to a junction, and none is in the way there);
 - a line hidden for a while (cars, trees) goes on, unless a junction lies in between;
-- where one line takes over from another a little to the side, the two meet.
+- where one line takes over from another a little to the side, the two meet;
+- a line keeps to the asphalt where the road narrows.
 
 `clear_of_lines` / `clear_of_islands` leave out what a turn lane's own line or a raised island
 replaces."""
@@ -28,6 +30,7 @@ DASH_JOIN_M = 13.0  # dashes (3 m line, at most 9 m gap) this near belong to one
 DOUBLE_M = 1.0  # two white lines this close are one (the least bike lane is 1.2 m)
 YELLOW_ROOM_M = 0.6  # no white line this near a yellow one
 GUTTER_M, BIKE_M = 1.0, 2.6  # from the curb; from that "line" to the bike lane's
+CURB_M = 0.35
 DASH_M = 5.5  # a longer painted piece is a solid line
 NARROW_M = 2.3  # no lane is narrower: two broken lines closer than this are one
 LANE_M = 2.9  # room beside a line that is a driving lane (less: a bike lane or a buffer)
@@ -36,6 +39,7 @@ MEET_M = 0.7  # ... if it is seen again this near to where it was heading
 NODE_M = 8.0
 EASE_M = 15.0
 STUB_M = 9.0
+EDGE_M, OUT_M = 0.1, 0.6  # asphalt left beside a line; a line farther out than this is none
 STEP_M = 1.5  # a line that jumps this far aside is still the same one
 
 
@@ -82,6 +86,7 @@ def tidy_lines(
     out = _go_on(out, s, nodes)
     _meet(out, s)
     _one_rhythm(out, s)
+    _inside(out, half)
     _no_stubs(out, s)
     return [p for p in out if p.keep.any()]
 
@@ -100,6 +105,11 @@ def _no_gutter(lines: list[PaintLine], s: np.ndarray, half: np.ndarray, curbed: 
                 d = side * (p.offset - q.offset)
                 inner |= _extent(q, s) & ((d > 0.0) & (d < BIKE_M))[:-1]
         p.keep &= ~(inner & beside[:-1])
+        # A "line" against the curb itself is the curb, or a bridge's bright parapet.
+        room = np.where(curbed, half - np.abs(p.offset), np.inf)[:-1]
+        for a, b in painted_runs(p.keep & (room < GUTTER_M + 0.1), s, 3.0):
+            if s[b] - s[a] > STUB_M and np.mean(room[a:b] < CURB_M) > 0.5:
+                p.keep[a:b] = False
 
 
 def _broken(p: PaintLine, s: np.ndarray) -> np.ndarray:
@@ -278,6 +288,14 @@ def _one_rhythm(lines: list[PaintLine], s: np.ndarray) -> None:
             if abs(q.offset[c] - p.offset[a]) < MEET_M and s[d] - s[c] >= s[b] - s[a]:
                 p.keep[a:b] = False
                 break
+
+
+def _inside(lines: list[PaintLine], half: np.ndarray) -> None:
+    for p in lines:
+        room = np.maximum(half - 0.5 * p.width - EDGE_M, 0.0)
+        far = np.abs(p.offset) - room > OUT_M
+        p.keep &= ~(far[:-1] | far[1:])
+        p.offset[:] = np.clip(p.offset, -room, room)
 
 
 def _no_stubs(lines: list[PaintLine], s: np.ndarray) -> None:
