@@ -1026,7 +1026,7 @@ def _unbuilt(read: RoadRead) -> np.ndarray:
     near |= rough > SITE_ROUGH
     joined, n = label(near)
     out = near & np.isin(joined, np.unique(joined[rough > SITE_ROUGH]))
-    paint = _painted(read.tracks)
+    paint = np.broadcast_to(_painted(read.tracks), near.shape)  # one value without any line
     for j in range(1, n + 1):
         i = np.flatnonzero(joined == j)
         # Lines under a queue, on cracked concrete, in the shadows of trees: no site.

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import shapely
@@ -24,6 +26,7 @@ from driftmaps.geometry.road_fit import (
     _open_out,
     _painted,
     _together,
+    _unbuilt,
     _uncrossed,
     apply_layout,
     fit_road,
@@ -532,6 +535,13 @@ def test_only_long_regular_lines_show_a_road_in_use():
     assert _painted([line(0.0)]).all()
     assert not _painted([line(0.0, 0, 60)]).any()  # too short
     assert not _painted([line(0.0, height=0.03)]).any()  # too faint: tyre tracks
+
+
+def test_rough_ground_without_any_line_is_a_building_site():
+    s = np.arange(0.0, 400.0, 0.5)
+    read = SimpleNamespace(s=s, rough=np.full(len(s), 0.02), tracks=[],
+                           outside_left=None, outside_right=None)  # fmt: skip
+    assert _unbuilt(read).shape == s.shape and _unbuilt(read).all()
 
 
 def test_arrows_stand_between_the_painted_lines():
