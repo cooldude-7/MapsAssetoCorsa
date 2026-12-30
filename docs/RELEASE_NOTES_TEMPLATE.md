@@ -16,7 +16,8 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
   were drawn as brick houses, and in free roam whole plazas were only a flat photo on the ground.
 - **Long drives aren't empty any more.** Every route used to get the same number of buildings, so a long one ran out. Now a
   longer road gets more.
-- **Downtown main streets** have rows of brick shopfronts. Gas stations have a canopy with pumps under it.
+- **Downtown main streets** have shops at street level with their names, also under apartments and offices. Corner
+  shops face both streets. Gas stations have a canopy with pumps under it.
 - **Parking lots are alive.** Parked cars where the aerial photo shows cars, better lined up stalls, light poles and grass islands.
 - **Oakville's side streets** have their black lantern street lights, green hydro boxes and fire hydrants.
 - **The sidewalk carries on across a bridge**, and the hole at the bridge's corner is closed.
@@ -32,7 +33,7 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 **Build your maps again** to get the new look; maps you already have stay as they are. Files from the big Oakville and
 Burlington download are kept and used.
 
-**New in 0.10.0:** intersections follow Ontario's rules, road lines are whole, and fences join a house or another fence.
+**Also new since 0.9.2:** intersections follow Ontario's rules, road lines are whole, and fences join a house or another fence.
 
 ---
 

@@ -1725,7 +1725,9 @@ def place_buildings(
     cand.sort(key=lambda t: (not t[4], t[0], t[1].id))  # landmarks first, then the nearest
     rep["candidates"] = len(cand)
     rep["town"] = sum(1 for c in cand if c[3] >= 1)
-    longer = max(1.0, float(model.s[-1] - model.s[0]) / 1000.0 / o.budget_km)
+    steps = np.linalg.norm(np.diff(model.centre[:, [0, 2]], axis=0), axis=1)
+    driven = float(steps[steps < TOUR_JUMP_M].sum())  # an area's streets follow each other
+    longer = max(1.0, driven / 1000.0 / o.budget_km)
     most = int(o.max_buildings * longer)
     if len(cand) > most:
         log.info("building cap: keeping the %d nearest of %d", most, len(cand))
