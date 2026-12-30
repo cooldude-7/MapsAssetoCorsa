@@ -107,6 +107,15 @@ def test_road_beside_the_mapped_line_is_moved():
     assert near(fit, "yellow") == pytest.approx([0.0], abs=0.35)  # beside the moved middle
 
 
+def test_half_a_road_is_no_road():
+    """The map 5 m beside the road: its near half and the verge looked like a road whose yellow
+    line ran along the curb."""
+    _, fit = fitted([(c, o - 3.4, w, d) for c, o, w, d in COLLECTOR[:1]], left=5.0, right=4.6)
+    k = len(fit.half) // 2
+    assert not fit.use[k] and not fit.measured[k]
+    assert fit.half[k] == pytest.approx(4.0) and fit.shift[k] == pytest.approx(0.0)
+
+
 def test_dashed_lane_line_stays_dashed():
     lines = (*COLLECTOR[:1], (WHITE, 3.3, 0.12, 9.0), (WHITE, -3.3, 0.12, 9.0))
     _, fit = fitted(lines, left=7.2, right=7.2, half=6.5)

@@ -93,6 +93,15 @@ def test_a_broken_line_has_no_solid_piece_except_before_a_junction():
     assert p.keep[272:].all()
 
 
+def test_a_worn_piece_of_a_solid_yellow_line_is_solid():
+    worn = solid(0, 180) | dashes(180, 230)
+    (p,) = tidy([white(0.0, worn, "yellow")], oneway=0)
+    assert p.keep[:228].all() and not p.keep[232:].any()
+    zone = solid(0, 100) | dashes(100, 200) | solid(200, 300)  # where passing is allowed
+    (p,) = tidy([white(0.0, zone, "yellow")], oneway=0)
+    assert np.array_equal(p.keep, zone)
+
+
 def test_two_lines_meet_without_a_step():
     out = tidy([white(0.0, solid(0, 150)), white(1.0, solid(150, 300))])
     at = np.full(len(SEG), np.nan)
@@ -115,6 +124,9 @@ def test_a_line_keeps_to_the_asphalt_where_the_road_narrows():
 
 def test_no_scraps():
     assert tidy([white(1.0, solid(100, 105))]) == []
+    arrows = white(0.0, solid(100, 103) | solid(112, 115))
+    assert tidy([arrows]) == []
+    assert tidy([white(0.0, dashes(100, 130))])
 
 
 def test_lines_painted_by_another_part_of_the_road_are_not_painted_twice():

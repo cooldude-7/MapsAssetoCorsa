@@ -65,6 +65,7 @@ EDGE_SHARE = 0.4  # both edges seen along at least this share of the window
 FADE_M = 25.0
 MAX_SHIFT_M = 3.5  # the map is seldom further off: another road
 OLD_PHOTO_M = 40.0
+HALF_ROAD_M = 2.0  # least room between a centre line and the asphalt's edge
 WIDTH_M = (5.0, 21.0)  # a believable asphalt width
 USE_WINDOW_M = 70.0
 USE_SHARE = 0.5
@@ -710,6 +711,18 @@ def fit_road(
     f_l, f_r = np.where(known, m_l, h0), np.where(known, m_r, h0)
     f_l, f_r = _mean(f_l, r, FADE_M), _mean(f_r, r, FADE_M)
     f_l, f_r = _mean(f_l, r, 12.0), _mean(f_r, r, 12.0)
+    # Two ways, but the yellow line runs along the "road's" edge: that is half of the road and
+    # the verge beside it (the map lies further off than the photo may move it).
+    aside = np.full(len(r), np.inf)
+    for t in tracks:
+        if t.colour == "yellow":
+            aside = np.fmin(aside, np.abs(t.offset - (f_l - f_r) / 2))
+    aside = np.isfinite(aside) & ~one & (aside > (f_l + f_r) / 2 - HALF_ROAD_M)
+    aside = _mean((aside & known).astype(float), r, 2 * EDGE_WINDOW_M) > 0.5
+    if (known & aside).any():
+        known &= ~aside
+        f_l, f_r = (_mean(_mean(np.where(known, m, h0), r, FADE_M), r, 12.0)
+                    for m in (m_l, m_r))  # fmt: skip
     if one.any():
         # A divided road always has its lines: a long stretch without them is a building site.
         seen = _seen_lines(tracks) & known

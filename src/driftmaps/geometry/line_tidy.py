@@ -7,6 +7,7 @@ rules, the aerial photo, or both): a driver sees whole lines, one where there sh
 - of two white lines closer than `DOUBLE_M` the one that runs on is painted, not both;
 - a broken lane line stays broken: a solid piece between two dashes is worn paint, a crack or
   a queue of cars (solid lines lead up to a junction, and none is in the way there);
+- a worn piece of a solid yellow line is solid too;
 - a line hidden for a while (cars, trees) goes on, unless a junction lies in between;
 - where one line takes over from another a little to the side, the two meet;
 - a line keeps to the asphalt where the road narrows.
@@ -39,6 +40,7 @@ MEET_M = 0.7  # ... if it is seen again this near to where it was heading
 NODE_M = 8.0
 EASE_M = 15.0
 STUB_M = 9.0
+WORN_M = 60.0  # a passing zone on a country road is longer
 EDGE_M, OUT_M = 0.1, 0.6  # asphalt left beside a line; a line farther out than this is none
 STEP_M = 1.5  # a line that jumps this far aside is still the same one
 
@@ -83,6 +85,7 @@ def tidy_lines(
     _no_gutter(out, s, half, np.asarray(curbed, bool))
     _one_of_two(out, s)
     _stay_broken(out, s, half, np.asarray(oneway))
+    _solid_centre(out, s)
     out = _go_on(out, s, nodes)
     _meet(out, s)
     _one_rhythm(out, s)
@@ -190,6 +193,21 @@ def _stay_broken(lines: list[PaintLine], s: np.ndarray, half: np.ndarray, one: n
                 start = int(np.searchsorted(s, s[j] - 3.0))
                 after = pieces[dash[dash > k][0]] if (dash > k).any() else (start, j)
                 _broken_between(p, s, before, after)
+
+
+def _solid_centre(lines: list[PaintLine], s: np.ndarray) -> None:
+    for p in lines:
+        if p.colour != "yellow":
+            continue
+        for a, b in painted_runs(p.keep, s):
+            pieces = [(a + i, a + j) for i, j in painted_runs(p.keep[a:b], s[a : b + 1], 0.1)]
+            solid = [(i, j) for i, j in pieces if s[j] - s[i] > 2 * DASH_M]
+            if sum(s[j] - s[i] for i, j in solid) < 0.5 * (s[b] - s[a]):
+                continue
+            edges = [a, *(k for piece in solid for k in piece), b]
+            for i, j in zip(edges[::2], edges[1::2], strict=True):  # between the solid pieces
+                if s[j] - s[i] <= WORN_M:
+                    p.keep[i:j] = True
 
 
 def _go_on(lines: list[PaintLine], s: np.ndarray, nodes: np.ndarray) -> list[PaintLine]:
@@ -304,7 +322,8 @@ def _no_stubs(lines: list[PaintLine], s: np.ndarray) -> None:
         if p.colour == "green":
             continue
         for a, b in painted_runs(p.keep, s):
-            if s[b] - s[a] >= STUB_M:
+            # (two "dashes" on their own are arrows)
+            if s[b] - s[a] >= STUB_M and np.diff(s)[a:b][p.keep[a:b]].sum() >= STUB_M - 1.0:
                 continue
             c = slice(max(a - 12, 0), b + 12)
             joins = any(
