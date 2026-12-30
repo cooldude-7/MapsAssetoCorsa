@@ -4,6 +4,7 @@ under a signal, poles off the road with their arms over it."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -26,6 +27,7 @@ from driftmaps.geometry.signals import (
     SignalPole,
     approach_lanes,
     arm_reach,
+    draw_pole,
     head_places,
     plan_junction,
     signalised,
@@ -396,3 +398,23 @@ def test_the_two_heads_of_an_approach_do_not_hide_each_other():
     lat = {p.ref: head_places(p, p.xz)[0][0][1] for p in fit(12.0)}
     assert lat["sig:1:0"] - lat["sig:1:0m"] >= 3.0
     assert not any(p.median for p in fit(17.0))
+
+
+def test_two_left_turn_lanes_get_a_head_of_their_own_on_the_median():
+    """OTM Book 12, fully protected left turns; it hangs left of the pole and shows red."""
+    pole = _pole("sig:1:0m", (16.0, 1.0), side=[np.array([-1.0, 0.0])], side_go=[True],
+                 side_lat=[0.0], median=True)  # fmt: skip
+
+    def boxes(turn):
+        """Where the parts of the drawn pole are (Z), from a builder that only notes them."""
+        z = []
+        note = type("Note", (), {"__getattr__": lambda _, name: (
+            lambda c, *a, **k: z.append(float(np.asarray(c, float).reshape(-1, 3)[0, 2])))})()
+        pole.turn = turn
+        draw_pole(SimpleNamespace(furn=note, signs=note), pole, np.array([16.0, 0.0, 1.0]),
+                  lambda xz: np.zeros(len(np.reshape(xz, (-1, 2)))), {}, (0.0, 0.0))
+        return z
+
+    alone, both = boxes([]), boxes([np.array([-1.0, 0.0])])
+    assert len(both) > len(alone)
+    assert min(both) < min(alone) - 0.8  # north of it: left of eastbound drivers

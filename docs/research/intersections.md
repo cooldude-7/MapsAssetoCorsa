@@ -84,7 +84,7 @@ The complete set per type (heads, crosswalk, stop line, sign) is one table in
 | Mast arm length | 1.2-7.6 m (standard lengths); 7.6 m single arm on a 9.1 m pole | [TOR-SIG] Tables 1-2 |
 | Arm drawn by the generator | 4.5-12 m; lanes beyond 12 m of the far-right pole get a far-side median pole (divided roads); an arm up to 16 m only where the median has no room and the approach would have no head over its lanes | 4.5-7.6 m [TOR-SIG]; up to 12 m on wide suburban arterials **ASSUMED** (no Ontario standard found, 2026-10-16) |
 | Far-corner pole with no room beside the road | farther from the lanes, never over them; else its head goes on the approach's other pole, so that two stay | HTA s.124(20); **ASSUMED** |
-| Two heads in one line of sight | 4 m apart: the primary one moves out along its arm, or the second goes from the median to the far left corner | **ASSUMED** (Book 12 asks for heads that can be told apart) |
+| Two heads in one line of sight | 4 m apart: the primary one moves out along its arm, or the second goes from the median to the far left corner | **ASSUMED** |
 | Two lanes that only turn left | a head of their own on the far median pole, in line with them; it shows red | [OTM12] fully protected left turns |
 | Push buttons | within 3.0 m of the crosswalk | [TOR-SIG] §3.9 |
 | When the generator signalizes | OSM `highway=traffic_signals`; else a town junction where the approach and the road it crosses are both at least collectors and one is an arterial | **ASSUMED** rule (`street_items.signalized`) |
