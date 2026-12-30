@@ -3194,9 +3194,10 @@ def _harbour(geo, sc, ground, aerial, reachable, options, seed) -> harbours.Harb
             warnings.warn(f"OSM piers and marinas unavailable ({_short(e)}); only docks "
                           "in the aerial photo near the road are built", stacklevel=2)  # fmt: skip
     m = geo.model
-    paved = corridor_polygon(m, m.outer)
-    if sc.network is not None and not sc.network.paved.is_empty:
-        paved = shapely.union(paved, sc.network.paved)
+    # The asphalt only: in a boatyard the boats stand right up to the lanes.
+    paved = corridor_polygon(m, m.half_width)
+    if sc.network is not None:
+        paved = shapely.union(paved, sc.network.polygons.get("asphalt", sc.network.paved))
     lots = [p.mesh for p in (sc.places.meshes if sc.places is not None else ())
             if p.name.startswith(("places_asphalt", "places_gravel", "1ROAD_places"))]  # fmt: skip
     got = harbours.plan_harbour(
@@ -3628,7 +3629,7 @@ def _tree_exclusion(geo: TrackGeometry, sc: _Scenery) -> shapely.Geometry | None
         # ... nor in front of a sign, as its drivers see it.
         polys.append(sign_views(sc.furniture.items))
     if sc.harbour is not None:  # a mast is no tree
-        polys += sc.harbour.footprints()
+        polys += [*sc.harbour.footprints(), sc.harbour.yard()]
     polys = [p for p in polys if p is not None and not p.is_empty]
     if not polys:
         return None

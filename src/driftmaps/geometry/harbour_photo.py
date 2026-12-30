@@ -97,18 +97,22 @@ def _tiles(aerial, zone: shapely.Geometry, res: float) -> Iterator[tuple]:
     x0, z0, x1, z1 = zone.bounds
     size = TILE_M + 2 * TILE_PAD_M
     px = round(size / res)
-    for i in range(math.floor(x0 / TILE_M), math.floor(x1 / TILE_M) + 1):
-        for j in range(math.floor(z0 / TILE_M), math.floor(z1 / TILE_M) + 1):
-            core = shapely.box(i * TILE_M, j * TILE_M, (i + 1) * TILE_M, (j + 1) * TILE_M)
-            if not zone.intersects(core):
-                continue
-            ox, oz = i * TILE_M - TILE_PAD_M, j * TILE_M - TILE_PAD_M
-            try:
-                img = aerial.square(ox, oz, size, px)
-            except Exception:  # noqa: BLE001 - any photo failure means "no photo"
-                img = None
-            if img is not None:
-                yield img.astype(np.float32), ox, oz, core
+    cores = [shapely.box(i * TILE_M, j * TILE_M, (i + 1) * TILE_M, (j + 1) * TILE_M)
+             for i in range(math.floor(x0 / TILE_M), math.floor(x1 / TILE_M) + 1)
+             for j in range(math.floor(z0 / TILE_M), math.floor(z1 / TILE_M) + 1)]  # fmt: skip
+    cores = [c for c in cores if zone.intersects(c)]
+    if cores and hasattr(aerial, "prefetch"):  # the photos of all squares at once
+        g = np.linspace(-TILE_PAD_M, TILE_M + TILE_PAD_M, 7)
+        at = np.array([c.bounds[:2] for c in cores])[:, None, :]
+        aerial.prefetch((at + np.array([(a, b) for a in g for b in g])).reshape(-1, 2), res)
+    for core in cores:
+        ox, oz = core.bounds[0] - TILE_PAD_M, core.bounds[1] - TILE_PAD_M
+        try:
+            img = aerial.square(ox, oz, size, px)
+        except Exception:  # noqa: BLE001 - any photo failure means "no photo"
+            img = None
+        if img is not None:
+            yield img.astype(np.float32), ox, oz, core
 
 
 def _within(zone: shapely.Geometry, shape, ox: float, oz: float, res: float) -> np.ndarray:
@@ -133,35 +137,43 @@ def _solid_on_water(px: np.ndarray, water: np.ndarray) -> np.ndarray:
     return water & (nir > n0 + 28.0) & (lum > l0 + 14.0) & ~green
 
 
-def _longest_run(p: np.ndarray, res: float) -> tuple[float, int, float, float, float]:
-    """(length, direction, across, from, to) of the longest straight run of points `p`."""
-    best = (0.0, 0, 0.0, 0.0, 0.0)
-    for k in range(ANGLES):
-        t = math.pi * k / ANGLES
-        u = p[:, 0] * math.cos(t) + p[:, 1] * math.sin(t)
-        v = np.floor((p[:, 1] * math.cos(t) - p[:, 0] * math.sin(t)) / 0.4)
-        o = np.lexsort((u, v))
-        us, vs = u[o], v[o]
-        cut = np.flatnonzero((np.diff(vs) != 0) | (np.diff(us) > 3.5 * res)) + 1
-        s = np.concatenate([[0], cut])
-        e = np.concatenate([cut, [len(us)]]) - 1
-        ln = us[e] - us[s]
-        # A run must be full of pixels, not a row of dots.
-        ln = np.where((e - s + 1) * res * res >= 0.55 * ln * 0.4, ln, 0.0)
-        i = int(np.argmax(ln))
-        if ln[i] > best[0]:
-            best = (float(ln[i]), k, float((vs[s[i]] + 0.5) * 0.4), float(us[s[i]]),
-                    float(us[e[i]]))  # fmt: skip
-    return best
+def _run_along(p: np.ndarray, k: int, res: float) -> tuple[float, int, float, float, float]:
+    """(length, direction, across, from, to) of the longest straight run of the points `p` in
+    direction `k`."""
+    t = math.pi * k / ANGLES
+    u = p[:, 0] * math.cos(t) + p[:, 1] * math.sin(t)
+    v = np.floor((p[:, 1] * math.cos(t) - p[:, 0] * math.sin(t)) / 0.4)
+    o = np.lexsort((u, v))
+    us, vs = u[o], v[o]
+    cut = np.flatnonzero((np.diff(vs) != 0) | (np.diff(us) > 3.5 * res)) + 1
+    s = np.concatenate([[0], cut])
+    e = np.concatenate([cut, [len(us)]]) - 1
+    ln = us[e] - us[s]
+    # A run must be full of pixels, not a row of dots.
+    ln = np.where((e - s + 1) * res * res >= 0.55 * ln * 0.4, ln, 0.0)
+    i = int(np.argmax(ln))
+    return (float(ln[i]), k, float((vs[s[i]] + 0.5) * 0.4), float(us[s[i]]), float(us[e[i]]))
 
 
 def _bars(p: np.ndarray, res: float, most: int = 200) -> list[Bar]:
     """The straight bars that make up the points of one dock (XZ pixel centres)."""
     out: list[Bar] = []
-    while len(p) * res * res > 1.2 and len(out) < most:
-        ln, k, v0, u0, u1 = _longest_run(p, res)
+    # Taking pixels away only makes runs shorter: a direction is looked at again only when the
+    # length it had before is the longest of all.
+    looked = [-1] * ANGLES
+    runs: list = [(math.inf, k, 0.0, 0.0, 0.0) for k in range(ANGLES)]
+    turn = 0
+    while len(p) * res * res > 1.2 and turn < most:
+        while True:
+            top = max(runs)
+            if looked[top[1]] == turn:
+                break
+            runs[top[1]] = _run_along(p, top[1], res)
+            looked[top[1]] = turn
+        ln, k, v0, u0, u1 = top
         if ln < DOCK_LONG_M:
             break
+        turn += 1
         t, half, reach = math.pi * k / ANGLES, (u1 - u0) / 2, 1.0
         mid = np.array([math.cos(t), math.sin(t)]) * (u0 + u1) / 2
         mid = mid + np.array([-math.sin(t), math.cos(t)]) * v0

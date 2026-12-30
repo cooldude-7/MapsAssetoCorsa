@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import functools
 import math
+import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -52,6 +53,7 @@ OPEN_OUT_M = 60.0  # ... and this far out
 ZONE_M = {"marina": 170.0, "boatyard": 80.0, "pier": 45.0, "slipway": 70.0, "quay": 45.0,
           "dock": 30.0, "breakwater": 20.0, "mooring": 30.0}  # fmt: skip
 AREA_ZONE_M = 40.0  # round a marina or yard mapped as an area
+EDGE_M = 3.0
 YARD_M = 120.0  # boats ashore stand this near a dock, a ramp or a marina
 MAX_TILES = 40  # photo squares of 160 m read per map
 
@@ -111,6 +113,11 @@ class Harbour:
         return ([b.footprint(0.2) for b in self.boats] + [d.bar.polygon for d in self.docks]
                 + [p for p, *_ in self.piers])  # fmt: skip
 
+    def yard(self) -> shapely.Geometry:
+        """The ground among the boats ashore: what stands as high as a tree there is a boat."""
+        got = [b.footprint(7.0) for b in self.boats if b.place == "yard"]
+        return shapely.union_all(got).buffer(-4.0) if got else _NONE
+
     def add(self, scene: Scene, hidden: int, add: Callable[..., None]) -> None:
         """Textures, materials and meshes; `add(mesh, name, material, key, **flags)`."""
         for name, mat, mesh, flags in self.meshes:
@@ -144,7 +151,8 @@ def summary_line(st: dict) -> str:
             f"{st['boats']} boats: {pl.get('yard', 0)} ashore and {pl.get('seen', 0)} afloat as in "
             f"the photo, {pl.get('slip', 0) + pl.get('side', 0)} more in the slips; "
             f"{st.get('ramps', 0)} boat ramps, {st.get('lighthouses', 0)} lighthouses, "
-            f"{st.get('breakwaters', 0)} breakwaters; {st['triangles']:,} triangles")  # fmt: skip
+            f"{st.get('breakwaters', 0)} breakwaters; {st['triangles']:,} triangles, "
+            f"{st.get('seconds', 0)} s")  # fmt: skip
 
 
 # --------------------------------------------------------------------------------------------
@@ -411,7 +419,7 @@ def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
                  seed: object = "harbour") -> Harbour:  # fmt: skip
     """The harbour things near the route. `water`: the build's `WaterPlan`; `ground(xz)`: the top
     of the land (AC Y); `paved`: roads; `reachable`: where a car can drive."""
-    hb = Harbour()
+    hb, t0 = Harbour(), time.perf_counter()
     route = (shapely.LineString(route_xz) if len(route_xz) > 1
              else shapely.Point(route_xz[0])).simplify(3.0)  # fmt: skip
     near = route.buffer(REACH_M, quad_segs=4)
@@ -426,7 +434,7 @@ def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
              for f, g in shapes if f.kind in ZONE_M]  # fmt: skip
     zone = shapely.union_all(zones).intersection(near) if zones else _NONE
     solid = shapely.union_all([*buildings]) if len(buildings) else _NONE
-    roads = paved.buffer(1.5) if not paved.is_empty else _NONE
+    roads = paved.buffer(0.4) if not paved.is_empty else _NONE
 
     seen: list[SeenBoat] = []
     if aerial is not None and not zone.is_empty:
@@ -476,7 +484,8 @@ def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
     if aerial is not None and not zone.is_empty:
         by = [g.buffer(AREA_ZONE_M if f.area else YARD_M) for f, g in shapes
               if f.kind in ("marina", "boatyard", "pier", "slipway")]  # fmt: skip
-        yard = shapely.union_all(by).intersection(near).difference(lev.water.buffer(0.3))
+        # Not on the edge itself: a boardwalk's planks are as light and as long as a boat.
+        yard = shapely.union_all(by).intersection(near).difference(lev.water.buffer(EDGE_M))
         yard = _nearest_tiles(yard, route, MAX_TILES)
         off = shapely.union_all([solid.buffer(0.3), roads, piers.buffer(0.5)])
         for b in boats_seen(aerial, yard, off=off):
@@ -503,6 +512,7 @@ def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
         hb.stats["boats over the limit"] = len(hb.boats) - MAX_BOATS
         hb.boats = [hb.boats[i] for i in keep.tolist()]
     _build(hb, shapes, lev, ground, reachable, seed)
+    hb.stats["seconds"] = round(time.perf_counter() - t0)
     return hb
 
 
