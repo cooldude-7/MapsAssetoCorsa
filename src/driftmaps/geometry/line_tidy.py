@@ -31,7 +31,7 @@ __all__ = ["clear_of_islands", "clear_of_lines", "painted_runs", "tidy_lines"]
 
 DASH_JOIN_M = 13.0  # dashes (3 m line, at most 9 m gap) this near belong to one line
 DOUBLE_M = 1.0  # two white lines this close are one (the least bike lane is 1.2 m)
-YELLOW_ROOM_M = 0.6  # no white line this near a yellow one
+YELLOW_ROOM_M = 1.0  # no white line this near a yellow one
 GUTTER_M, BIKE_M = 1.0, 2.6  # from the curb; from that "line" to the bike lane's
 CURB_M = 0.35
 DASH_M = 5.5  # a longer painted piece is a solid line

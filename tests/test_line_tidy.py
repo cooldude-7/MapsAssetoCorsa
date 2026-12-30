@@ -103,6 +103,13 @@ def test_an_edge_line_is_solid():
     assert np.array_equal(p.keep, dashes())
 
 
+def test_no_white_line_right_beside_the_yellow_one():
+    yellow = white(1.7, solid(0, 300), "yellow")
+    lane = white(2.4, solid(200, 215))  # 0.7 m: no lane fits between the two
+    out = tidy([yellow, lane], oneway=0)
+    assert [p.colour for p in out] == ["yellow"] and out[0].keep.all()
+
+
 def test_a_worn_piece_of_a_solid_yellow_line_is_solid():
     worn = solid(0, 180) | dashes(180, 230)
     (p,) = tidy([white(0.0, worn, "yellow")], oneway=0)
