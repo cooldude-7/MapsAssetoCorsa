@@ -15,7 +15,13 @@ from driftmaps.mapcheck.context import Ctx
 STEP = 0.1  # probing distance along an arm
 ACROSS = 24  # points across a leg
 REACH = 42.0
+NEXT_M = 4.0  # an intersection's own half: what is this near to it is not the last one's
 WHITE = r"^paint_white|^marks_"
+
+
+def _main(x) -> list:
+    """An intersection's public roads, without ramps and window streets."""
+    return [a for a in x.arms if a.public and not a.link and (a.evidence or not a.window)]
 
 
 def _groups(ctx):
@@ -61,11 +67,17 @@ def _along(leg, ds):
     return p[:, [0, 2]], f * leg.sgn, left, np.interp(s, m.s, m.half_width)
 
 
-def _probe(leg, paint):
+def _probe(leg, paint, straight=None, reach=REACH):
     """White paint on the leg, on a lattice: (distances, lateral positions, hits, arriving
-    lanes)."""
-    ds = np.arange(0.0, min(REACH, leg.length), STEP)
-    p, _, n, half = _along(leg, ds)
+    lanes). `straight`: along the straight line through the leg this far out instead (the
+    route's line cuts the corner where the route turns; the street does not)."""
+    ds = np.arange(0.0, min(reach, leg.length), STEP)
+    p, t, n, half = _along(leg, ds)
+    if straight is not None:
+        p0, t0, n0, h0 = _along(leg, [min(straight, leg.length)])
+        p = p0 + t0 * (ds - min(straight, leg.length))[:, None]
+        t = np.repeat(t0, len(ds), 0)
+        n, half = np.repeat(n0, len(ds), 0), np.repeat(h0, len(ds))
     lats = -half[:, None] + 2 * half[:, None] * np.linspace(0.08, 0.92, ACROSS)
     pts = p[:, None] + n[:, None] * lats[:, :, None]
     arr = np.zeros(lats.shape, bool)
@@ -80,13 +92,13 @@ def _probe(leg, paint):
             q = lats[group == g]
             arr[group == g] = (q > sp[0] + 0.25) & (q < sp[1] - 0.25)
     hit = np.isfinite(paint.reduce(pts.reshape(-1, 2), "max")).reshape(lats.shape)
-    return ds, lats, hit, arr
+    return ds, lats, hit, arr, (p, t)
 
 
 def _shares(lattice, skew):
     """(distances, share of the arriving lanes painted, share of the whole carriageway) along
     lines `skew` (a tangent) off square."""
-    ds, lats, hit, arr = lattice
+    ds, lats, hit, arr, _ = lattice
     k = np.arange(len(ds))[:, None] + np.round(lats * skew / STEP).astype(int)
     ok = (k >= 0) & (k < len(ds))
     k = np.clip(k, 0, len(ds) - 1)
@@ -111,19 +123,34 @@ def _crosswalk(ds, full, clear):
     return None
 
 
-def measure(leg, paint, clear):
+def measure(leg, paint, clear, reach=REACH):
     """What is painted on one leg: {"bar": d or None, "crosswalk": (d0, d1) or None,
-    "skew": degrees off square of the paint}. Paint up to 16 degrees off square to the leg
-    counts (a crosswalk is square to the road as a whole, not to a carriageway's bend)."""
+    "skew": degrees off square of the paint, "middle": the
+    crosswalk's (XZ, direction)}. Paint up to 16 degrees off square to the leg
+    counts (a crosswalk is square to the road as a whole, not to a carriageway's bend); where
+    the route turns, to the straight street past the bend."""
     out = {"bar": None, "crosswalk": None, "skew": 0.0}
-    if min(REACH, leg.length) <= STEP:
+    if min(reach, leg.length) <= STEP:
         return out
-    lattice = _probe(leg, paint)
+    out = _read(leg, _probe(leg, paint, reach=reach), clear)
+    if leg.kind == "side" or out["crosswalk"] and (out["bar"] or not leg.approach):
+        return out
+    for far in (clear + 6.0, clear + 14.0):
+        more = _read(leg, _probe(leg, paint, far, reach), clear)
+        if bool(more["crosswalk"]) + bool(more["bar"]) > bool(out["crosswalk"]) + bool(out["bar"]):
+            out = more
+    return out
+
+
+def _read(leg, lattice, clear):
+    out = {"bar": None, "crosswalk": None, "skew": 0.0}
     for skew in SKEWS:
         ds, _, full = _shares(lattice, skew)
         cw = _crosswalk(ds, full, clear)
         if cw is not None:
             out["crosswalk"] = cw
+            k = int(np.clip(round(sum(cw) / 2 / STEP), 0, len(ds) - 1))
+            out["middle"] = lattice[4][0][k], lattice[4][1][k]  # (XZ, direction)
             break
     cw = out["crosswalk"]
     if not leg.approach:
@@ -164,6 +191,30 @@ def _signs(leg, items, xz, reach=30.0):
     return out
 
 
+def _until_next(leg, own, others) -> float:
+    """How far along the route's leg the next intersection's paint and signs can begin."""
+    if leg.kind == "side":
+        return np.inf
+    ds = [(s - leg.s0) * leg.sgn for n, s in others if n not in own]
+    return min((d for d in ds if d > 0.0), default=np.inf) - NEXT_M
+
+
+def _node(ref: str) -> int | None:
+    """The junction node in a signal pole's name, None without one."""
+    parts = (ref or "").split(":")
+    return int(parts[1]) if len(parts) > 2 and parts[0] == "sig" and parts[1].isdigit() else None
+
+
+def _heads(poles, items) -> list[tuple[int | None, np.ndarray, np.ndarray]]:
+    """(junction node, XZ, travel direction of its drivers) of every signal head on the poles
+    that stand in the end (`clearance` can move or drop one)."""
+    from driftmaps.geometry.signals import head_places
+
+    at = {it.ref: np.array([it.position[0], it.position[2]]) for it in items}
+    return [(_node(p.ref), h, t) for p in poles if p.ref in at
+            for h, t in head_places(p, at[p.ref])]  # fmt: skip
+
+
 def intersections(ctx: Ctx) -> dict[str, list[dict]]:
     if ctx.sc.furniture is None:  # built without signs and signals: nothing to compare
         return {}
@@ -187,27 +238,27 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
         d = np.hypot(*(centres - np.asarray(xz, float)).T)
         return d[k] < 45.0 and d[k] <= d.min() + 1e-6
 
-    lights = np.array([(i.position[0], i.position[2]) for i in signal_items]).reshape(-1, 2)
-    poles = [p for p in poles if len(lights)  # those that were kept (`clearance`)
-             and np.hypot(*(lights - np.asarray(p.xz)).T).min() < 0.5]  # fmt: skip
+    heads = _heads(poles, signal_items)
+    at = {j.node: j.route_s for j in ctx.net.junctions if j.route_s is not None}
+    others = [(n, at[n]) for x, _, _ in groups if len(_main(x)) >= 3 for n in x.nodes if n in at]
     for number, (x, crossed, _) in enumerate(groups):
-        main = [a for a in x.arms if a.public and not a.link and (a.evidence or not a.window)]
+        main = _main(x)
         if len(main) < 3 or road_divides(main):
             continue
         gap = 6.0 if len(x.nodes) == 1 else 35.0
         where = ctx.where(x.centre)
         rows = []
-        lit = [
-            it
-            for it in signal_items
-            if own((it.position[0], it.position[2]), number)
-        ]
+        # A pole's name says whose it is (`sig:<node>:<arm>`): a corner of a big intersection
+        # can be nearer to the next street's.
+        lit = [it for it in signal_items if _node(it.ref) in x.nodes
+               or _node(it.ref) is None and own((it.position[0], it.position[2]), number)]
         for k, arm in enumerate(x.arms):
             legs = []
             for lg in arm.legs:
                 clear = _clear(lg, crossed[k], gap)
-                r = measure(lg, paint, clear)
-                beside = _signs(lg, control, control_xz) if lg.approach else []
+                reach = _until_next(lg, x.nodes, others)
+                r = measure(lg, paint, clear, min(REACH, reach))
+                beside = _signs(lg, control, control_xz, min(30.0, reach)) if lg.approach else []
                 r.update(clear=clear, leg=lg, signs=beside)
                 legs.append(r)
             rows.append((arm, legs))
@@ -244,7 +295,8 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
             free = [a for a, k in kinds if k == "free"]
             if len(free) > 2:
                 flag("minor_without_sign", free=len(free))
-            elif len(free) == 2 and float(free[0].direction @ free[1].direction) > -0.3:
+            elif (len(free) == 2 and float(free[0].direction @ free[1].direction) > -0.3
+                  and not free[0].key & free[1].key):  # (one street may bend here)  # fmt: skip
                 flag("free_arms_not_one_road")
             elif len(free) == 1 and all(k != "out" for _, k in kinds):
                 flag("one_arm_without_sign")
@@ -287,29 +339,30 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
                     if lg.approach and r["bar"] is None:
                         flag("signals_without_line", road=road)
             if arm.divided and all(r["crosswalk"] for r in legs):
-                tang = [r["leg"].at(sum(r["crosswalk"]) / 2)[1] for r in legs]
+                # (the route's line may still turn into the street there)
+                tang = [r["middle"][1] if r["leg"].kind == "side" else
+                        r["leg"].at(min(sum(r["crosswalk"]) / 2 + 10.0, r["leg"].length))[1]
+                        for r in legs]  # fmt: skip
                 ax = tang[0] + tang[1]
                 ax /= np.linalg.norm(ax)
-                mids = [float((r["leg"].at(sum(r["crosswalk"]) / 2)[0] - x.centre) @ ax)
-                        for r in legs]  # fmt: skip
-                pq = [r["leg"].at(sum(r["crosswalk"]) / 2)[0] for r in legs]
+                pq = [r["middle"][0] for r in legs]
+                mids = [float((q - x.centre) @ ax) for q in pq]
                 apart = float(np.linalg.norm(pq[0] - pq[1]))
                 if abs(mids[0] - mids[1]) > max(0.6, 0.09 * apart):  # 5 degrees off square
                     flag("crosswalk_staggered", m=round(abs(mids[0] - mids[1]), 1))
             elif arm.divided and any(r["crosswalk"] for r in legs):
                 flag("crosswalk_on_one_carriageway")
-        if is_signal and poles:
-            # by the node in its name (`sig:<node>:<arm>`): the nearest centre can be a side street
-            near = [p for p in poles if p.ref.split(":")[1:2] in [[str(n)] for n in x.nodes]
-                    or own(p.xz, number)]  # fmt: skip
-            for arm, _ in rows:
-                if arm.link or not arm.public or not arm.approach:
-                    continue
-                if near and not any(
-                    p.axis is not None and p.heads
-                    and float(np.asarray(p.axis) @ -arm.direction) > 0.8 for p in near
-                ):  # fmt: skip
-                    flag("approach_without_signal_head", highway=arm.highway)
+        mine = [h for h in heads if h[0] in x.nodes]
+        for arm, legs in rows if is_signal and mine else ():
+            if arm.link or not arm.public or not arm.approach:
+                continue
+            axis = arm.axis if arm.axis is not None else arm.direction
+            # OTM Book 12: 12 m past the stop line, which is 2 m and more before the crossing.
+            line = max(float((r["leg"].at(r["clear"])[0] - x.centre) @ axis) for r in legs) - 8.0
+            ahead = [h for _, h, t in mine if float(t @ -axis) > 0.8
+                     and float((h - x.centre) @ axis) < line]  # fmt: skip
+            if len(ahead) < 2:
+                flag("approach_without_signal_head", highway=arm.highway, heads=len(ahead))
         name = f"{shape} {ctrl}{' divided' if divided else ''}"
         table[name] += 1
         listing.append(

@@ -26,7 +26,7 @@ KINDS: dict[str, str] = {
     "one_arm_without_sign": "One street of a junction has no sign, and all the others do.",
     "free_arms_not_one_road": "Two streets meet at a corner and neither has to stop.",
     "stop_sign_at_signals": "A stop sign stands at a junction with traffic lights.",
-    "approach_without_signal_head": "A street comes to traffic lights but has none facing it.",
+    "approach_without_signal_head": "A street at traffic lights has fewer than two facing it.",
     "signals_without_crosswalk": "A junction with traffic lights is missing a crosswalk.",
     "signals_without_line": "A street comes to traffic lights without a stop line.",
     "stop_without_line": "A stop sign has no stop line on the road.",

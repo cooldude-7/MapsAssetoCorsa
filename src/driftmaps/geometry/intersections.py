@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import shapely
 
+from driftmaps.geometry.junction_rules import arm_rules
 from driftmaps.geometry.street_items import HIGHWAY_RANK, highway_rank, signalized
 
 __all__ = [
@@ -447,6 +448,13 @@ def road_divides(arms: Sequence[Arm]) -> bool:
     return float(ones[0].direction @ ones[1].direction) > 0.0
 
 
+def _rejoins(arms: Sequence[Arm]) -> bool:
+    """Whether a street only meets a one-way piece of itself (the far side of an island, a
+    bypass): nobody crosses, and there is no other road to stop for."""
+    return (len(arms) == 3 and bool(frozenset.intersection(*(a.key for a in arms)))
+            and any(len(a.legs) == 1 and a.legs[0].oneway for a in arms))  # fmt: skip
+
+
 def decide_control(
     arms: Sequence[Arm],
     node_evidence: Collection[str] = (),
@@ -500,6 +508,8 @@ def decide_control(
         return "stop" if "stop" in kinds else "yield" if "yield" in kinds else "none"
 
     if road_divides(main) and not any(a.evidence & (stops | {"yield"}) for a in main):
+        return "none"
+    if _rejoins(main) and not any(a.evidence & (stops | {"yield"}) for a in main):
         return "none"
     pair = through_pair(main)
     through = [main[k] for k in pair]
@@ -600,18 +610,26 @@ def lay_out(
     seen: Callable[[Arm], tuple[str, float] | None] | None = None,
 ) -> None:
     """Place every arm's crosswalk and stop line. `obstacles[k]`: the roads arm k crosses;
-    `crossings`: mapped crosswalks (node id, XZ, "zebra" / "lines"): one on an arm near the
+    `crossings`: mapped crosswalks (node id, XZ, "zebra" / "lines", and the pattern where the
+    map names it: it wins over the photo): one on an arm near the
     intersection is painted at the arm's standard place, or where it is mapped when that is
-    farther out (a big corner radius). At signals every arm has one. `seen(arm)`: the crosswalk
+    farther out (a big corner radius). At signals every arm has one, in the pattern known of the
+    others where nothing shows its own. `seen(arm)`: the crosswalk
     the aerial photo shows (kind, distance along the axis), at signals and all-way stops.
 
     The paint is square to the arm's axis, at one distance for both carriageways of a divided
     road: the farther of their two clear points."""
     gap = 6.0 if len(x.nodes) == 1 else 35.0
+    bends = _route_turns(x.arms)
+    unseen: list[Arm] = []  # at signals: crosswalks nothing tells the pattern of
+    known: list[str] = []
     for k, arm in enumerate(x.arms):
         ds = [_clear(lg, obstacles[k], gap) for lg in arm.legs]
-        # (as the road runs where the paint goes: a route that turns here still bends before)
-        tang = [lg.at(min(d + 4.0, lg.length))[1] for lg, d in zip(arm.legs, ds, strict=True)]
+        # (as the road runs where the paint goes: a route that turns here still bends before,
+        # and even there: its direction is the one past the bend)
+        tang = [_past_bend(lg, d) if bends and lg.kind != "side" else
+                lg.at(min(d + 4.0, lg.length))[1]
+                for lg, d in zip(arm.legs, ds, strict=True)]  # fmt: skip
         axis = np.sum(tang, axis=0)
         axis /= max(float(np.linalg.norm(axis)), 1e-9)
         side = np.array([-axis[1], axis[0]])  # right of the axis (X east, Z south)
@@ -623,22 +641,25 @@ def lay_out(
             ts += [float((p + n * h - o) @ axis) for h in (lg.half(d), -lg.half(d))]
             lg.clear_s = lg.s0 + lg.sgn * d
         arm.clear_t = max(ts)
-        mapped, at = None, []
+        mapped, sure, at = None, None, []
         near = SIGNAL_CROSSING_NEAR_M if x.kind == "signal" else CROSSING_NEAR_M
-        for nid, p, how in crossings:
+        for nid, p, how, *marks in crossings:
             for lg, d in zip(arm.legs, ds, strict=True):
                 v = p - lg.at(d)[0]
                 along = float(v @ axis)
                 if -2.0 <= along <= near and abs(float(v @ side)) < lg.half(d) + 1.0:
                     mapped = how
+                    sure = marks[0] if marks and marks[0] else sure
                     at.append(float((p - o) @ axis))
                     x.crossings.add(nid)
-        kind = "ladder" if x.kind == "signal" and not arm.link else mapped
+        kind = "ladder" if arm_rules(arm, x.kind).crosswalk else mapped
         photo = None
         if seen is not None and x.kind in ("signal", "all_way") and arm.public and not arm.link:
             photo = seen(arm)
             if photo is not None:
                 kind = photo[0]
+        if sure is not None and not arm.link:  # the map names the pattern itself
+            kind = sure
         t_stop = arm.clear_t + STOP_BAR_SETBACK_M
         if kind is not None:
             t_std = arm.clear_t + CROSSWALK_EDGE_M + CROSSWALK_LEN_M / 2
@@ -656,6 +677,8 @@ def lay_out(
                     break
             if fits:
                 arm.crosswalk, arm.crosswalk_t = kind, t_cw
+                if x.kind == "signal" and not arm.link:
+                    (unseen.append(arm) if photo is None and sure is None else known.append(kind))
                 lat = []
                 for lg, d in zip(arm.legs, d_cw, strict=True):
                     lg.crosswalk_s = lg.s0 + lg.sgn * d
@@ -669,6 +692,9 @@ def lay_out(
             if not lg.approach or arm.ctrl is None:
                 continue
             d = _station_at(lg, o, axis, t_stop)
+            if d is None and arm.crosswalk is None and lg.length < CROSS_SCAN_M:
+                # Past the end of a very short street: as far as that runs on straight.
+                d = lg.length + t_stop - float((lg.at(lg.length)[0] - o) @ axis)
             over = 0.0 if d is None else d + STOP_BAR_WIDTH_M - lg.length
             if arm.crosswalk is None and 0.0 < over < 1.7 and len(arm.legs) == 1:
                 d, t_stop = d - over, t_stop - over  # a short street: a little nearer
@@ -677,6 +703,29 @@ def lay_out(
                 continue
             arm.stop_t = t_stop
             lg.stop_s = lg.s0 + lg.sgn * d
+    if len(set(known)) == 1:  # a town paints all crosswalks of an intersection alike
+        for arm in unseen:
+            arm.crosswalk = known[0]
+
+
+ROUTE_BEND_M = 14.0  # this far past the crossing road, the route's bend through a turn is over
+
+
+def _past_bend(leg: Leg, d: float) -> np.ndarray:
+    """The road's direction where the route has turned into it: at its straightest spot up to
+    `ROUTE_BEND_M` past `d` (the next junction's bend can follow at once)."""
+    at = np.arange(d + 2.0, min(d + ROUTE_BEND_M, leg.length) + 0.1, 1.0)
+    if len(at) < 4:
+        return leg.at(min(d + 4.0, leg.length))[1]
+    t = np.array([leg.at(float(a))[1] for a in at])
+    turn = 1.0 - (t[:-3] * t[3:]).sum(1)  # over 3 m
+    return t[int(np.argmin(np.round(turn, 5))) + 1]
+
+
+def _route_turns(arms: Sequence[Arm]) -> bool:
+    """Whether the route turns off here: its line, and so its legs, bend through the corner."""
+    way = [lg.direction for a in arms for lg in a.legs if lg.kind != "side"]
+    return len(way) == 2 and float(way[0] @ way[1]) > -0.85
 
 
 def _rect(o, axis, t0: float, t1: float, a0: float, a1: float) -> shapely.Polygon:

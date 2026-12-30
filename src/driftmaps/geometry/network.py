@@ -72,6 +72,7 @@ from driftmaps.geometry.barriers import ScenePiece
 from driftmaps.geometry.clip import only_areas
 from driftmaps.geometry.divided import carriageway_key
 from driftmaps.geometry.intersections import CROSSWALK_LEN_M, Intersection, Leg, SignSeen
+from driftmaps.geometry.junction_rules import arm_rules
 from driftmaps.geometry.lanes import CENTRE_DOUBLE, CENTRE_NONE
 from driftmaps.geometry.lidar_signals import SignalArms
 from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tangents, merge
@@ -1923,15 +1924,22 @@ def build_network(
         # A corner's curve can reach into the next road's mouth: the smaller road keeps its
         # crosswalk, the bigger road's ends there.
         laid = shapely.Polygon()
+        walks: list[tuple[object, shapely.Geometry]] = []
         for arm in sorted(x.arms, key=lambda a: ix.highway_rank(a.highway)):
             corners = [j.fillets for j in junctions if j.node in x.nodes]
             pave = _union([*(lg.poly for lg in arm.legs), nose_fill, *corners])
             walk = ix.crosswalk_polygons(arm, pave.difference(laid))
             stop_paint += walk
             if walk:
-                laid = laid.union(shapely.union_all(walk).convex_hull.buffer(0.4))
-            if arm.ctrl in ("stop", "signal"):
-                stop_paint += ix.stop_line_polygons(arm, right_hand, pave, painted)
+                walks.append((arm, shapely.union_all(walk).convex_hull.buffer(0.4)))
+                laid = laid.union(walks[-1][1])
+        for arm in x.arms:
+            if arm_rules(arm, x.kind).stop_line:  # never over the next road's crosswalk
+                other = _union([g for a, g in walks if a is not arm])
+                corners = [j.fillets for j in junctions if j.node in x.nodes]
+                pave = _union([*(lg.poly for lg in arm.legs), nose_fill, *corners])
+                stop_paint += [g for b in ix.stop_line_polygons(arm, right_hand, pave, painted)
+                               if not (g := b.difference(other)).is_empty]  # fmt: skip
         stop_paint += _side_arrows(x)
     if options.stop_bars:
         stop_paint += bay_paint
@@ -2747,11 +2755,21 @@ def group_junctions(
     for j in junctions:
         for lg in j.road_legs:
             lg.window = lg.kind == "side" and lg.road in windows
+    # Where a road only divides, a crosswalk's length or more before the crossing, is not part
+    # of the intersection: its crosswalk and stop line belong between the two.
+    splits = _splits(junctions)
+    connectors = frozenset(
+        k for k in connectors
+        if here.sides[k].length < SPLIT_FAR_M
+        or not splits & {here.sides[k].start[1], here.sides[k].end[1]}
+    )  # fmt: skip
     links = [(here.sides[k].start[1], here.sides[k].end[1]) for k in connectors]
     on_route = sorted((j for j in junctions if j.route_s is not None), key=lambda j: j.route_s)
     for a, b in zip(on_route[:-1], on_route[1:], strict=True):
         # The route crosses a divided road: one node per carriageway, one intersection.
         if b.route_s - a.route_s > ROUTE_LINK_M:
+            continue
+        if splits & {a.node, b.node} and b.route_s - a.route_s >= SPLIT_FAR_M:
             continue
         ka, kb = (
             {k for lg in j.road_legs if lg.kind == "side" and lg.oneway for k in lg.key}
@@ -2777,6 +2795,23 @@ def group_junctions(
         centre = np.mean([np.asarray(at[n].xz, float) for n in group], axis=0)
         out.append((Intersection(group, ix.make_arms(ext), centre=centre), inner))
     return out
+
+
+SPLIT_FAR_M = 15.0  # a road that divides this far before a crossing does so outside it
+
+
+def _splits(junctions: Sequence[Junction]) -> frozenset[int]:
+    """The junctions where a two-way road only divides into its two one-way carriageways."""
+    out = set()
+    for j in junctions:
+        ones = [lg for lg in j.road_legs if lg.oneway]
+        if len(j.road_legs) != 3 or len(ones) != 2 or ones[0].approach == ones[1].approach:
+            continue
+        if float(ones[0].direction @ ones[1].direction) > 0.0 and frozenset.intersection(
+            *(lg.key for lg in j.road_legs)
+        ):
+            out.add(j.node)
+    return frozenset(out)
 
 
 def _window_streets(sides: Sequence[SideRoad], at: Mapping[int, Junction]) -> frozenset[int]:
@@ -2858,13 +2893,14 @@ def _plan_intersections(
     groups = group_junctions(junctions, here, connectors)
     out = []
     mapped, loose = ix.osm_evidence(graph.ways, graph.nbrs, graph.coords, nodes)
+    _signals_past_splits(mapped, groups, sides, {j.node: j.road_legs for j in junctions})
     legs_at = {j.node: j.road_legs for j in junctions}
     xz_at = {j.node: np.asarray(j.xz, float) for j in junctions}
     photo = ix.sign_evidence(seen, xz_at, legs_at)
     signal_nodes = _lights_near(seen, xz_at)
     signals_mapped = sum(nd.tags.get("highway") == "traffic_signals" for nd in nodes)
     crossings = [
-        (nd.id, np.asarray(nd.xz, float), _crossing_paint(nd.tags))
+        (nd.id, np.asarray(nd.xz, float), _crossing_paint(nd.tags), _crossing_pattern(nd.tags))
         for nd in nodes
         if nd.tags.get("highway") == "crossing" and _crossing_paint(nd.tags)
     ]
@@ -2924,6 +2960,23 @@ def _plan_intersections(
     return out
 
 
+def _signals_past_splits(
+    mapped: dict, groups: Sequence, sides: Sequence[SideRoad], legs_of: Mapping
+) -> None:
+    """A signal mapped at its stop line can come before the point where the road divides: it
+    belongs to the crossing beyond, not to the split."""
+    splits = {x.nodes[0] for x, _ in groups if len(x.nodes) == 1 and ix.road_divides(x.arms)}
+    for (n, _), kinds in list(mapped.items()):
+        if n not in splits or "signal" not in kinds:
+            continue
+        kinds.discard("signal")
+        for lg in legs_of[n]:
+            if lg.kind == "side" and lg.oneway:
+                far = {sides[lg.road].start[1], sides[lg.road].end[1]} - {n}
+                for m in far & set(legs_of):
+                    mapped.setdefault((m, -1), set()).add("signal")
+
+
 @dataclass(frozen=True)
 class ControlFix:
     """What the user said of a real intersection (`driftmaps.corrections`)."""
@@ -2974,7 +3027,7 @@ def _own_crossings(centres: Sequence[np.ndarray], crossings: Sequence[tuple]) ->
     nearest, or two close together (a street and the split of its carriageways) both paint it."""
     out: list[list[tuple]] = [[] for _ in centres]
     if out and crossings:
-        _, k = cKDTree(np.asarray(centres, float)).query(np.array([p for _, p, _ in crossings]))
+        _, k = cKDTree(np.asarray(centres, float)).query(np.array([c[1] for c in crossings]))
         for i, c in zip(k.tolist(), crossings, strict=True):
             out[i].append(c)
     return out
@@ -2988,6 +3041,12 @@ def _crossing_paint(tags: Mapping[str, str]) -> str | None:
     if kind == "zebra" or marks.startswith(("zebra", "ladder", "lines:")):
         return "zebra"
     return "lines" if kind or marks else None
+
+
+def _crossing_pattern(tags: Mapping[str, str]) -> str | None:
+    """The pattern a mapper gave a crossing (`crossing:markings=ladder`), None without one."""
+    first = tags.get("crossing:markings", "").split(";")[0].split(":")[0]
+    return {"zebra": "zebra", "ladder": "ladder", "lines": "lines"}.get(first)
 
 
 def _loose_control(nd: NetNode, x: Intersection) -> None:
@@ -3030,7 +3089,7 @@ def _sign_spot(
         hw = float(np.interp(s, m.s, m.half_width))
         face = np.array([f[0], f[2]]) * lg.sgn
         side = np.array([left[0], left[2]]) * (lg.sgn if right else -lg.sgn)
-        for extra in (0.0, 0.5, 1.0, 1.5, 2.0):
+        for extra in (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0):  # (a wide corner's curve)
             q = np.array([p[0], p[2]]) + side * (hw + off + extra)
             short = max(0.0, SIGN_CLEAR_M - float(keep_off.distance(shapely.Point(q))))
             cost = 50.0 * short + back + 1.5 * extra
@@ -3068,8 +3127,9 @@ def _intersection_items(
                 shapely.Point(lg.at((lg.stop_s - lg.s0) * lg.sgn)[0]).buffer(25.0, 4)
             )
             pos, face = _sign_spot(lg, right, near, urban, shoulder)
-            kinds = [{"stop": SIGN_STOP, "yield": SIGN_YIELD}.get(lg.ctrl, SIGNAL_TRAFFIC)]
-            if lg.all_way:
+            rules = arm_rules(arm, x.kind)
+            kinds = [{"stop": SIGN_STOP, "yield": SIGN_YIELD}.get(rules.sign, SIGNAL_TRAFFIC)]
+            if rules.all_way:
                 kinds.append(SIGN_ALL_WAY)
             for kind in kinds:
                 items.append(PlannedItem(

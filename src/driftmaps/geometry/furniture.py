@@ -95,15 +95,19 @@ from driftmaps.geometry.intersections import (
     ARROW_SETBACK_M,
     arrow_pieces,
 )
+from driftmaps.geometry.junction_rules import arm_rules
 from driftmaps.geometry.pole_lines import line_directions, pair_wires
 from driftmaps.geometry.primitives import MeshData, merge, split
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.signals import (
+    HEADS_APART_M,
     MAX_ARM_M,
     MIN_ARM_M,
+    SIDE_ARM_M,
     SignalApproach,
     SignalPlan,
     SignalPole,
+    approach_lanes,
     draw_pole,
     plan_intersections,
     plan_signals,
@@ -880,6 +884,11 @@ class _Planner:
         if not nodes:
             return
         tree = cKDTree(np.array(nodes))
+        # The same for photographed stop lines and crosswalks: each leg has its own.
+        ends = [c["s"] for c in self.plan.controls if c["control"] in ("stop", "signal")]
+        self.markings = [mk for mk in self.markings if mk.source != "mapillary"
+                         or mk.kind not in ("stop_bar", "zebra")
+                         or all(abs(mk.s - s) > PHOTO_LINE_M for s in ends)]  # fmt: skip
         gone = {
             i for i, it in enumerate(self.items)
             if it.source == "mapillary" and it.kind in (SIGN_STOP, SIGN_YIELD, SIGN_ALL_WAY)
@@ -1067,13 +1076,14 @@ class _Planner:
                                              len(self.route.edges) - 1)]  # fmt: skip
                     tags, toward = self.route.ways.get(e.way) or {}, (e.dir > 0) == into
                 lo, hi = min(extent), max(extent)
+                rules = arm_rules(arm, x.kind, approach_lanes(tags, toward)[1])
                 legs.append(SignalApproach(
                     np.asarray(away, float), max(-lo, hi), tags, toward,
                     0 if main is not None else 1,
                     green is not None and abs(float(arm.direction @ green)) > 0.7,
                     (lo, hi), (min(span), max(span)) if span else None, arm.crosswalk_t,
                     (max(beside), min(span)) if span and beside and max(beside) < min(span)
-                    else None,
+                    else None, rules.left_heads,
                 ))  # fmt: skip
             out.append((x.nodes, c, legs))
         return out
@@ -1493,6 +1503,7 @@ def plan_furniture(
 
 
 ON_MEDIAN_M = 0.5
+PHOTO_LINE_M = 45.0  # a photographed stop line this near a controlled junction is that one's
 POLE_CLUSTER_M = 4.0  # signal posts closer than this are one pole
 
 
@@ -1592,14 +1603,19 @@ def _signals(
 
 def _fit_poles(plan: SignalPlan, surface: DrivableSurface | None) -> None:
     """Move the planned poles off the drivable `surface` (a median pole without room goes to its
-    approach's far-left corner instead) and make one pole of those that end up side by side."""
-    for pole in plan.poles:
-        if surface is None:
-            break
-        pole.xz = _off_surface(pole.xz, pole.origin, surface, pole.axis, pole.median)
-        if pole.median and surface.distance(pole.xz[None, :])[0] < CLEARANCE_M:
-            pole.median = False
-            pole.xz = _off_surface(pole.corner, pole.origin, surface, pole.axis)
+    approach's far-left corner instead), hang the heads of a pole that finds no room on another
+    one, and make one pole of those that end up side by side."""
+    if surface is not None:
+        for pole in plan.poles:
+            where = "median" if pole.median else "right"
+            if not pole.heads and not pole.median and pole.corner is not None:
+                where = "left"  # a far-left corner's own pole
+            pole.xz = _off_surface(pole.xz, pole.origin, surface, pole.axis, where)
+            if pole.median and (surface.distance(pole.xz[None, :])[0] < CLEARANCE_M
+                                or _beside_primary(pole, plan.poles)):  # fmt: skip
+                pole.median = False
+                pole.xz = _off_surface(pole.corner, pole.origin, surface, pole.axis, "left")
+        _rehang(plan, surface)
     kept: list[SignalPole] = []
     for pole in sorted(plan.poles, key=lambda q: (q.post, not q.heads)):
         near = [q for q in kept if np.hypot(*(q.xz - pole.xz)) <= POLE_CLUSTER_M
@@ -1610,12 +1626,96 @@ def _fit_poles(plan: SignalPlan, surface: DrivableSurface | None) -> None:
         if pole.heads or host is None:
             kept.append(pole)
             continue
-        for name in ("side", "side_go", "side_lat", "ped", "buttons"):
-            getattr(host, name).extend(getattr(pole, name))
+        _take(host, pole)
     plan.poles = kept
 
 
+_ON_POLE = ("side", "side_go", "side_lat", "turn", "ped", "buttons")
+
+
+def _take(host: SignalPole, pole: SignalPole) -> None:
+    for name in _ON_POLE:
+        getattr(host, name).extend(getattr(pole, name))
+
+
+def _beside_primary(pole: SignalPole, poles: Sequence[SignalPole]) -> bool:
+    """Whether a median pole's head is not well left of its approach's primary head (the road
+    beyond the junction lies farther right than the approach). The primary one first moves out
+    along its arm, as far as over the curb; True if that is not enough."""
+    r = np.array([-pole.axis[1], pole.axis[0]])
+    for p in poles:
+        same = np.array_equal(p.origin, pole.origin) and p.axis is not None
+        if not p.heads or not same or float(p.axis @ pole.axis) < 0.999:
+            continue
+        lat, at = float((pole.xz - p.origin) @ r), float((p.xz - p.origin) @ r)
+        ((along, _),) = p.arm_heads(p.xz)
+        if at - along - lat >= HEADS_APART_M - 1.0:
+            return False
+        out = lat + HEADS_APART_M
+        if out > at - 1.5 or (p.edge is not None and out > p.edge + 3.0):
+            return True
+        p.heads = [(out, kind) for _, kind in p.heads]
+    return False
+
+
+def _rehang(plan: SignalPlan, surface: DrivableSurface) -> None:
+    """No approach loses a head because its corner has no room for a pole: the primary head goes
+    on an arm of the far-left pole, the other one on the far-right pole itself."""
+    arms = [p for p in plan.poles if not p.post]
+    if not arms:
+        return
+    free = surface.distance(np.array([p.xz for p in arms])) >= CLEARANCE_M
+    free &= ~np.array([_far_left(p, arms) for p in arms])
+    lost = [p for p, ok in zip(arms, free, strict=True) if not ok]
+    left = [p for p, ok in zip(arms, free, strict=True) if ok]
+    for pole in lost:
+        mine = [q for q in left if np.array_equal(q.origin, pole.origin)]
+        moved = [(f, go, None) for f, go in zip(pole.side, pole.side_go, strict=True)]
+        if pole.heads:
+            moved.append((-pole.axis, pole.go, pole.heads[0][0]))
+        homes = []
+        for f, _, lat in moved:
+            if lat is None:  # to the approach's far-right pole
+                home = next((q for q in mine if q.heads and float(q.axis @ -f) > 0.999), None)
+            else:
+                home = next((q for q in mine if any(float(g @ f) > 0.999 for g in q.side)), None)
+            homes.append(home)
+        if any(h is None for h in homes):
+            continue  # nothing of this approach stands: the clearance pass has the last word
+        for (f, go, lat), home in zip(moved, homes, strict=True):
+            if lat is not None:  # its own head there goes on the pole, the new one on the arm
+                k = next(k for k, g in enumerate(home.side) if float(g @ f) > 0.999)
+                home.median = False
+                home.side_lat[k] = -math.inf
+            home.side.append(f)
+            home.side_go.append(go)
+            home.side_lat.append(-math.inf if lat is None else lat)
+        near = min(mine, key=lambda q: float(np.hypot(*(q.xz - pole.xz))))
+        if np.hypot(*(near.xz - pole.xz)) <= PED_MOVE_M:
+            near.ped.extend(pole.ped)
+            near.buttons.extend(pole.buttons)
+        plan.poles = [q for q in plan.poles if q is not pole]
+
+
+def _far_left(pole: SignalPole, poles: Sequence[SignalPole]) -> bool:
+    """Whether a far-left pole ended up out of its drivers' sight, farther from their lanes than
+    the pole on the right."""
+    if pole.heads or pole.median or pole.corner is None or len(pole.side) != 1:
+        return False
+    r = np.array([-pole.axis[1], pole.axis[0]])
+    off = pole.side_lat[0] - float((pole.xz - pole.origin) @ r)
+    for p in poles:
+        if p.heads and np.array_equal(p.origin, pole.origin) and p.edge is not None:
+            if float(p.axis @ pole.axis) > 0.999:
+                right = float((p.xz - p.origin) @ r) - p.edge
+                return off - SIDE_ARM_M[1] > max(OUT_OF_SIGHT_M, right)
+    return False
+
+
+OUT_OF_SIGHT_M = 12.0  # a head this far left of the lanes, at the end of its arm
+PED_MOVE_M = 8.0  # a crosswalk's signal goes to another pole at most this far away
 MEDIAN_SHIFT_M = 9.0  # a median pole looks this far right for the far side's median
+CORNER_NEAR_M = 8.0  # a corner this close, but tighter, is better than a roomy one farther off
 
 
 def _off_surface(
@@ -1623,18 +1723,20 @@ def _off_surface(
     centre: np.ndarray,
     surface: DrivableSurface,
     axis: np.ndarray | None = None,
-    median: bool = False,
+    where: str = "right",
 ) -> np.ndarray:
     """The nearest point to `xz` (within 20 m, not nearer the junction `centre`) that stands
     SIGNAL_POLE_EDGE_M off the drivable surface: the corner the plan meant, where a big
     junction's real pavement reaches farther than the roads' tags say. `xz` itself when it
     already stands clear or nothing does. With the approach's `axis`, the pole stays on the
-    far side and on its own side of the lanes (a corner pole moves out or along, never over
-    the lanes; a `median` pole along its median), and sideways moves count double: its arm
-    must still reach the lanes."""
+    far side and on its own side of the lanes (`where`: a "right" or "left" corner's pole moves
+    out or along, never over the lanes; a "median" pole along its median), and sideways moves
+    count double: its arm must still reach the lanes."""
     p = np.asarray(xz, np.float64)
-    edge = CLEARANCE_M + 0.1 if median else SIGNAL_POLE_EDGE_M  # medians are narrow
-    if float(surface.distance(p[None, :])[0]) >= edge:
+    median = where == "median"
+    tight = CLEARANCE_M + 0.1
+    edges = (tight,) if median else (SIGNAL_POLE_EDGE_M, tight)  # medians are narrow
+    if float(surface.distance(p[None, :])[0]) >= edges[0]:
         return p
     ang = np.linspace(0.0, 2.0 * np.pi, 48, endpoint=False)
     rad = np.arange(0.5, 24.01 if median else 20.01, 0.5)
@@ -1649,16 +1751,22 @@ def _off_surface(
         d_lon, d_lat = (cand - p) @ t, (cand - p) @ r
         # The median beyond the junction often starts farther right than the approach's own
         # (turn lanes, a skewed crossing): the pole belongs on that one.
-        side = (d_lat >= -2.0) & (d_lat <= MEDIAN_SHIFT_M) if median else d_lat >= -1.5
+        side = ((d_lat >= -2.0) & (d_lat <= MEDIAN_SHIFT_M) if median
+                else d_lat <= 1.5 if where == "left" else d_lat >= -1.5)  # fmt: skip
         own = keep & (d_lon >= -1.0) & side
         if own.any():
             keep = own
             cost = np.abs(d_lon) + 2.0 * np.abs(d_lat)
     cand, cost = cand[keep], cost[keep]
-    good = surface.distance(cand) >= edge
-    if not good.any():
-        return p
-    return cand[good][int(np.argmin(cost[good]))]
+    room = surface.distance(cand)
+    best = None
+    for edge in edges:  # a tighter spot only where it is much nearer
+        good = room >= edge
+        if good.any():
+            k = int(np.argmin(np.where(good, cost, np.inf)))
+            if best is None or cost[k] < cost[best] - CORNER_NEAR_M:
+                best = k
+    return p if best is None else cand[best]
 
 
 def _on_surface(items: Sequence[StreetItem], surf: DrivableSurface) -> dict[str, int]:

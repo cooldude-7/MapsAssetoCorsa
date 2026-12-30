@@ -108,6 +108,7 @@ CORNER_GAP_M = 2.0  # corner posts: this far beyond both roads' edges (clearance
 # narrower median the driver sees both carriageways: the keep right signs do.
 WIDE_MEDIAN_M = 9.0
 MEDIAN_LOOK_M = 20.0
+SHORT_SPLIT_M = 120.0  # one-way pieces shorter than this in all: a street round an island
 CONNECTOR_M = 35.0  # side roads this short between carriageways (`network.CONNECTOR_MAX_M`)
 NAME_DEDUPE_M = 60.0  # the two nodes of a divided road's crossing: one set of blades
 # Family (furniture._dedupe_group) -> radius within which a measured sign replaces ours.
@@ -474,6 +475,28 @@ class _Ctx:
                 best = gap if best is None else min(best, gap)
         return best
 
+    def short_split(self, k: int) -> bool:
+        """Whether one-way side road `k` is part of a street that only divides round an island:
+        its one-way pieces are together shorter than `SHORT_SPLIT_M` and it goes on both ways."""
+        by_index = {sr.index: sr for sr in self.net.side_roads}
+        name = _street_key(by_index[k].tags, "")
+        seen, todo, length, both_ways = {k}, [k], 0.0, False
+        while todo and length < SHORT_SPLIT_M:
+            here = by_index[todo.pop()]
+            length += float(here.length)
+            ends = {int(here.start_node), int(here.end_node)}
+            for sr in self.net.side_roads:
+                if sr.index in seen or not ends & {int(sr.start_node), int(sr.end_node)}:
+                    continue
+                if _street_key(sr.tags, "") != name:
+                    continue
+                if sr.oneway == 0:
+                    both_ways = True
+                    continue
+                seen.add(sr.index)
+                todo.append(sr.index)
+        return bool(name) and both_ways and length < SHORT_SPLIT_M
+
     def one_way(self) -> None:
         boxes = self._boxes()
         placed: list[tuple[str, np.ndarray, np.ndarray]] = []
@@ -502,6 +525,8 @@ class _Ctx:
                 gap = self.median_gap(jxz, a)
                 if gap is not None and gap < WIDE_MEDIAN_M:
                     continue  # the other carriageway is right there: keep right on the median
+                if a.side >= 0 and self.short_split(a.side):
+                    continue  # past a traffic island: keep right is enough
                 if any(_into(a.d, q - jxz) for q in box):
                     continue  # the arm leads on into the junction: its signs are at the far node
                 cross = max((b.half for b in arms if b is not a and b.key != a.key), default=4.0)

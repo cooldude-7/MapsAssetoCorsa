@@ -26,6 +26,7 @@ from driftmaps.geometry.signals import (
     SignalPole,
     approach_lanes,
     arm_reach,
+    head_places,
     plan_junction,
     signalised,
 )
@@ -334,3 +335,64 @@ def test_one_pole_on_a_median_nose():
     fu._fit_poles(plan, None)
     (one,) = plan.poles
     assert one is far and len(one.ped) == 2 and len(one.buttons) == 2
+
+
+def _off_x(poles):
+    """{ref: (metres right of the approach's axis, along it)} of an eastbound approach's poles."""
+    return {p.ref: (float(p.xz[1]), float(p.xz[0])) for p in poles}
+
+
+def _pole(ref, xz, **kw):
+    east = np.array([1.0, 0.0])
+    return SignalPole(ref, np.array(xz, float), np.zeros(2), east, **kw)
+
+
+def _left_pole(xz=(12.0, -8.5), lat=0.0):
+    return _pole("sig:1:0s", xz, side=[np.array([-1.0, 0.0])], side_go=[True], side_lat=[lat],
+                 corner=np.array(xz, float))  # fmt: skip
+
+
+def _right_pole(xz=(12.0, 8.5), head=5.0):
+    return _pole("sig:1:0", xz, heads=[(head, "through")], edge=6.0)
+
+
+def test_a_far_left_pole_moves_away_from_the_lanes_not_over_them():
+    road = shapely.box(-60, -7, 60, 7).union(shapely.box(-7, -60, 7, 60))
+    wide = road.union(shapely.box(-60, -12, 60, 7))  # the left side reaches 5 m farther out
+    plan = SignalPlan([_right_pole(), _left_pole()])
+    fu._fit_poles(plan, DrivableSurface(wide, wide, [], []))
+    at = _off_x(plan.poles)
+    assert at["sig:1:0s"][0] < -12.5 and at["sig:1:0s"][1] == pytest.approx(12.0, abs=2.0)
+    assert at["sig:1:0"] == (8.5, 12.0)
+
+
+@pytest.mark.parametrize("full", ["left", "right"])
+def test_an_approach_keeps_two_heads_when_a_corner_has_no_room(full):
+    """Asphalt all over one far corner: its head goes on the other corner's pole."""
+    road = shapely.box(-60, -7, 60, 7)
+    side = shapely.box(-60, -60, 60, 0) if full == "left" else shapely.box(-60, 0, 60, 60)
+    ground = road.union(side)
+    plan = SignalPlan([_right_pole(), _left_pole()])
+    fu._fit_poles(plan, DrivableSurface(ground, ground, [], []))
+    (pole,) = plan.poles
+    heads = [h for h, t in head_places(pole, pole.xz) if t[0] > 0.9]
+    assert len(heads) == 2 and abs(heads[0][1] - heads[1][1]) >= 3.0
+
+
+def test_the_two_heads_of_an_approach_do_not_hide_each_other():
+    """The far median lies right of the approach's own: in line with the primary head, that one
+    moves out along its arm; right of the pole's arm, the second head goes to the corner."""
+    road = shapely.box(-60, -20, 60, 20)
+    kw = dict(side=[np.array([-1.0, 0.0])], side_go=[True], side_lat=[1.0], median=True)
+
+    def fit(median_z):
+        ground = road.difference(shapely.box(14, median_z - 1, 60, median_z + 1))
+        median = _pole("sig:1:0m", (16.0, median_z), corner=np.array([16.0, -21.5]), **kw)
+        plan = SignalPlan([_right_pole((16.0, 21.5), head=13.0), median])
+        plan.poles[0].edge = 16.0
+        fu._fit_poles(plan, DrivableSurface(ground, ground, [], []))
+        return plan.poles
+
+    lat = {p.ref: head_places(p, p.xz)[0][0][1] for p in fit(12.0)}
+    assert lat["sig:1:0"] - lat["sig:1:0m"] >= 3.0
+    assert not any(p.median for p in fit(17.0))

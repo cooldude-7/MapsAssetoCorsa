@@ -66,6 +66,7 @@ __all__ = [
     "approach_lanes",
     "arm_reach",
     "draw_pole",
+    "head_places",
     "plan_intersections",
     "plan_junction",
     "plan_signals",
@@ -80,8 +81,11 @@ MAX_ARM_M = 10.0  # ... where the head would hang beside the lanes otherwise (AS
 MIN_ARM_M = 4.5  # the shortest arm drawn
 MEDIAN_POLE_M = 1.0  # a median pole stands this far left of the lanes beyond the junction
 FAR_LEFT_M = 14.0  # a corner farther left of the lanes is out of a driver's sight
+NEAREST_M = 13.0  # heads stand 12 m or more past the stop line (OTM Book 12, [TOR-SIG] 3.6.1)
+STOP_BEHIND_M = 2.7  # the stop line's middle, behind the middle of a crosswalk
 HEADS_APART_M = 4.0  # between the two heads of an approach, across
 SIDE_ARM_M = (2.5, 6.0)  # arm of a far-left head: none for less than this, never longer
+TURN_ARM_M = 1.2  # the bracket of a left-turn head, from its median pole
 POLE_M = 9.1  # signal pole height above the ground (a 7.6 m arm's pole)
 HEAD_CLEAR_M = 4.9  # bottom of an overhead head's housing above the road (>= 4.5 m)
 ARM_Y_M = HEAD_CLEAR_M + 1.10 + 0.25  # the arm, above the road (head + hanger)
@@ -188,6 +192,7 @@ class SignalApproach:
     span: tuple[float, float] | None = None
     crosswalk: float | None = None  # its crosswalk's middle, from the junction centre
     median: tuple[float, float] | None = None  # (as `extent`)
+    left_heads: int = 0  # heads for its left turn alone (`junction_rules`)
 
     @property
     def name(self) -> str:
@@ -217,7 +222,8 @@ class SignalPole:
     `origin`, "through"), at least up to `edge`, its approach's outer lane; `side` the facings
     of the secondary heads mounted on the pole, `side_go` whether each shows green, `side_lat`
     the left edge of its approach's lanes (as `heads`, right of its own travel direction);
-    `ped` the facings of pedestrian heads, and `buttons` those of push buttons. `go` True: the
+    `turn` the facings of left-turn heads, on a bracket to the left of the pole; `ped` the
+    facings of pedestrian heads, and `buttons` those of push buttons. `go` True: the
     arm's head shows green. A median pole without room moves to `corner`."""
 
     ref: str
@@ -228,6 +234,7 @@ class SignalPole:
     side: list[np.ndarray] = field(default_factory=list)
     side_go: list[bool] = field(default_factory=list)
     side_lat: list[float] = field(default_factory=list)
+    turn: list[np.ndarray] = field(default_factory=list)
     ped: list[np.ndarray] = field(default_factory=list)
     buttons: list[np.ndarray] = field(default_factory=list)
     name: str = ""
@@ -258,6 +265,20 @@ class SignalPole:
         return 0.0 if gap < SIDE_ARM_M[0] else min(gap, SIDE_ARM_M[1])
 
 
+def head_places(pole: SignalPole, xz: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
+    """(XZ, unit travel direction of the drivers it is for) of every vehicle head of `pole`
+    standing at `xz`."""
+    p = np.asarray(xz, np.float64)[:2]
+    out = []
+    if pole.axis is not None:
+        t = _unit(pole.axis)
+        out += [(p - _right(t) * a, t) for a, _ in pole.arm_heads(p)]
+    for k, f in enumerate(pole.side):
+        t = -_unit(f)
+        out.append((p + _right(t) * pole.side_arm(k, p), t))
+    return out
+
+
 @dataclass
 class SignalPlan:
     poles: list[SignalPole] = field(default_factory=list)
@@ -272,7 +293,7 @@ class SignalPlan:
             "approaches": self.approaches,
             "poles": len(arms),
             "ped_posts": len(self.poles) - len(arms),
-            "heads": sum(len(p.heads) + len(p.side) for p in arms),
+            "heads": sum(len(p.heads) + len(p.side) + len(p.turn) for p in arms),
             "median_poles": sum(p.median for p in arms),
             "ped_heads": sum(len(p.ped) for p in self.poles),
             "push_buttons": sum(len(p.buttons) for p in self.poles),
@@ -358,6 +379,8 @@ def plan_junction(
             a = max(_reach(m, t) for m in across) + POLE_SETBACK_M
         else:  # side roads that leave nearly along the road
             a = (far.crosswalk if far is not None and far.crosswalk else 8.0) + POLE_SETBACK_M
+        if leg.crosswalk is not None:  # never too near to be seen from the stop line
+            a = max(a, NEAREST_M - leg.crosswalk - STOP_BEHIND_M)
         lanes = leg.lanes_span
         b = max(-far.across[0] if far is not None else leg.across[1], lanes[1]) + POLE_SETBACK_M
         name = max(across, key=lambda m: abs(float(r @ _unit(m.direction)))).name if across else ""
@@ -377,7 +400,8 @@ def plan_junction(
         t = pole.axis
         host = None
         if spot is None:
-            near = [q for q in corners if np.hypot(*(q.xz - corner)) <= 6.0]
+            near = [q for q in corners if np.hypot(*(q.xz - corner)) <= 6.0
+                    and float((q.xz - corner) @ t) > -2.0]  # (not much nearer to the drivers)
             host = min(near, key=lambda q: float(np.hypot(*(q.xz - corner))), default=None)
         if host is None:
             at = corner if spot is None else spot
@@ -386,6 +410,8 @@ def plan_junction(
             poles.append(host)
         host.side.append(-t)
         host.side_go.append(leg.on_route)  # the approach's own colour, not the host pole's
+        if leg.left_heads and host.median:  # in line with the lanes that turn (OTM Book 12)
+            host.turn.append(-t)
         host.side_lat.append(min(leg.lanes_span[0], pole.heads[0][0] - HEADS_APART_M))
     # Pedestrian signals and push buttons at both ends of a crosswalk across every leg.
     for k, leg in enumerate(legs):
@@ -676,6 +702,12 @@ def draw_pole(
             continue
         c = np.array([base[0], gy + SIDE_HEAD_M + HEAD_H / 2, base[2]]) + s3 * 0.35
         _vehicle_head(cell, c, f, go)
+    for f in pole.turn:  # the left turn waits: a phase of its own (nothing changes in AC)
+        s3, q = np.array([f[0], 0.0, f[1]]), _right(-_unit(f))
+        q3 = -np.array([q[0], 0.0, q[1]])
+        c = np.array([base[0], gy + SIDE_HEAD_M + HEAD_H / 2, base[2]])
+        cell.furn.box(c + q3 * TURN_ARM_M / 2, (TURN_ARM_M, 0.1, 0.1), q3, metal)
+        _vehicle_head(cell, c + q3 * TURN_ARM_M + s3 * 0.2, f, False)
     for f in pole.ped:
         p3 = np.array([f[0], 0.0, f[1]])
         _ped_head(cell, np.array([base[0], gy + PED_HEAD_M + 0.23, base[2]]) + p3 * 0.32, f)
