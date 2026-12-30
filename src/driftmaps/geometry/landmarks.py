@@ -457,8 +457,15 @@ def _busy(q: np.ndarray, photo) -> np.ndarray:
     except Exception:  # noqa: BLE001 - no photo
         return np.ones(len(q), bool)
     grey = rgb.mean(axis=2)
-    spread = np.nanpercentile(grey, 95, axis=1) - np.nanmedian(grey, axis=1)
-    return ~np.isfinite(spread) | (spread > 22.0) & (np.nanmedian(grey, axis=1) > 55.0)
+    mid = np.nanmedian(grey, axis=1)
+    spread = np.nanpercentile(grey, 95, axis=1) - mid
+    blank = ~np.isfinite(spread)
+    # Single stones are easy to miss, so the neighbourhood decides: a used part of the grounds
+    # has something bright at one place in five; the free lawn has nothing for many metres.
+    seen = (spread > 22.0) & (mid > 55.0)
+    near = cKDTree(q).query_ball_point(q, 9.0)
+    used = np.array([seen[k].mean() > 0.2 for k in near], bool)
+    return blank | seen | (used & (mid > 45.0))
 
 
 def flag_pole(st: _Site, p: np.ndarray, f: np.ndarray, h: float = 9.0) -> None:
