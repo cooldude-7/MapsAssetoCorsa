@@ -449,6 +449,8 @@ _STORE_AMENITIES = _RETAIL_AMENITIES | {"car_wash", "ice_cream", "food_court", "
 _STORE_MIN_M2 = 40.0
 _STORE_SOFT_M2 = 400.0
 _STORE_TOWER_M = 14.0
+_BY_SHOPS = "driftmaps:by_shops"  # a tag: typed from the shops in it (`as_store`)
+_FLATS_M, _FLAT_BLOCK_M, _BLOCK_MIN_M2 = 11.0, 8.5, 350.0  # `_by_roof`
 _SHELTER_MAX_M2 = 80.0  # an untyped building this small inside a parking lot is a shelter
 _CANOPY_TOP_M = 5.4  # a fuel canopy's deck top without a measured height (4.5 m clear)
 _FUEL_NEAR_M = 40.0  # a roof this close to a fuel station's point is its canopy, with pumps
@@ -1098,6 +1100,33 @@ def _measured(fp: Footprint) -> tuple[float | None, float | None, str]:
     return peak, None, "nrcan"
 
 
+def _by_roof(
+    fp: Footprint, area: float, town: bool, lidar: np.ndarray | None, o: BuildingOptions
+) -> Footprint:
+    """`fp` retyped by how high most of its roof is, where no tag says what it is.
+
+    A store counts as flats over shops by its highest point alone (`as_store`); that may be a lift
+    shaft or one narrow wing, so with lidar a quarter of the roof must be that high.
+    The other way round, a large nameless block in town as high as four storeys, or with a flat top
+    three storeys up, is no house: flats."""
+    ours = _BY_SHOPS in fp.tags
+    if not ours and (fp.kind != "yes" or not town or area < _BLOCK_MIN_M2
+                     or any(fp.tags.get(k) for k in ("amenity", "leisure", "name"))):  # fmt: skip
+        return fp
+    v = np.asarray(lidar if lidar is not None else [], np.float64)
+    v = v[np.isfinite(v) & (v >= o.min_lidar_height_m)]
+    if v.size < o.min_lidar_samples:
+        return fp
+    p10, med, p75, p90 = np.percentile(v, (10, 50, 75, 90))
+    if ours:
+        kind = "apartments" if p75 >= _FLATS_M else "retail"
+    elif med >= _FLATS_M or (med >= _FLAT_BLOCK_M and p90 - p10 <= 2.0):
+        kind = "apartments"
+    else:
+        return fp
+    return fp if kind == fp.kind else dataclasses.replace(fp, tags={**fp.tags, "building": kind})
+
+
 def _roof_shape(
     fp: Footprint, cat: str, area: float, half_width: float, aspect: float,
     spread: float | None, o: BuildingOptions, seed: object,
@@ -1498,15 +1527,21 @@ def _place_doors(
 def _wall_starts(b: Building, seed: object) -> tuple[float, ...] | None:
     """Per-edge atlas u start (metres): whole windows centred on house walls, blank walls on
     garages and sheds in a windowed style; None (continuous) for the other bands."""
+    from driftmaps.geometry.facades import own_windows
+
     if b.wall_style not in WINDOWED:
         return None
     windows = b.category in ("house", "townhouse", "commercial")
     ring = b.ring
     seg = np.linalg.norm(np.roll(ring, -1, axis=0) - ring, axis=1)
+    front = [False] * len(ring)
+    if b.ground_style == "storefront" and b.use:  # windows upstairs: geometry.facades
+        front = b.ground_edges if b.ground_edges is not None else [True] * len(ring)
     return tuple(
-        round(wall_u_start(float(L), _u01(seed, b.id, "win", i), windows), 4)
+        round(wall_u_start(float(L), _u01(seed, b.id, "win", i),
+                           windows and not (front[i] and own_windows(b, float(L)))), 4)
         for i, L in enumerate(seg)
-    )
+    )  # fmt: skip
 
 
 def _match_outbuildings(buildings: Sequence[Building], seed: object) -> None:
@@ -1659,7 +1694,7 @@ def place_buildings(
         if not (own or land or mine):
             return fp
         tall = fp.peak_m is not None and fp.peak_m >= _STORE_TOWER_M  # flats over the shops
-        tags = {**t, "building": "apartments" if tall else "retail"}
+        tags = {**t, "building": "apartments" if tall else "retail", _BY_SHOPS: "yes"}
         if not (own or land) and poly.area < _STORE_SOFT_M2:
             tags["driftmaps:soft_store"] = "yes"
         return dataclasses.replace(fp, tags=tags)
@@ -1785,6 +1820,7 @@ def place_buildings(
         if g.size == 0:
             continue
         ground_y, base_y = float(np.median(g)), float(g.min()) - o.sink_m
+        fp = _by_roof(fp, poly.area, town, lidar[k], o)
         centre, L, S, hl, hw = _min_rect(poly)
         farm = farm_like(poly, 2.0 * hl, 2.0 * hw, around[k], farm_share[k],
                          bool(fp.tags.get("name")))  # fmt: skip
@@ -2296,8 +2332,11 @@ def _roof(b: Building, ring: np.ndarray, size: int, margin: float) -> list[MeshD
             u = (tris @ right) / ATLAS_U_M + b.u_offset / ATLAS_U_M
             frac = np.clip((b.roof.rise - h) / max(b.roof.rise, 1e-9), 0.0, 1.0)
         else:
+            # The band spans the roof's width; as many times wider than a storey as that is,
+            # it is stretched along the roof too, or its stains become streaks.
             rel = tris - b.roof.centre
-            u = (rel @ b.roof.long_axis + b.u_offset) / ATLAS_U_M
+            wide = max(1.0, 2.0 * b.roof.half_width / STOREY_M)
+            u = (rel @ b.roof.long_axis / wide + b.u_offset) / ATLAS_U_M
             frac = np.clip(
                 0.5 + (rel @ b.roof.short_axis) / (2 * b.roof.half_width + 1e-9), 0.0, 1.0
             )

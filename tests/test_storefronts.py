@@ -240,8 +240,9 @@ def test_inside_a_free_roam_box_nothing_is_too_far():
 def test_a_strip_plaza_front_is_cut_into_units_by_piers():
     s = _place([_fp("t:1", _rect(-30, 40, 60, 9), peak_m=5.6)], shops=SHOPS)["t:1"]
     piers = pilasters(s)
-    assert piers is not None and piers.vertex_count // 24 == 7  # 60 m: eight units
-    cx = piers.positions.reshape(-1, 24, 3)[..., 0].mean(axis=1)
+    assert piers is not None
+    # 60 m: eight units, a stack of blocks (storeys) at each of the seven walls between them.
+    cx = np.unique(piers.positions.reshape(-1, 24, 3)[..., 0].mean(axis=1).round(3))
     assert np.allclose(sorted(cx), np.arange(-22.5, 23, 7.5), atol=0.01)
     assert piers.positions[:, 2].min() < 40.0 < piers.positions[:, 2].max() + 0.05  # proud
     # Each sign hangs inside one unit, between two piers.
@@ -344,3 +345,27 @@ def test_a_corner_shop_opens_on_both_streets():
     assert sum(_place([shop])["t:c"].ground_edges) == 1
     side = np.array([[18.0, 0.0], [18.0, 120.0]])
     assert sum(_place([shop], roads=[side])["t:c"].ground_edges) == 2
+
+
+def test_a_store_is_as_tall_as_most_of_its_roof_not_its_highest_point():
+    row = _fp("t:1", _rect(-30, 40, 60, 15), peak_m=22.0)
+    low = lambda xz: np.where(xz[:, 0] > 25.0, 21.0, 7.5)  # noqa: E731  (a lift shaft)
+    got = _place([row], shops=SHOPS, canopy=low)["t:1"]
+    assert got.use == "retail" and got.eave_h < 9.0
+    tall = lambda xz: np.where(xz[:, 0] > 0.0, 21.0, 7.5)  # noqa: E731  (half of it flats)
+    assert _place([row], shops=SHOPS, canopy=tall)["t:1"].use == "apartments"
+
+
+def test_a_large_nameless_block_four_storeys_high_is_no_house():
+    from driftmaps.geometry.buildings import BuildingOptions, _by_roof
+
+    o = BuildingOptions()
+    fp = _fp("t:1", _rect(0, 40, 30, 20))
+    flat, gable = np.full(200, 12.5), np.linspace(5.0, 11.0, 200)
+    assert _by_roof(fp, 600.0, True, flat, o).kind == "apartments"
+    assert _by_roof(fp, 600.0, True, np.full(200, 9.0), o).kind == "apartments"  # a flat top
+    assert _by_roof(fp, 600.0, True, gable, o) is fp  # a big house
+    assert _by_roof(fp, 600.0, False, flat, o) is fp  # in the country: a barn or silo
+    assert _by_roof(fp, 200.0, True, flat, o) is fp
+    club = _fp("t:2", _rect(0, 40, 30, 20), {"name": "Old Mill Club"})
+    assert _by_roof(club, 600.0, True, flat, o) is club
