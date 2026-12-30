@@ -23,6 +23,7 @@ from driftmaps.geo.mapillary import MapFeature
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.street_features import OsmLine, OsmNode, StreetFeatures
 from driftmaps.geometry import furniture as fu
+from driftmaps.geometry.area_furniture import _without_lines
 from driftmaps.geometry.clearance import CLEARANCE_M, DrivableSurface, clear_items
 from driftmaps.geometry.primitives import merge
 from driftmaps.geometry.road import RoadModel
@@ -553,3 +554,11 @@ def test_a_photographed_stop_line_is_not_painted_beside_the_planned_one():
                          markings=photo, items=[], arrows=lambda s, forward: None)  # fmt: skip
     fu._Planner.network_controls(pl, SimpleNamespace(intersections=[x], junctions=[j]))
     assert [mk.s for mk in pl.markings] == [60.0]
+
+
+def test_the_same_goes_for_every_street_of_a_free_roam_map():
+    x = SimpleNamespace(kind="stop", centre=np.array([200.0, 0.0]))
+    marks = [fu.Marking("stop_bar", at, -3.0, 0.0, "mapillary") for at in (170.0, 60.0)]
+    marks.append(fu.Marking("stop_bar", 190.0, -3.0, 0.0, "osm"))
+    kept = _without_lines(marks, STRAIGHT, SimpleNamespace(intersections=[x]))
+    assert [mk.s for mk in kept] == [60.0, 190.0]

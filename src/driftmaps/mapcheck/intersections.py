@@ -242,7 +242,8 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
         return d[k] < 45.0 and d[k] <= d.min() + 1e-6
 
     heads = _heads(poles, signal_items)
-    at = {j.node: j.route_s for j in ctx.net.junctions if j.route_s is not None}
+    on_route = [j for j in ctx.net.junctions if j.route_s is not None] if groups else []
+    at = {j.node: j.route_s for j in on_route}
     others = [(n, at[n]) for x, _, _ in groups if len(_main(x)) >= 3 for n in x.nodes if n in at]
     for number, (x, crossed, _) in enumerate(groups):
         main = _main(x)

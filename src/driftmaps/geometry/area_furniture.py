@@ -244,6 +244,7 @@ def area_furniture(
         pl.add_mapillary(mly.get(k, []))
         if decided:
             pl.items = _without_controls(pl.items, net)
+            pl.markings = _without_lines(pl.markings, m, net)
         pl.add_osm(osm_for(k))
         juncs = fur._junctions(r, pl.frame, projection)
         if m.length >= MIN_STROKE_M:
@@ -295,6 +296,19 @@ def _without_controls(items: list[StreetItem], net: RoadNetwork) -> list[StreetI
     tree = cKDTree(net.junction_xz)
     return [it for it in items if it.kind not in kinds or it.source != "mapillary"
             or tree.query([it.position[0], it.position[2]])[0] >= fur.CONTROL_SIGN_M]  # fmt: skip
+
+
+def _without_lines(marks: list[fur.Marking], m: RoadModel, net) -> list[fur.Marking]:
+    """The same for photographed stop lines and crosswalks near a junction with signs or
+    signals: the network paints its own on every leg."""
+    at = [x.centre for x in net.intersections if x.kind in ("signal", "all_way", "stop")]
+    if not at or not marks:
+        return marks
+    xz = np.array([m.centre[m.index_at(mk.s)][[0, 2]] for mk in marks])
+    near = cKDTree(np.array(at)).query(xz)[0] <= fur.PHOTO_LINE_M
+    kinds = ("stop_bar", "zebra")
+    return [mk for mk, close in zip(marks, near, strict=True)
+            if not (close and mk.source == "mapillary" and mk.kind in kinds)]  # fmt: skip
 
 
 def _plate(kind: str) -> float:
