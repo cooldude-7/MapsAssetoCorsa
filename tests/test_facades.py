@@ -87,6 +87,32 @@ def test_a_block_drawn_as_one_building_is_a_row_of_different_shops():
     assert not _block(n=1).row
 
 
+def test_the_roofs_of_a_block_differ_where_the_photo_says_so():
+    from driftmaps.geometry.aerial_ground import roof_styles
+
+    b = _block()
+
+    class Photo:
+        def sample(self, xz):  # the western half is white, the eastern half black
+            west = xz[:, :1] < -4.0
+            return np.where(west, [212, 212, 206, 200], [80, 78, 78, 70]).astype(float)
+
+    palette = {"flat_white": np.array([210, 210, 204]), "flat_dark": np.array([81, 79, 79]),
+               "flat_membrane": np.array([148, 146, 140])}  # fmt: skip
+    roof_styles([b], Photo(), palette)
+    assert {n for _, n in b.roof_parts} == {"flat_white", "flat_dark"}
+    mesh = extrude_building(b)
+    tri = mesh.positions[mesh.indices.reshape(-1, 3)]
+    up = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])[:, 1] / 2
+    v = mesh.uvs[mesh.indices.reshape(-1, 3)][..., 1].mean(axis=1)
+    area = {}
+    for n in palette:
+        v0, v1 = band_v(n)
+        area[n] = up[(v > v0) & (v < v1) & (up > 1e-6)].sum()
+    assert abs(sum(area.values()) - b.area_m2) < 2.0  # no hole, no overlap
+    assert abs(area["flat_white"] - 24 * 18) < 40 and area["flat_membrane"] == 0
+
+
 def test_quads_face_out_of_the_wall_and_read_the_right_way_round():
     b = _row(1)["t:0"]
     mesh = fa.facade_mesh([b])

@@ -1064,7 +1064,7 @@ _SHINGLE = {
 }
 _FLAT = {
     "flat_membrane": _rgb(150, 148, 142), "flat_white": _rgb(214, 214, 208),
-    "flat_dark": _rgb(82, 80, 80), "flat_gravel": _rgb(136, 122, 108),
+    "flat_dark": _rgb(82, 80, 80), "flat_gravel": _rgb(131, 121, 110),
 }  # fmt: skip
 _RENDER = {  # wall, window trim
     "render_white": (_rgb(226, 224, 216), _rgb(70, 72, 76)),

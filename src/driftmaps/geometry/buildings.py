@@ -781,6 +781,7 @@ class Building:
     wall_u0: tuple[float, ...] | None = None
     street_y: tuple[tuple[float, float] | None, ...] = ()  # shop fronts: the ground before it
     row: tuple[tuple[np.ndarray, np.ndarray, str], ...] = ()  # (from, to, wall style) per shop
+    roof_parts: tuple[tuple[shapely.Polygon, str], ...] = ()  # a flat roof of several colours
     wall_tagged: bool = False  # the map says what the wall is: photos don't change it
     # Commercial use ("retail", "industrial", "institutional", "office", "apartments" or ""),
     # the band of the ground storey (storefronts, loading docks) on the ring edges flagged in
@@ -2433,15 +2434,20 @@ def _planar_piece(
 
 
 def _roof(b: Building, ring: np.ndarray, size: int, margin: float) -> list[MeshData]:
-    v_top, v_bot = band_v(b.roof_style, size)
     foot = shapely.Polygon(ring)
     if not foot.is_valid:
         foot = shapely.make_valid(foot)
     drop = _parapet(b)
     ring_top = b.eave_y - drop + b.roof.height(ring)
     out = []
-    for region, grad, h_c in b.roof.regions(margin):
+    parts = b.roof_parts if b.roof.shape == ROOF_FLAT and b.roof.rise <= 0.0 else ()
+    for (region, grad, h_c), (part, style) in itertools.product(
+        b.roof.regions(margin), parts or ((None, b.roof_style),)
+    ):
+        v_top, v_bot = band_v(style, size)
         piece = shapely.intersection(foot, region, grid_size=1e-7)
+        if part is not None:
+            piece = shapely.intersection(piece, part, grid_size=1e-7)
         polys = [p for p in shapely.get_parts(piece) if isinstance(p, shapely.Polygon)]
         polys = [p for p in polys if p.area > 1e-8]
         if not polys:

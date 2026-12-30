@@ -660,6 +660,60 @@ def detail_textures() -> dict[str, Image.Image]:
 # --------------------------------------------------------------------------------------------
 
 
+PARTS_MIN_M2 = 300.0
+_CELL_M = (8.0, 11.0)  # along and across the building
+_CLEARLY = 14.0  # a part of a roof differs when its colour is this much nearer to another style
+
+
+def _roof_parts(b, pts: np.ndarray, px: np.ndarray, palette: dict[str, np.ndarray],
+                main: str) -> None:  # fmt: skip
+    """`b.roof_parts`: the pieces of a large flat roof whose colour is clearly not `main`'s, on
+    a grid along its walls. A block of shops drawn as one building has a roof per shop: the grid
+    starts at its shops (`Building.row`)."""
+    import shapely
+
+    names = [n for n in palette if n.startswith("flat")]
+    cols = np.array([palette[n] for n in names], float)
+    ax, o = np.asarray(b.roof.long_axis, float), np.asarray(b.roof.centre, float)
+    if b.row:
+        p, q, _ = max(b.row, key=lambda r: float(np.linalg.norm(r[1] - r[0])))
+        ax, o = (q - p) / np.linalg.norm(q - p), np.asarray(p, float)
+    sx = np.array([-ax[1], ax[0]])
+    su, sv = _CELL_M
+    ring = np.asarray(b.ring, float) - o
+    lines = [np.arange(math.floor((ring @ a).min() / s), math.ceil((ring @ a).max() / s) + 1) * s
+             for a, s in ((ax, su), (sx, sv))]  # fmt: skip
+    if b.row:  # cut between the shops instead
+        front = [r for r in b.row if abs((r[1] - r[0]) @ sx) < 0.2]
+        at = np.unique(np.round([float((e - o) @ ax) for r in front for e in r[:2]], 2))
+        lines[0] = np.r_[lines[0][lines[0] < at[0] - 2.0], at, lines[0][lines[0] > at[-1] + 2.0]]
+    u, v = (pts - o) @ ax, (pts - o) @ sx
+    rgb = px[:, :3].astype(float)
+    lum = rgb.mean(axis=1)
+    lit = (lum >= 0.62 * np.percentile(lum, 85)) & (_ndvi(px) < 0.12)
+    base = cols[names.index(main)]
+    found: dict[str, list] = {}
+    for u0, u1 in zip(lines[0][:-1], lines[0][1:], strict=True):
+        for v0, v1 in zip(lines[1][:-1], lines[1][1:], strict=True):
+            here = (u >= u0) & (u < u1) & (v >= v0) & (v < v1)
+            style = main
+            # A black roof is dark all over; a shadow leaves some of its cell lit.
+            use = here & lit if (here & lit).sum() >= 6 else here & (_ndvi(px) < 0.12)
+            if use.sum() >= 6:
+                med = np.median(rgb[use], axis=0)
+                off = np.linalg.norm(cols - med, axis=1)
+                if off.min() < np.linalg.norm(base - med) - _CLEARLY:
+                    style = names[int(np.argmin(off))]
+            corners = [o + a * ax + c * sx for a, c in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
+            found.setdefault(style, []).append(shapely.Polygon(corners))
+    parts = ()
+    if len(found) > 1:
+        parts = tuple((shapely.union_all(g, grid_size=1e-3), n) for n, g in sorted(found.items()))
+    b.roof_parts = parts
+    for part in b.levels:
+        part.roof_parts = parts
+
+
 def roof_styles(
     buildings: Sequence, ground: AerialGround, palette: dict[str, np.ndarray]
 ) -> dict[str, int]:
@@ -679,6 +733,8 @@ def roof_styles(
             continue
         x0, z0, x1, z1 = poly.bounds
         step = max(0.5, math.sqrt(poly.area / 300.0))
+        if b.roof_style.startswith("flat") and poly.area >= PARTS_MIN_M2:
+            step = min(step, 2.0)  # `_roof_parts`
         gx, gz = np.meshgrid(np.arange(x0, x1, step) + step / 2, np.arange(z0, z1, step) + step / 2)
         p = np.stack([gx.ravel(), gz.ravel()], axis=1)
         p = p[shapely.contains_xy(poly, p[:, 0], p[:, 1])]
@@ -691,7 +747,8 @@ def roof_styles(
     px = ground.sample(pts)
     for k in np.unique(own):
         v = px[own == k]
-        v = v[np.all(np.isfinite(v), axis=1)]
+        fine = np.all(np.isfinite(v), axis=1)
+        v = v[fine]
         if len(v) < 4:
             stats["no_photo"] += 1
             continue
@@ -709,6 +766,8 @@ def roof_styles(
         if off.min() >= 1e6:
             continue
         best = names[int(np.argmin(off))]
+        if flat and b.polygon.area >= PARTS_MIN_M2 and hasattr(b, "roof_parts"):
+            _roof_parts(b, pts[own == k][fine], px[own == k][fine], palette, best)
         stats["sampled"] += 1
         if best != buildings[k].roof_style:
             buildings[k].roof_style = best
