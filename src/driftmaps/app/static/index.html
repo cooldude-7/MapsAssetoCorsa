@@ -211,6 +211,7 @@
           </div>
         </div>
         <p id="route-status" class="status-line" role="status" aria-live="polite"></p>
+        <button id="btn-route-retry" class="btn small" type="button" hidden>Try again</button>
         <div id="route-info" class="route-info" hidden>
           <div class="stat-row">
             <div class="stat">
@@ -275,6 +276,7 @@
                aria-valuenow="0" aria-labelledby="job-step">
             <div id="job-bar" class="progress-bar"></div>
           </div>
+          <p id="job-eta" class="job-eta" role="status" hidden></p>
           <button id="btn-job-cancel" class="btn small ghost" type="button" hidden>Cancel</button>
           <div id="job-result" class="job-result" hidden></div>
           <details id="job-log-wrap" class="job-log-wrap" hidden>
@@ -375,7 +377,7 @@
                 title="Tell the app which intersections really have traffic lights">Fix traffic lights</button>
         <div id="fix-banner" class="map-banner" hidden>Click an intersection and say what is really there. Press Esc to stop.</div>
         <div id="map-mode" class="map-banner" hidden>Click the map to add a point in between. Press Esc to stop.</div>
-        <div id="map-busy" class="map-busy" hidden><span class="spinner" aria-hidden="true"></span>Finding the road…</div>
+        <div id="map-busy" class="map-busy" hidden><span class="spinner" aria-hidden="true"></span><span id="map-busy-text">Finding the road…</span></div>
         <div id="roads-chip" class="map-chip" role="status" aria-live="polite" hidden>
           <span id="roads-spinner" class="spinner" aria-hidden="true"></span><span id="roads-chip-text"></span></div>
         <div id="offline-tip" class="map-tip" role="status" hidden>

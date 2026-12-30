@@ -75,6 +75,7 @@ def test_job_lifecycle():
         q.close(5)
     assert snap == {
         "job_id": job.id,
+        "eta": None,
         "state": "done",
         "step": "Done",
         "progress": 1.0,

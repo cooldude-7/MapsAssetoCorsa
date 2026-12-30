@@ -1121,6 +1121,8 @@ const state = {
   routeCum: null,
   routeStale: false,
   routeError: "",
+  routeRetry: false, // the route error can go away by asking again: show "Try again"
+  busyTimer: 0,
   routeSeq: 0,
   routeTimer: 0,
   routeAbort: null,
@@ -1995,6 +1997,12 @@ async function requestRoute() {
   const seq = state.routeSeq;
   const ctrl = new AbortController();
   state.routeAbort = ctrl;
+  state.routeRetry = false;
+  let gaveUp = false; // the page's own limit, should the app itself not answer
+  const limit = setTimeout(() => {
+    gaveUp = true;
+    ctrl.abort();
+  }, ROUTE_WAIT_MS);
   setBusy(true);
   const loop = state.loop && state.pins.length >= 2;
   const body = {
@@ -2015,18 +2023,23 @@ async function requestRoute() {
     snapPinsToRoad(route.snapped);
     selectOption(0, true);
   } catch (err) {
-    if ((err && err.name === "AbortError") || seq !== state.routeSeq) return;
+    if (((err && err.name === "AbortError") && !gaveUp) || seq !== state.routeSeq) return;
     // A point just clicked or dragged off the roads: put things back as they were.
     if (takeBackFarPin(err.data && err.data.far_pin, err.message)) return;
     state.route = null;
     state.routeCum = null;
     state.routeStale = false;
-    state.routeError = err.message || "Couldn't find a route.";
+    state.routeError = gaveUp
+      ? "Finding the road took too long, so the page stopped waiting. Check your internet, then press Try again."
+      : err.message || "Couldn't find a route.";
+    // Trouble with the servers or the app (not with the points): asking again can work.
+    state.routeRetry = gaveUp || !err.status || err.status >= 500 || !!(err.data && err.data.retry);
     drawRoute();
     renderRouteInfo();
     renderRouteOptions();
     resetProfile("No route yet, so no elevation profile.");
   } finally {
+    clearTimeout(limit);
     if (seq === state.routeSeq) {
       state.routeAbort = null;
       setBusy(false);
@@ -2085,8 +2098,26 @@ function renderRouteOptions() {
   );
 }
 
+const ROUTE_WAIT_MS = 75000; // the app answers /api/route within about 45 s; past this the page gives up
+const BUSY_SLOW_S = 6; // from here on the chip counts the seconds and says what it waits for
+
+/** "Finding the road…", and what a long wait is for: the chip can never just sit there. */
+function busyText(seconds) {
+  if (seconds < BUSY_SLOW_S) return "Finding the road…";
+  return `Finding the road… ${Math.floor(seconds)} s. The map servers are slow; it stops waiting after 40 s.`;
+}
+
 function setBusy(on) {
   $("map-busy").hidden = !on;
+  clearInterval(state.busyTimer);
+  state.busyTimer = 0;
+  const text = $("map-busy-text");
+  if (text) text.textContent = busyText(0);
+  if (!on || !text) return;
+  const since = Date.now();
+  state.busyTimer = setInterval(() => {
+    text.textContent = busyText((Date.now() - since) / 1000);
+  }, 1000);
 }
 
 function renderRouteInfo() {
@@ -2097,6 +2128,8 @@ function renderRouteInfo() {
     : state.routeStale && state.mode !== "tbt"
       ? "Finding the road…"
       : "";
+  // One click asks again: the same points, no drawing them a second time.
+  $("btn-route-retry").hidden = !(state.routeError && state.routeRetry && state.mode !== "tbt");
   const r = state.route;
   $("route-info").hidden = !r;
   if (!r) return;
@@ -4364,6 +4397,22 @@ function revealJob() {
   requestAnimationFrame(() => box.scrollIntoView({ block: "nearest", behavior: "smooth" }));
 }
 
+/** "4 min so far" for the line under the progress bar. */
+function formatElapsed(s) {
+  const n = Math.max(0, Math.floor(Number(s) || 0));
+  return n < 60 ? `${n} s so far` : `${Math.floor(n / 60)} min so far`;
+}
+
+/** The line under the bar: the time left as the app worked it out (job.eta), and the time so far. */
+function renderEta(job) {
+  const el = $("job-eta");
+  const eta = job.state === "running" && !job.cancelling ? job.eta : null;
+  el.hidden = !eta || !eta.text;
+  if (el.hidden) return;
+  const text = eta.text.charAt(0).toUpperCase() + eta.text.slice(1);
+  el.replaceChildren(h("strong", {}, text), ` · ${formatElapsed(eta.elapsed_s)}`);
+}
+
 function renderJob(job) {
   const box = $("job");
   const appearing = box.hidden;
@@ -4385,6 +4434,7 @@ function renderJob(job) {
   $("job-pct").textContent = `${pct}%`;
   $("job-bar").style.width = `${pct}%`;
   $("job-progress").setAttribute("aria-valuenow", String(pct));
+  renderEta(job);
 
   const lines = Array.isArray(job.log) ? job.log : [];
   if (lines.length !== state.jobLogCount) {
@@ -4706,6 +4756,7 @@ function bindUi() {
   $("btn-offline-download").addEventListener("click", () => offlineAction("download"));
   $("btn-offline-update").addEventListener("click", () => offlineAction("download"));
   $("btn-job-cancel").addEventListener("click", cancelJob);
+  $("btn-route-retry").addEventListener("click", scheduleRoute);
   $("btn-ahead-start").addEventListener("click", () => aheadAction("start"));
   $("btn-ahead-stop").addEventListener("click", () => aheadAction("cancel"));
   $("btn-offline-cancel").addEventListener("click", () => offlineAction("cancel"));

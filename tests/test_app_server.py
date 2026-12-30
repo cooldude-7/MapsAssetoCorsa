@@ -327,7 +327,9 @@ def test_route_errors_are_plain(env, monkeypatch):
 
     monkeypatch.setattr(router, "route_from_pins", no_net)
     status, body = env.client.post("/api/route", {"pins": [PIN_A, [43.81, -79.98]]})
-    assert status == 502 and body["error"] == MAP_SERVERS_MESSAGE and "far_pin" not in body
+    assert status == 502 and body["error"].startswith(MAP_SERVERS_MESSAGE)
+    assert "far_pin" not in body and body["retry"] is True  # the page offers Try again
+    assert "download Ontario's roads" in body["error"]  # what to do about it
 
     def boom(pins, cache_dir=None, **kw):
         raise KeyError("bad data")
@@ -1355,3 +1357,57 @@ def test_a_refused_request_is_read_to_its_end(env):
         sock.settimeout(10)
         sock.sendall(b"}")
         assert b" 403 " in sock.recv(64)
+
+
+# ---------------------------------------------------------------------------------------------
+# "Finding the road" can't hang: the route answers within a time limit
+# ---------------------------------------------------------------------------------------------
+
+
+def test_route_gives_up_on_slow_map_servers_and_try_again_gets_the_late_answer(
+    env, monkeypatch, forks_route
+):
+    release = threading.Event()
+    calls = []
+
+    def slow(pins, cache_dir=None, offline=False, **kw):
+        calls.append(offline)
+        if offline:  # nothing saved for this road
+            raise OverpassError("no cached Overpass data for this corridor")
+        assert release.wait(10)
+        return forks_route
+
+    monkeypatch.setattr(router, "route_from_pins", slow)
+    env.srv.app.route_limit_s = 0.2
+    t0 = time.monotonic()
+    status, body = env.client.post("/api/route", {"pins": [PIN_A, PIN_B]})
+    assert time.monotonic() - t0 < 5.0
+    assert status == 504 and body["retry"] is True and body["slow"] is True
+    assert "didn't answer within 0 seconds" in body["error"] and "Try again" in body["error"]
+    assert calls == [False, True]
+    # Try again while the first download still runs: it joins it, no second download.
+    status, body = env.client.post("/api/route", {"pins": [PIN_A, PIN_B]})
+    assert status == 504 and calls == [False, True, True]
+    release.set()
+    end = time.monotonic() + 5
+    while env.srv.app._route_waits and time.monotonic() < end:
+        time.sleep(0.01)
+    # The answer came late: it was kept, so Try again has it at once.
+    status, body = env.client.post("/api/route", {"pins": [PIN_A, PIN_B]})
+    assert status == 200 and body["length_m"] > 0 and calls == [False, True, True]
+
+
+def test_slow_map_servers_fall_back_to_saved_roads(env, monkeypatch, forks_route):
+    release = threading.Event()
+
+    def slow(pins, cache_dir=None, offline=False, **kw):
+        if not offline:
+            release.wait(10)
+            raise OverpassError("all Overpass mirrors failed")
+        return forks_route
+
+    monkeypatch.setattr(router, "route_from_pins", slow)
+    env.srv.app.route_limit_s = 0.2
+    status, body = env.client.post("/api/route", {"pins": [PIN_A, PIN_B]})
+    release.set()
+    assert status == 200 and STALE_MAP_WARNING in body["warnings"]

@@ -163,6 +163,15 @@ AFTER_UPDATE_REOPEN_S = 15.0  # after an update, open the page unless the old ta
 PAINT_AHEAD_S = 5.0  # after the start: the page comes first
 
 MAP_SERVERS_MESSAGE = "Couldn't reach the map servers - check your internet and try again."
+ROUTE_LIMIT_S = 40.0  # /api/route answers within this, whatever the map servers do
+ROUTE_SLOW_MESSAGE = (
+    "The map servers didn't answer within {limit:.0f} seconds, so the road wasn't found. The "
+    "app is still asking them in the background: press Try again in a moment."
+)
+OFFLINE_ROADS_TIP = (
+    " To stop waiting for them, download Ontario's roads once (the Assetto Corsa button at "
+    "the top right, then Offline roads): roads are then found on this PC."
+)
 STALE_MAP_WARNING = (
     "Couldn't reach the map servers, so this route uses map data saved earlier (it may be "
     "out of date)."
@@ -642,6 +651,15 @@ class RouteStore:
 # ---------------------------------------------------------------------------------------------
 
 
+class _RouteWait:
+    """One route download under way (`App._limited_route`): its result, for all who wait."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.route: Route | None = None
+        self.error: Exception | None = None
+
+
 class App:
     """Everything behind the API. Methods take the decoded JSON body and return the JSON
     response, or raise `ApiError`.
@@ -662,6 +680,8 @@ class App:
         self.routes = RouteStore(self.settings.routes_dir)
         self.jobs = JobQueue(BuildRunner(self.settings, build_fn))
         self._by_pins: OrderedDict[tuple, Route] = OrderedDict()
+        self._route_waits: dict[tuple, _RouteWait] = {}  # route downloads under way, by pins
+        self.route_limit_s = ROUTE_LIMIT_S
         self._lock = threading.Lock()
         self._share_lock = threading.Lock()
         self._tiles: TileStore | None = None
@@ -859,11 +879,51 @@ class App:
             log.warning("could not use the cached road tiles: %s", exc)
             return None
 
+    def _remember_route(self, key: tuple, route: Route) -> None:
+        # The page moves its points onto the road (`snapped`) and sends those next time: the
+        # same route, so no new download for it (e.g. after Undo).
+        pins, loop = key
+        on_road = tuple((round(p.snap_lat, 7), round(p.snap_lon, 7)) for p in route.pins)
+        with self._lock:
+            self._by_pins[key] = route
+            if len(route.pins) >= len(pins):
+                self._by_pins.setdefault((on_road[: len(pins)], loop), route)
+            while len(self._by_pins) > ROUTE_MEMORY:
+                self._by_pins.popitem(last=False)
+
+    def _limited_route(self, key: tuple, pins: list[tuple[float, float]], kw: dict) -> Route:
+        """`_call_route` with a time limit: raises `TimeoutError` after `route_limit_s`. The
+        download goes on in its own thread and its route is remembered when it comes, so
+        asking again (Try again) joins it or gets the answer at once, never a second wait."""
+        with self._lock:
+            wait = self._route_waits.get(key)
+            if wait is None:
+                wait = self._route_waits[key] = _RouteWait()
+
+                def work(wait: _RouteWait = wait) -> None:
+                    try:
+                        wait.route = self._call_route(pins, **kw)
+                        self._remember_route(key, wait.route)
+                    except Exception as exc:  # handed to whoever waits
+                        wait.error = exc
+                    finally:
+                        with self._lock:
+                            self._route_waits.pop(key, None)
+                        wait.done.set()
+
+                threading.Thread(target=work, name="drift-maps-route", daemon=True).start()
+        if not wait.done.wait(self.route_limit_s):
+            raise TimeoutError(f"no route within {self.route_limit_s:.0f} s")
+        if wait.error is not None:
+            raise wait.error
+        assert wait.route is not None
+        return wait.route
+
     def _base_route(
         self, pins: list[tuple[float, float]], loop: bool = False
     ) -> tuple[Route, list[str]]:
         """The route through the pins as given (not reversed; with `loop`, back to the first
-        pin), and data warnings."""
+        pin), and data warnings. Never takes much longer than `route_limit_s`."""
         from driftmaps.geo.router import RouteError
 
         key = (tuple(pins), loop)
@@ -874,7 +934,7 @@ class App:
             return cached, []
         notes: list[str] = []
         try:
-            route = self._call_route(pins, **kw)
+            route = self._limited_route(key, pins, kw)
         except RouteError as exc:
             raise route_error(exc, pins) from None
         except Exception as exc:
@@ -887,19 +947,21 @@ class App:
             except RouteError as exc2:
                 raise route_error(exc2, pins) from None
             except Exception:
-                raise ApiError(502, MAP_SERVERS_MESSAGE) from None
+                tip = "" if self._offline_roads_ready() else OFFLINE_ROADS_TIP
+                if isinstance(exc, TimeoutError) and str(exc).startswith("no route within"):
+                    slow = ROUTE_SLOW_MESSAGE.format(limit=self.route_limit_s)
+                    raise ApiError(504, slow + tip, {"retry": True, "slow": True}) from None
+                raise ApiError(502, MAP_SERVERS_MESSAGE + tip, {"retry": True}) from None
             notes.append(STALE_MAP_WARNING)
             return route, notes  # not remembered: try the map servers again next time
-        # The page moves its points onto the road (`snapped`) and sends those next time: the
-        # same route, so no new download for it (e.g. after Undo).
-        on_road = tuple((round(p.snap_lat, 7), round(p.snap_lon, 7)) for p in route.pins)
-        with self._lock:
-            self._by_pins[key] = route
-            if len(route.pins) >= len(pins):
-                self._by_pins.setdefault((on_road[: len(pins)], loop), route)
-            while len(self._by_pins) > ROUTE_MEMORY:
-                self._by_pins.popitem(last=False)
         return route, notes
+
+    def _offline_roads_ready(self) -> bool:
+        """True when Ontario's roads are on this PC (no tip to download them then)."""
+        try:
+            return self.offline.status().get("state") == "ready"
+        except Exception:  # only decides whether a tip is shown
+            return False
 
     def route(self, body: dict) -> dict:
         pins = parse_pins(body.get("pins"))

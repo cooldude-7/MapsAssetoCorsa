@@ -35,6 +35,7 @@ from driftmaps.ac.scene import (
     stamp_marker,
 )
 from driftmaps.ac.track_files import make_track_id
+from driftmaps.app import eta as eta_mod
 
 if TYPE_CHECKING:
     from driftmaps.app.settings import Settings
@@ -151,6 +152,7 @@ class Job:
     can_cancel: bool = True  # until the build writes its files (`commit`)
     cancelling: bool = False
     created: float = field(default_factory=time.time)
+    eta: Any = field(default=None, repr=False)  # app.eta.Eta of the running build: time left
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def update(self, step: str, progress: float | None = None) -> None:
@@ -160,6 +162,9 @@ class Job:
             self.step = step
             if progress is not None:
                 self.progress = max(self.progress, min(1.0, max(0.0, float(progress))))
+            eta, at = self.eta, self.progress
+        if eta is not None:
+            eta.mark(step, at)
         if changed:
             self.add_log(step)
 
@@ -176,8 +181,10 @@ class Job:
 
     def snapshot(self) -> dict[str, object]:
         """The `/api/jobs/<id>` body."""
+        eta = self.eta.snapshot() if self.eta is not None and self.state == "running" else None
         with self._lock:
             return {
+                "eta": eta,  # {"text": "about 12 minutes left", "left_s", "elapsed_s", "slow"}
                 "job_id": self.id,
                 "state": self.state,
                 "step": self.step,
@@ -355,6 +362,18 @@ def _num(value: object, default: float = 0.0) -> float:
         return default
 
 
+def _eta_args(req: BuildRequest) -> dict:
+    """What `eta.Eta` compares builds by: a road's length in km, a free roam square's km2."""
+    if req.area is not None:
+        try:
+            w, h = req.area.size_m
+            return {"kind": "area", "size": w * h / 1e6, "detail": req.detail}
+        except (AttributeError, TypeError, ValueError):
+            return {"kind": "area", "detail": req.detail}
+    km = _num(getattr(req.route, "length_m", 0.0)) / 1000.0
+    return {"kind": "route", "size": km or None, "detail": req.detail}
+
+
 class BuildRunner:
     """The work of one build job (see the module docstring).
 
@@ -374,6 +393,8 @@ class BuildRunner:
         from driftmaps.geometry.lidar_detail import LidarOptions
 
         req: BuildRequest = job.request
+        times = self.settings.data_dir / eta_mod.HISTORY_FILE
+        job.eta = eta_mod.Eta(eta_mod.load_history(times), **_eta_args(req))
         job.update(f"Getting ready to build {req.name}", 0.0)
         out_dir = self.settings.output_dir
         ac_tracks: Path | None = None
@@ -463,6 +484,7 @@ class BuildRunner:
                 except Exception as exc:
                     log.warning("could not install the parked cars app: %s", exc)
                     job.add_log(f"The app Parked Cars (ACMG) could not be installed ({exc}).")
+        eta_mod.save_record(times, job.eta.record())  # the next build knows how long it takes
         return self._result(req, result, installed_to)
 
     @staticmethod

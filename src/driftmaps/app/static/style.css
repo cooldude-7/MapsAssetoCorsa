@@ -585,6 +585,7 @@ kbd {
 .status-line { min-height: 0; margin: 8px 0 0; font-size: 13px; color: var(--muted); }
 .status-line:empty { display: none; }
 .status-line.error { color: var(--bad); font-weight: 550; }
+#btn-route-retry { margin-top: 8px; }
 
 .route-options { margin-top: 10px; }
 .route-options-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
@@ -650,6 +651,8 @@ kbd {
 .job-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
 .job-step { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .job-pct { color: var(--muted); font-variant-numeric: tabular-nums; }
+.job-eta { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+.job-eta strong { color: var(--text, inherit); font-weight: 600; }
 .progress { height: 8px; margin-top: 8px; border-radius: 999px; background: var(--panel-3); overflow: hidden; }
 .progress-bar {
   height: 100%;
