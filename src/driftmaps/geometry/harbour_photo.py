@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
-from scipy import fft, ndimage
+from scipy import fft, ndimage, sparse
 from scipy.spatial import cKDTree
 
 from driftmaps.parallel import on_threads
@@ -155,45 +155,44 @@ def _longest_run(p: np.ndarray, res: float) -> tuple[float, int, float, float, f
     return best
 
 
-def _bars(p: np.ndarray, res: float, most: int = 80) -> list[Bar]:
+def _bars(p: np.ndarray, res: float, most: int = 200) -> list[Bar]:
     """The straight bars that make up the points of one dock (XZ pixel centres)."""
     out: list[Bar] = []
     while len(p) * res * res > 1.2 and len(out) < most:
         ln, k, v0, u0, u1 = _longest_run(p, res)
         if ln < DOCK_LONG_M:
             break
-        t = math.pi * k / ANGLES
-        d, n = np.array([math.cos(t), math.sin(t)]), np.array([-math.sin(t), math.cos(t)])
-        # Straighten: the axis of the pixels within a metre of the run.
-        u, v = p @ d, p @ n - v0
-        near = (np.abs(v) < 1.0) & (u > u0) & (u < u1)
-        if near.sum() > 8:
-            slope, off = np.polyfit(u[near], v[near], 1)
-            t += math.atan(slope)
-            mid = d * (u0 + u1) / 2 + n * (v0 + off + slope * (u0 + u1) / 2)
+        t, half, reach = math.pi * k / ANGLES, (u1 - u0) / 2, 1.0
+        mid = np.array([math.cos(t), math.sin(t)]) * (u0 + u1) / 2
+        mid = mid + np.array([-math.sin(t), math.cos(t)]) * v0
+        for _ in range(3):  # the run is a line somewhere in the dock: find the dock's axis
             d, n = np.array([math.cos(t), math.sin(t)]), np.array([-math.sin(t), math.cos(t)])
-            u, v, half = (p - mid) @ d, (p - mid) @ n, (u1 - u0) / 2
-        else:
-            mid = d * (u0 + u1) / 2 + n * v0
-            u, v, half = (p - mid) @ d, (p - mid) @ n, (u1 - u0) / 2
-        along = np.abs(u) < half
-        # Its width: how far across the bar at least half its length has pixels.
-        bins = np.arange(-DOCK_WIDE_M, DOCK_WIDE_M + res, res)
-        hist, _ = np.histogram(v[along], bins)
-        full = hist * res >= 0.5 * 2 * half
-        c = len(full) // 2
-        lo = hi = c if full[c] else c - 1
-        while lo > 0 and full[lo - 1]:
-            lo -= 1
-        while hi + 1 < len(full) and full[hi + 1]:
-            hi += 1
-        w0, w1 = float(bins[lo]), float(bins[hi + 1])
-        wide = max(w1 - w0, 0.6)
-        mid = mid + n * (w0 + w1) / 2
+            u, v = (p - mid) @ d, (p - mid) @ n
+            near = (np.abs(v) < reach) & (np.abs(u) < half)
+            if near.sum() > 8:
+                slope, off = np.polyfit(u[near], v[near], 1)
+                mid, t = mid + n * off, t + math.atan(slope)
+                d, n = np.array([math.cos(t), math.sin(t)]), np.array([-math.sin(t), math.cos(t)])
+                u, v = (p - mid) @ d, (p - mid) @ n
+            # Its width: how far across at least half its length has pixels.
+            bins = np.arange(-DOCK_WIDE_M, DOCK_WIDE_M + res, res)
+            hist, _ = np.histogram(v[np.abs(u) < half], bins)
+            full = hist * res >= 0.5 * 2 * half
+            c = len(full) // 2
+            lo = hi = c if full[c] else c - 1
+            while lo > 0 and full[lo - 1]:
+                lo -= 1
+            while hi + 1 < len(full) and full[hi + 1]:
+                hi += 1
+            w0, w1 = float(bins[lo]), float(bins[hi + 1])
+            wide = max(w1 - w0, 0.6)
+            mid = mid + n * (w0 + w1) / 2
+            reach = wide / 2 + 0.4
+        u, v = (p - mid) @ d, (p - mid) @ n
         if wide < DOCK_WIDE_M - 0.5 and 2 * half > 1.4 * wide:
             a, b = mid - d * half, mid + d * half
             out.append(Bar((float(a[0]), float(a[1])), (float(b[0]), float(b[1])), wide))
-        gone = (np.abs(u) < half + 0.6) & (np.abs(v - (w0 + w1) / 2) < wide / 2 + 0.45)
+        gone = (np.abs(u) < half + 0.6) & (np.abs(v) < wide / 2 + 0.6)
         if not gone.any():
             break
         p = p[~gone]
@@ -203,28 +202,33 @@ def _bars(p: np.ndarray, res: float, most: int = 80) -> list[Bar]:
 def docks_seen(aerial, water: shapely.Geometry, boats: shapely.Geometry | None = None,
                res: float = RES_M) -> list[Bar]:  # fmt: skip
     """The straight docks the photo shows on `water`, without what lies in `boats`."""
-    out: list[Bar] = []
     inner = water.buffer(-0.5)
+    pts = []
     for px, ox, oz, core in _tiles(aerial, inner, res):
         m = _solid_on_water(px, _within(inner, px.shape, ox, oz, res))
-        m &= _within(core, px.shape, ox, oz, res)
         if boats is not None and not boats.is_empty:
             m &= ~_within(boats, px.shape, ox, oz, res)
         k = max(3, round(DOCK_WIDE_M / res))
         m &= ~ndimage.binary_dilation(ndimage.binary_opening(m, np.ones((k, k))), iterations=3)
-        lab, n = ndimage.label(m, np.ones((3, 3)))
-        for i, sl in enumerate(ndimage.find_objects(lab), start=1):
-            rows, cols = np.nonzero(lab[sl] == i)
-            if len(rows) * res * res < 2.5:
-                continue
-            p = np.stack([ox + (cols + sl[1].start + 0.5) * res,
-                          oz + (rows + sl[0].start + 0.5) * res], axis=1)  # fmt: skip
-            out += _bars(p, res)
+        rows, cols = np.nonzero(m & _within(core, px.shape, ox, oz, res))
+        pts.append(np.stack([ox + (cols + 0.5) * res, oz + (rows + 0.5) * res], axis=1))
+    p = np.concatenate(pts) if pts else np.empty((0, 2))
+    if not len(p):
+        return []
+    # Pixels that touch belong to one dock, across the squares' edges too.
+    ij = cKDTree(p).query_pairs(1.5 * res, output_type="ndarray")
+    link = sparse.coo_matrix((np.ones(len(ij), bool), (ij[:, 0], ij[:, 1])), (len(p), len(p)))
+    _, lab = sparse.csgraph.connected_components(link, directed=False)
+    order = np.argsort(lab, kind="stable")
+    out: list[Bar] = []
+    for q in np.split(p[order], np.flatnonzero(np.diff(lab[order])) + 1):
+        if len(q) * res * res >= 2.5:
+            out += _bars(q, res)
     return _joined(out)
 
 
 def _joined(bars: list[Bar]) -> list[Bar]:
-    """Bars cut by a tile's edge (or a bright gap) made one again: in line, end to end."""
+    """Bars with a gap (a shadow, a boat across them) made one again: in line, end to end."""
     bars = sorted(bars, key=lambda b: -b.length)
     done: list[Bar] = []
     while bars:
@@ -307,7 +311,8 @@ def _fit(img: np.ndarray, res: float) -> tuple[np.ndarray, np.ndarray]:
 
 
 def boats_seen(aerial, zone: shapely.Geometry, *, water: bool = False,
-               off: shapely.Geometry | None = None, res: float = BOAT_RES_M) -> list[SeenBoat]:  # fmt: skip
+               off: shapely.Geometry | None = None, res: float = BOAT_RES_M
+               ) -> list[SeenBoat]:  # fmt: skip
     """The boats the photo shows in `zone`; none touching `off` (buildings, roads, docks)."""
     out: list[SeenBoat] = []
     least = BOAT_SCORE_WATER if water else BOAT_SCORE

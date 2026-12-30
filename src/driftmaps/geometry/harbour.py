@@ -48,7 +48,7 @@ __all__ = ["Harbour", "Moored", "plan_harbour"]
 
 REACH_M = 650.0  # from the route
 OPEN_SHORE_M = 220.0  # unmapped docks are looked for this near the route ...
-OPEN_OUT_M = 30.0  # ... and this far out
+OPEN_OUT_M = 60.0  # ... and this far out
 ZONE_M = {"marina": 170.0, "boatyard": 80.0, "pier": 45.0, "slipway": 70.0, "quay": 45.0,
           "dock": 30.0, "breakwater": 20.0, "mooring": 30.0}  # fmt: skip
 AREA_ZONE_M = 40.0  # round a marina or yard mapped as an area
@@ -383,7 +383,8 @@ def _slips(bars: list[Bar], lev: _Levels, zone, off, seed, taken: list) -> list[
                         kind = _afloat_kind(long, _u01(seed, k, "kind"), busy)
                         beam = B.beam_of(kind, long)
                         m = a + d * (t + long / 2) + n * s * (b.width / 2 + beam / 2 + 0.3)
-                        moor(float(m[0]), float(m[1]), math.atan2(d[1], d[0]), kind, long, "side", k)
+                        moor(float(m[0]), float(m[1]), math.atan2(d[1], d[0]), kind, long,
+                             "side", k)  # fmt: skip
                     t += long + 1.2
     return out
 
@@ -420,7 +421,8 @@ def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
         return hb
     to_xz = _xz_of(projection)
     shapes = [(f, g) for f in features if not (g := f.shape(to_xz)).is_empty and near.intersects(g)]
-    zones = [g.buffer(AREA_ZONE_M if f.area and f.kind in ("marina", "boatyard") else ZONE_M[f.kind])
+    mapped = ("marina", "boatyard")
+    zones = [g.buffer(AREA_ZONE_M if f.area and f.kind in mapped else ZONE_M[f.kind])
              for f, g in shapes if f.kind in ZONE_M]  # fmt: skip
     zone = shapely.union_all(zones).intersection(near) if zones else _NONE
     solid = shapely.union_all([*buildings]) if len(buildings) else _NONE
@@ -440,7 +442,8 @@ def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
         wet = shapely.union_all(_polys(g.intersection(lev.water.buffer(3.0))))
         if wet.is_empty or wet.area < 4.0 or g.intersection(lev.water).area < 0.2 * g.area:
             continue
-        bars = [b for b in bars if b.polygon.intersection(g.buffer(1.0)).area < 0.6 * b.polygon.area]
+        wide = g.buffer(1.0)
+        bars = [b for b in bars if b.polygon.intersection(wide).area < 0.6 * b.polygon.area]
         c = wet.representative_point()
         level = lev.at(c.x, c.y)
         stone = f.tags.get("surface") in ("concrete", "asphalt", "paved", "paving_stones") or (
@@ -450,8 +453,8 @@ def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
         on = shore[~shapely.contains_xy(lev.water, shore[:, 0], shore[:, 1])]
         h = ground(on) if len(on) else np.array([])
         h = h[np.isfinite(h)]
-        top = level + (FLOAT_M if floats else
-                       float(np.clip(np.median(h) - level, 0.7, 3.0)) if len(h) else FIXED_M)  # fmt: skip
+        fixed = float(np.clip(np.median(h) - level, 0.7, 3.0)) if len(h) else FIXED_M
+        top = level + (FLOAT_M if floats else fixed)
         hb.piers.append((wet, top, level, stone))
     for b in bars:
         level = lev.at((b.a[0] + b.b[0]) / 2, (b.a[1] + b.b[1]) / 2)
@@ -723,8 +726,8 @@ def _lighthouse(k: Kit, x: float, y: float, z: float, tags) -> float:
             rr = [(r + (g - r) * (v / (0.76 * high))) * 0.93 + 0.03 for v in (y0, y1)]
             q = math.pi / 8 + turn * math.pi / 2 + a
             d, s = (math.cos(q), math.sin(q)), (-math.sin(q), math.cos(q))
-            pts = [(x + d[0] * rr[i] + s[0] * e * w, y + (y0, y1)[i], z + d[1] * rr[i] + s[1] * e * w)
-                   for i, e in ((0, 1), (0, -1), (1, -1), (1, 1))]  # fmt: skip
+            pts = [(x + d[0] * rr[i] + s[0] * e, y + (y0, y1)[i], z + d[1] * rr[i] + s[1] * e)
+                   for i, e in ((0, w), (0, -w), (1, -w), (1, w))]  # fmt: skip
             k.flat(pts, c)
     return high
 

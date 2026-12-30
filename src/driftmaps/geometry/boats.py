@@ -184,7 +184,8 @@ def _sail(k: Kit, b: Boat, far: bool) -> None:
         k.prism(_F, 0.0, 0.33 * ln, free, free + 0.95, 0.05, 0.04, 5, "aluminium")
         # Rails at the bow and the stern.
         for s in (-1, 1):
-            w = [(s * half * 0.93, free + 0.62, 0.42 * ln), (s * half * 0.98, free + 0.62, 0.1 * ln),
+            w = [(s * half * 0.93, free + 0.62, 0.42 * ln),
+                 (s * half * 0.98, free + 0.62, 0.1 * ln),
                  (s * half * 0.8, free + 0.72, -0.2 * ln), (0.0, free + 0.95, -0.47 * ln)]
             for p, q in zip(w[:-1], w[1:], strict=True):
                 _bar(k, p, q, 0.014, "aluminium")
@@ -357,7 +358,8 @@ def _stands(k: Kit, b: Boat) -> None:
         for s in (-1, 1):
             foot = s * half * 1.0
             _bar(k, (foot, low, z), (s * half * 0.74, up, z), 0.04, "signal_yellow")
-            _bar(k, (foot, low + 0.02, z - 0.3), (foot, low + 0.02, z + 0.3), 0.035, "signal_yellow")
+            _bar(k, (foot, low + 0.02, z - 0.3), (foot, low + 0.02, z + 0.3), 0.035,
+                 "signal_yellow")  # fmt: skip
         k.box(_F, -0.2, 0.2, low, low + 0.25, z - 0.15, z + 0.15, "wood")
 
 
