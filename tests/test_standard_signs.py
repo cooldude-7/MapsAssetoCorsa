@@ -355,3 +355,30 @@ def test_a_stray_line_in_the_surface_does_not_hide_its_edge():
     surface = DrivableSurface(messy, messy, [], [])
     assert surface.distance(np.array([[25.0, 6.0]]))[0] == pytest.approx(2.0, abs=0.05)
     assert surface.distance(np.array([[25.0, 1.0]]))[0] <= 0.0
+
+
+def test_no_one_way_signs_where_a_street_only_divides_round_an_island():
+    """A side street's last 40 m are two one-way pieces: nobody can mistake its direction."""
+    name = {"highway": "residential", "name": "Island Street"}
+    one = {**name, "oneway": "yes"}
+
+    def pieces(length):
+        a = np.array([[500.0, 0.0], [514.0, length / 2], [500.0, length]])
+        b = np.array([[500.0, length], [486.0, length / 2], [500.0, 0.0]])
+        on = np.array([[500.0, length], [500.0, length + 80.0]])
+        return [
+            _side(0, a, one, end=("road", 60), oneway=1, start_node=2, end_node=60),
+            _side(1, b, one, start=("road", 60), end=("route", 2), oneway=1, start_node=60,
+                  end_node=2),
+            _side(2, on, name, start=("road", 60), start_node=60, end_node=61),
+        ]  # fmt: skip
+
+    kinds = (SIGN_ONE_WAY_LEFT, SIGN_ONE_WAY_RIGHT, SIGN_DO_NOT_ENTER)
+
+    def signs(sides):
+        j = Junction(2, np.array([500.0, 0.0]), 500.0, [(0, "start"), (1, "end")])
+        plan, _ = _plan(_net(sides, [j]))
+        return [it for k in kinds for it in _of(plan, k)]
+
+    assert not signs(pieces(40.0))
+    assert signs(pieces(150.0))  # a long one-way pair is one

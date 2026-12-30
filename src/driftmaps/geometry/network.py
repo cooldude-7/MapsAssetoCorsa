@@ -2798,6 +2798,7 @@ def group_junctions(
 
 
 SPLIT_FAR_M = 15.0  # a road that divides this far before a crossing does so outside it
+SPLIT_SIGNAL_M = 60.0  # a signal mapped where it divides is this near a crossing's
 
 
 def _splits(junctions: Sequence[Junction]) -> frozenset[int]:
@@ -2893,7 +2894,7 @@ def _plan_intersections(
     groups = group_junctions(junctions, here, connectors)
     out = []
     mapped, loose = ix.osm_evidence(graph.ways, graph.nbrs, graph.coords, nodes)
-    _signals_past_splits(mapped, groups, sides, {j.node: j.road_legs for j in junctions})
+    _signals_past_splits(mapped, groups, sides, junctions)
     legs_at = {j.node: j.road_legs for j in junctions}
     xz_at = {j.node: np.asarray(j.xz, float) for j in junctions}
     photo = ix.sign_evidence(seen, xz_at, legs_at)
@@ -2961,20 +2962,25 @@ def _plan_intersections(
 
 
 def _signals_past_splits(
-    mapped: dict, groups: Sequence, sides: Sequence[SideRoad], legs_of: Mapping
+    mapped: dict, groups: Sequence, sides: Sequence[SideRoad], junctions: Sequence[Junction]
 ) -> None:
     """A signal mapped at its stop line can come before the point where the road divides: it
-    belongs to the crossing beyond, not to the split."""
-    splits = {x.nodes[0] for x, _ in groups if len(x.nodes) == 1 and ix.road_divides(x.arms)}
-    for (n, _), kinds in list(mapped.items()):
-        if n not in splits or "signal" not in kinds:
+    belongs to the crossing just beyond, not to the split."""
+    legs_of = {j.node: j.road_legs for j in junctions}
+    only = _splits(junctions)
+    for x, _ in groups:
+        n = x.nodes[0]
+        if len(x.nodes) > 1 or "signal" not in mapped.get((n, -1), ()):
             continue
-        kinds.discard("signal")
-        for lg in legs_of[n]:
-            if lg.kind == "side" and lg.oneway:
-                far = {sides[lg.road].start[1], sides[lg.road].end[1]} - {n}
-                for m in far & set(legs_of):
-                    mapped.setdefault((m, -1), set()).add("signal")
+        if n not in only and not ix.road_divides(x.arms):
+            continue
+        ones = [sides[lg.road] for lg in legs_of[n] if lg.kind == "side" and lg.oneway]
+        far = {m for sr in ones if sr.length <= SPLIT_SIGNAL_M
+               for m in (sr.start[1], sr.end[1])} & (set(legs_of) - {n})  # fmt: skip
+        for m in far:
+            mapped.setdefault((m, -1), set()).add("signal")
+        if far:
+            mapped[(n, -1)].discard("signal")
 
 
 @dataclass(frozen=True)

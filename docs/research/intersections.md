@@ -59,8 +59,14 @@ same signs and lines on every leg (`intersections.decide_control`):
 | Stops on two different roads, on the through road, or tagged `stop=all` | all-way stop: a stop sign with an all-way tab and a stop line on every leg | OTM Book 5 (all-way tab); reading one mapped stop on the through road as all-way: **ASSUMED** |
 | Any other public intersection | the minor road stops, on both sides; the stem of a T always | **ASSUMED** (town practice) |
 | Private or commercial entrance, a road that only divides, a window street (a loop of up to 160 m off a road and back onto it under the same name) | nothing, unless a sign is mapped | **ASSUMED** (aerial photos show no line on them) |
+| A street that only meets a one-way piece of itself (the far side of an island) | nothing, unless a sign is mapped; no ONE WAY or DO NOT ENTER where the one-way pieces are under 120 m together | **ASSUMED** |
+| A road that divides 15 m or more before a crossing | it divides outside the intersection: crosswalk and stop line lie between the two; a signal mapped at the split (within 60 m) is the crossing's | **ASSUMED** |
+| Crosswalk pattern at signals | the one the map names (`crossing:markings`), else the photographed one, else that of the intersection's other crosswalks, else a ladder | **ASSUMED** (a town paints one intersection alike) |
 | Turn lane mapped as its own way beside its road | part of that road's leg | – |
 | ONE WAY and DO NOT ENTER at a divided road | only where the carriageways are 9 m (30 ft) apart or more; KEEP RIGHT on every median nose | MUTCD 2009 §2B.40; **ASSUMED** for Ontario |
+
+The complete set per type (heads, crosswalk, stop line, sign) is one table in
+`geometry/junction_rules.py`; the builder and the map check both ask it.
 
 ## 4. Signals (for the signal builder)
 
@@ -77,6 +83,9 @@ same signs and lines on every leg (`intersections.decide_control`):
 | Pole set-back from the curb | at least 1.0 m where possible | [TOR-SIG] §3.9 |
 | Mast arm length | 1.2-7.6 m (standard lengths); 7.6 m single arm on a 9.1 m pole | [TOR-SIG] Tables 1-2 |
 | Arm drawn by the generator | 4.5-12 m; lanes beyond 12 m of the far-right pole get a far-side median pole (divided roads); an arm up to 16 m only where the median has no room and the approach would have no head over its lanes | 4.5-7.6 m [TOR-SIG]; up to 12 m on wide suburban arterials **ASSUMED** (no Ontario standard found, 2026-10-16) |
+| Far-corner pole with no room beside the road | farther from the lanes, never over them; else its head goes on the approach's other pole, so that two stay | HTA s.124(20); **ASSUMED** |
+| Two heads in one line of sight | 4 m apart: the primary one moves out along its arm, or the second goes from the median to the far left corner | **ASSUMED** (Book 12 asks for heads that can be told apart) |
+| Two lanes that only turn left | a head of their own on the far median pole, in line with them; it shows red | [OTM12] fully protected left turns |
 | Push buttons | within 3.0 m of the crosswalk | [TOR-SIG] §3.9 |
 | When the generator signalizes | OSM `highway=traffic_signals`; else a town junction where the approach and the road it crosses are both at least collectors and one is an arterial | **ASSUMED** rule (`street_items.signalized`) |
 
@@ -125,6 +134,7 @@ see `geometry/streetscape.py`.
 ## Sources
 
 - [OTM11] Ontario Traffic Manual Book 11, Pavement, Hazard and Delineation Markings (MTO, March 2000): https://www.library.mto.gov.on.ca/SydneyPLUS/Sydney/ViewRecord.aspx?template=Books&record=7fede97e-4361-4435-85dc-4c94d04c6131&lang=en-US (copy read: https://www.atstraffic.ca/wp-content/uploads/2022/03/Book-11-Pavement-Hazard-and-Delineation-Markings.pdf)
+- [OTM12] Ontario Traffic Manual Book 12, Traffic Signals (2012; update July 2024): https://otc.org/wp-content/uploads/2024/12/Ontario-Traffic-Manual-Book12-July-2024.pdf
 - [TOR-SIG] City of Toronto TTR 801.320, Location of Traffic Signal Equipment (Jan 2012, archived; cites HTA s.124): https://www.toronto.ca/wp-content/uploads/2023/08/943b-ecs-specs-tcas-TTR-801.320-Jan2012.pdf
 - [TOR-LW] City of Toronto Lane Widths Guideline v3.0: https://www.toronto.ca/wp-content/uploads/2025/11/96f7-Lane-Widths-Guideline-Version-3.0.pdf
 - [TAC] TAC Geometric Design Guide for Canadian Roads (2017): https://www.tac-atc.ca/en/publications/ptm-gdg-e/ (ranges taken from the repo's earlier research, not re-read)

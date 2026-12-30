@@ -535,3 +535,21 @@ def test_two_rule_signs_squeezed_onto_one_spot_leave_one():
     res = clear_items([a, far], surface, ground, plate_width=lambda k: 0.75, sign_gap_m=2.0,
                       pole_edge_m=fu.POLE_EDGE_M)  # fmt: skip
     assert len(res.items) == 2
+
+
+def test_a_photographed_stop_line_is_not_painted_beside_the_planned_one():
+    """At a controlled junction the stop line is planned with the crosswalk; the photographed
+    one, metres off, would be a second. Elsewhere it stays."""
+    arm = SimpleNamespace(
+        ctrl="stop", approach=True, highway="residential",
+        legs=[SimpleNamespace(kind="route_in", node=2, s0=200.0, highway="residential",
+                              all_way=False, ctrl="stop", stop_s=192.0, clear_s=195.0,
+                              approach=True)],
+    )  # fmt: skip
+    x = SimpleNamespace(arms=[arm], nodes=(2,), crossings=set())
+    j = SimpleNamespace(node=2, xz=np.array([200.0, 0.0]))
+    photo = [fu.Marking("stop_bar", at, -3.0, 0.0, "mapillary") for at in (170.0, 60.0)]
+    pl = SimpleNamespace(plan=fu.FurniturePlan(), frame=SimpleNamespace(s0=0.0, s1=1000.0),
+                         markings=photo, items=[], arrows=lambda s, forward: None)  # fmt: skip
+    fu._Planner.network_controls(pl, SimpleNamespace(intersections=[x], junctions=[j]))
+    assert [mk.s for mk in pl.markings] == [60.0]

@@ -219,6 +219,7 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
     if ctx.sc.furniture is None:  # built without signs and signals: nothing to compare
         return {}
     from driftmaps.geometry.intersections import _clear, road_divides
+    from driftmaps.geometry.junction_rules import arm_rules
     from driftmaps.geometry.street_items import highway_rank
 
     paint = ctx.locator(WHITE, up_only=False)
@@ -334,7 +335,7 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
                 if is_signal and arm.public and not arm.link:
                     if lg.length < r["clear"] + 7.0:
                         continue
-                    if r["crosswalk"] is None:
+                    if r["crosswalk"] is None and arm_rules(arm, "signal").crosswalk:
                         flag("signals_without_crosswalk", road=road)
                     if lg.approach and r["bar"] is None:
                         flag("signals_without_line", road=road)
@@ -356,12 +357,17 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
         for arm, legs in rows if is_signal and mine else ():
             if arm.link or not arm.public or not arm.approach:
                 continue
+            arm.ctrl = "signal"  # (as built: what stands there says so)
             axis = arm.axis if arm.axis is not None else arm.direction
             # OTM Book 12: 12 m past the stop line, which is 2 m and more before the crossing.
-            line = max(float((r["leg"].at(r["clear"])[0] - x.centre) @ axis) for r in legs) - 8.0
+            line = max(
+                float((r["leg"].at(r["bar"] or r["clear"])[0] - x.centre) @ axis)
+                - (11.0 if r["bar"] else 8.0)
+                for r in legs if r["leg"].approach
+            )  # fmt: skip
             ahead = [h for _, h, t in mine if float(t @ -axis) > 0.8
                      and float((h - x.centre) @ axis) < line]  # fmt: skip
-            if len(ahead) < 2:
+            if len(ahead) < arm_rules(arm, "signal").heads:
                 flag("approach_without_signal_head", highway=arm.highway, heads=len(ahead))
         name = f"{shape} {ctrl}{' divided' if divided else ''}"
         table[name] += 1

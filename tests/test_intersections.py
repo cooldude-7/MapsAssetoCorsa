@@ -10,6 +10,7 @@ import pytest
 import shapely
 
 from driftmaps.geometry import intersections as ix
+from driftmaps.geometry.junction_rules import ArmRules, arm_rules, junction_type
 from driftmaps.geometry.network import NetNode, NetWay, NetworkOptions, build_network
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.street_items import SIGN_ALL_WAY, SIGN_STOP
@@ -351,3 +352,86 @@ def test_a_strip_of_asphalt_lies_under_every_joint_of_a_median():
     top = net.height(np.concatenate([m.positions[:, [0, 2]] for m in strips]))
     y = np.concatenate([m.positions[:, 1] for m in strips])
     assert (y < top - 0.004).all() and (y > top - 0.01).all()
+
+
+# -- the rulebook (geometry.junction_rules) ------------------------------------------------
+
+
+def test_the_rulebook_gives_every_type_its_complete_set():
+    def arm(d, ctrl, **kw):
+        a = ix.Arm([_leg(d, key=str(d))], ctrl=ctrl)
+        for k, v in kw.items():
+            setattr(a, k, v)
+        return a
+
+    sig = arm((1, 0), "signal")
+    assert arm_rules(sig, "signal") == ArmRules(heads=2, crosswalk=True, stop_line=True)
+    assert arm_rules(sig, "signal", left_lanes=2).left_heads == 1
+    leaving = ix.Arm([_leg((1, 0), True, False)])  # one-way, away: nobody arrives
+    assert arm_rules(leaving, "signal") == ArmRules(crosswalk=True)
+    assert arm_rules(arm((1, 0), "stop"), "stop") == ArmRules(sign="stop", stop_line=True)
+    assert arm_rules(arm((1, 0), "stop", all_way=True), "all_way").all_way
+    assert arm_rules(arm((1, 0), "yield"), "stop") == ArmRules(sign="yield")
+    assert arm_rules(arm((1, 0), None), "none") == ArmRules()
+
+
+def test_the_type_of_an_intersection_is_its_public_roads_and_control():
+    net = _signalised_divided()
+    t = junction_type(_only(net))
+    assert (t.arms, t.control, t.divided) == (4, "signal", True)
+    t = junction_type(_only(_build([_road(2, 90, 100.0, NORTH)])))
+    assert (t.arms, t.control, t.name) == (3, "stop", "T stop")
+
+
+# -- crosswalk patterns, bends and short streets --------------------------------------------
+
+
+def _crossed(tags):
+    cw = NetNode(900, (0.0, 9.0), {"highway": "crossing", **tags})
+    return _only(_signalised_divided(crossings=[cw]))
+
+
+def test_all_crosswalks_of_a_signal_take_the_one_pattern_the_map_names():
+    assert {a.crosswalk for a in _crossed({"crossing:markings": "lines"}).arms} == {"lines"}
+    assert {a.crosswalk for a in _crossed({"crossing:markings": "ladder"}).arms} == {"ladder"}
+
+
+def test_a_street_that_rejoins_its_own_one_way_piece_has_no_control():
+    """The far side of an island: the street goes on as one, nobody crosses."""
+    legs = [_leg((-1, 0)), _leg((1, 0)), _leg((0.3, 1), True, True)]
+    arms = [ix.Arm([lg]) for lg in legs]
+    assert ix.decide_control(arms) == "none"
+    # Another street there is a side street.
+    legs[2] = _leg((0.3, 1), True, True, key="b")
+    assert ix.decide_control([ix.Arm([lg]) for lg in legs]) == "stop"
+    # And a mapped stop sign wins.
+    arms = [ix.Arm([_leg((-1, 0))]), ix.Arm([_leg((1, 0))]), ix.Arm([_leg((0.3, 1), True, True)])]
+    arms[2].evidence.add("stop")
+    assert ix.decide_control(arms) == "stop"
+
+
+def test_a_very_short_street_still_gets_its_stop_line():
+    """A street cut off 6 m from the middle of a 10 m road, before its stop line would be."""
+    stub = NetWay(2, (HERE, 90), np.array([[0.0, 0.0], [0.0, 6.0]]), NORTH)
+    net = _build([stub], model=_model(5.0))
+    x = next(x for x in net.intersections if HERE in x.nodes)
+    stop = [a for a in x.arms if a.ctrl == "stop"]
+    assert len(stop) == 1 and stop[0].stop_t is not None
+    assert len(_stops(net)) == 1
+
+
+def test_a_road_that_divides_well_before_the_crossing_is_not_part_of_it():
+    """The two-way street divides 24 m before the lights: its split has no signs or lines, and
+    the signal mapped there belongs to the crossing."""
+    cross = {"highway": "secondary", "name": "Cross Road"}
+    one = {**cross, "oneway": "yes"}
+    ways = [
+        NetWay(2, (50, 60), np.array([[0.0, 100.0], [0.0, 30.0]]), cross),
+        NetWay(3, (60, 61, HERE), np.array([[0.0, 30.0], [4.0, 20.0], [0.0, 0.0]]), one),
+        NetWay(4, (HERE, 62, 60), np.array([[0.0, 0.0], [-4.0, 20.0], [0.0, 30.0]]), one),
+        NetWay(5, (HERE, 70), np.array([[0.0, 0.0], [0.0, -100.0]]), cross),
+    ]
+    net = _build(ways, nodes=[NetNode(60, (0.0, 30.0), {"highway": "traffic_signals"})])
+    kind = {n: x.kind for x in net.intersections for n in x.nodes}
+    assert kind[HERE] == "signal" and kind.get(60, "none") == "none"
+    assert not _stops(net)

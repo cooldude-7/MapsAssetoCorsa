@@ -213,6 +213,33 @@ def test_a_side_street_has_its_stop_sign_and_line(corner):
     assert kinds(check(_at_corner(net, [], line))) == {"no_control": 1, "line_without_stop": 1}
 
 
+def test_every_approach_at_signals_needs_two_heads_of_its_own(corner):
+    """Heads count for the junction in their pole's name, past the stop line, facing the
+    approach; those of the next street's lights do not make this corner a signal."""
+    from driftmaps.geometry.signals import SignalPole
+
+    net, arm = corner
+
+    def lights(node, drop=()):
+        poles = []
+        for a, t in enumerate(((1.0, 0.0), (-1.0, 0.0), (0.0, -1.0))):  # travel directions
+            t = np.array(t)
+            for k, off in enumerate((-6.0, 6.0)):
+                xz = np.array([100.0, 0.0]) + t * 14.0 + off * np.array([-t[1], t[0]])
+                if (a, k) not in drop:
+                    side = dict(side=[-t], side_go=[True], side_lat=[-np.inf])
+                    poles.append(SignalPole(f"sig:{node}:{a}{'s' * k}", xz, np.zeros(2), t, **side))
+        items = [item("signal:traffic", *p.xz, ref=p.ref) for p in poles]
+        ctx = _at_corner(net, items)
+        ctx.sc.furniture.signals.poles = poles
+        return kinds(intersections.intersections(ctx))
+
+    assert "approach_without_signal_head" not in lights(11)
+    assert lights(11, drop=[(2, 1)])["approach_without_signal_head"] == 1
+    other = lights(9999)
+    assert other.get("no_control") == 1 and "signals_without_crosswalk" not in other
+
+
 # -- lines ---------------------------------------------------------------------------------
 
 
