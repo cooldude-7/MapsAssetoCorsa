@@ -2291,6 +2291,14 @@ class _Renderer:
         c.furn.box(base + _UP * -0.05, slab, f3, swatch_uv("concrete"))
         c.furn.box(base + _UP * (0.1 + size[1] / 2), size, f3,
                    swatch_uv("box_grey" if it.kind == BOX_GREY else "box_green"))  # fmt: skip
+        if it.kind == BOX_GREEN:  # its overhanging lid and the yellow warning label on the doors
+            c.furn.box(base + _UP * (0.13 + size[1]), (size[0] + 0.08, 0.06, size[2] + 0.08), f3,
+                       swatch_uv("box_green"))  # fmt: skip
+            side = np.cross(f3, _UP)
+            q = base + f3 * (size[0] / 2 + 0.006) + _UP * 0.62 + side * 0.22
+            c.furn.quad(q - side * 0.13 - _UP * 0.09, q + side * 0.13 - _UP * 0.09,
+                        q + side * 0.13 + _UP * 0.09, q - side * 0.13 + _UP * 0.09,
+                        swatch_uv("hydrant_cap"), out_hint=f3)  # fmt: skip
         if self.o.collide:
             self.collider(base, 0.5)
 
