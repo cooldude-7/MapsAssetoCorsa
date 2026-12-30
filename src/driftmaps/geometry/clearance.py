@@ -267,7 +267,7 @@ class DrivableSurface:
         grass = []
         if net is not None:
             bands = getattr(net, "urban_bands", None) or {}
-            grass += [bands.get("boulevard"), bands.get("back")]
+            grass += [bands.get("boulevard"), bands.get("front"), bands.get("back")]
         if section is not None and len(section.urban) == n and section.urban.any():
             strips = _route_boulevard(model, section)
             hard = [route_asphalt]

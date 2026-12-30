@@ -55,12 +55,13 @@ def _no_aerial_network(monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture(autouse=True)
 def _no_roadside_network(monkeypatch: pytest.MonkeyPatch):
     """No test asks Overpass for fences and fields (tests bring their own answers)."""
-    from driftmaps.geo import roadside_osm
+    from driftmaps.geo import open_ground, roadside_osm
 
     def blocked(*args, **kwargs):
         raise roadside_osm.OverpassError("network disabled in tests")
 
     monkeypatch.setattr(roadside_osm, "post_query", blocked)
+    monkeypatch.setattr(open_ground, "post_query", blocked)
 
 
 @pytest.fixture(autouse=True)
