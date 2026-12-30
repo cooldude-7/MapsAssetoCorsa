@@ -32,6 +32,12 @@ surface and stay level/straight as the profile made them; this module adds, per 
 All visual meshes are concrete (one `bridge##_concrete` node per bridge; steel railings add
 `bridge##_steel`), with `lod_out`; collision is `1WALL_BRIDGE##_<L|R>##`, hidden.
 
+**Sidewalk** (`deck_walks`): where the street's sidewalk reaches a bridge it goes on across
+it, as on Ontario's bridges: the street's curb at the asphalt's edge, the walk behind it up to
+the railing (the deck is `DECK_WALK_M` wide beyond the asphalt there, the builder's doing),
+and a few metres of concrete over the boulevard at each end, where the street's sidewalk
+comes in to the curb. `1KERB_curb_bridge##_<L|R>` and `1ROAD_walk_bridge##_<L|R>`, physical.
+
 `terrain_through_deck` checks that no terrain rises into the deck (above the underside over
 the open span, above the road surface over the abutment seats), and `deck_ceiling` gives the
 maximum terrain height under the decks so a builder can clamp terrain heights with it.
@@ -64,6 +70,15 @@ from driftmaps.geometry.barriers import (
 )
 from driftmaps.geometry.primitives import MeshData, box, merge
 from driftmaps.geometry.road import RoadModel, road_columns
+from driftmaps.geometry.streetscape import (
+    BOULEVARD_M,
+    BOULEVARD_SLOPE,
+    CURB_FACE_RUN_M,
+    CURB_REVEAL_M,
+    CURB_TOP_M,
+    GUTTER_M,
+    SIDEWALK_MAJOR_M,
+)
 
 __all__ = [
     "BridgeOptions",
@@ -74,9 +89,18 @@ __all__ = [
     "bridge_spans",
     "deck_ceiling",
     "deck_half_width",
+    "deck_walks",
     "plan_bridge",
     "terrain_through_deck",
 ]
+
+
+# A deck's sidewalk (module notes). From the asphalt's edge: gutter, curb, the walk.
+WALK_CURB_M = GUTTER_M + CURB_FACE_RUN_M + CURB_TOP_M  # where the walk begins
+DECK_WALK_M = WALK_CURB_M + SIDEWALK_MAJOR_M  # the asphalt's edge to the railing
+WALK_REACH_M = 15.0  # a sidewalk that ends this near a deck goes on across it
+WALK_LANDING_M = 4.0  # concrete over the boulevard before and after the deck
+WALK_OVER_GRASS_M = 0.015  # the landing lies this far above the boulevard's grass
 
 
 @dataclass(frozen=True)
@@ -165,6 +189,20 @@ def bridge_spans(model: RoadModel, min_length_m: float = 1.0) -> list[tuple[floa
         s0, s1 = float(model.s[a]), float(model.s[b])
         if s1 - s0 >= min_length_m:
             out.append((s0, s1))
+    return out
+
+
+def deck_walks(
+    model: RoadModel, walk_left: npt.ArrayLike, walk_right: npt.ArrayLike
+) -> list[tuple[float, float, bool, bool]]:
+    """(s0, s1, left, right) per bridge span: the sides on which the street's sidewalk
+    (`walk_*` (N,): the stations that have one) reaches the deck, at either end."""
+    s, out = model.s, []
+    off = ~np.asarray(model.bridge, bool)
+    for s0, s1 in bridge_spans(model):
+        near = off & (((s < s0) & (s > s0 - WALK_REACH_M)) | ((s > s1) & (s < s1 + WALK_REACH_M)))
+        out.append((s0, s1, *(bool((np.asarray(w, bool) & near).any())
+                              for w in (walk_left, walk_right))))  # fmt: skip
     return out
 
 
@@ -397,21 +435,65 @@ def _pier(
     return out
 
 
+def _walk(
+    model: RoadModel, plan: BridgePlan, side: str, walk: np.ndarray, opt: BridgeOptions
+) -> tuple[MeshData | None, MeshData | None]:
+    """(curb, walk) of the deck's sidewalk on one side (module notes). `walk` (N,): the
+    stations of the street that have a sidewalk on this side."""
+    sign = 1.0 if side == "left" else -1.0
+    hw, s = model.half_width, model.s
+    k0, k1 = int(np.searchsorted(s, plan.s0 - 1e-6)), int(np.searchsorted(s, plan.s1 + 1e-6))
+    # The street's own curb ends at the last station before the deck: ours begins there.
+    a = float(s[k0 - 1]) if k0 > 0 and walk[k0 - 1] else plan.s0
+    b = float(s[k1]) if k1 < len(s) and walk[k1] else plan.s1
+    lift = CURB_REVEAL_M
+    cols = [(GUTTER_M, 0.0), (GUTTER_M + CURB_FACE_RUN_M, lift), (WALK_CURB_M, lift)]
+    rows = _rows(a, b, 1.0)
+    curb = [_interp(model, road_columns(model, sign * (hw + o)) + y * UP, rows) for o, y in cols]
+    # The walk, and the landings: up to the street's sidewalk there, a little above the grass.
+    has = np.asarray(walk, np.float64)
+    a2 = a - WALK_LANDING_M if a < plan.s0 and np.interp(a - WALK_LANDING_M, s, has) == 1 else a
+    b2 = b + WALK_LANDING_M if b > plan.s1 and np.interp(b + WALK_LANDING_M, s, has) == 1 else b
+    rows2 = _rows(max(a2, float(s[0])), min(b2, float(s[-1])), 1.0)
+    on = (rows2 >= plan.s0) & (rows2 <= plan.s1)
+    rail = _interp(model, model.outer + opt.barrier.gap_m - hw, rows2)
+    if float(rail[on].min()) < WALK_CURB_M + 0.5:
+        return None, None  # the deck was not made wide enough for one
+    width = np.where(on, rail, WALK_CURB_M + BOULEVARD_M)
+    over = np.where(on, 0.0, WALK_OVER_GRASS_M)
+    c, _, left = _frame(model, rows2)
+    half = _interp(model, hw, rows2)
+    inner = c + sign * (half + WALK_CURB_M)[:, None] * left + (lift + over)[:, None] * UP
+    back = lift + over + (width - WALK_CURB_M) * BOULEVARD_SLOPE
+    outer = c + sign * (half + width)[:, None] * left + back[:, None] * UP
+    top = [outer, inner]
+    if not plan.railing:  # nothing stands behind it: its back, down to the deck
+        top = [outer - back[:, None] * UP, *top]
+    if side == "right":  # (`sweep`: the faces look up when the columns go from left to right)
+        top = top[::-1]
+    else:
+        curb = curb[::-1]
+    return sweep(curb, rows, v_tile_m=1.0), sweep(top, rows2, u_tile_m=1.5, v_tile_m=1.5)
+
+
 def bridge_pieces(
     model: RoadModel,
     spans: Sequence[tuple[float, float]],
     ground_fn: GroundFn,
     options: BridgeOptions | None = None,
     tag: str = "",
+    walks: tuple[npt.ArrayLike, npt.ArrayLike] | None = None,
 ) -> tuple[list[ScenePiece], list[BridgePlan]]:
     """KN5 pieces and plans for each bridge span (s0, s1) (e.g. `bridge_spans(model)`):
     `bridge##_concrete` (deck, abutments, piers, concrete railing parts), `bridge##_steel`
     (steel railing, if chosen) and hidden collision `1WALL_BRIDGE##_<L|R>##` (no railing and
     no collision on an at-grade culvert, `BridgePlan.railing`). `tag` keeps the names of a
-    second road's bridges apart (`bridge<tag>##`)."""
+    second road's bridges apart (`bridge<tag>##`). `walks`: the stations (N,) with a sidewalk
+    on the left and on the right; a deck they reach gets one (`deck_walks`, module notes)."""
     opt = options or BridgeOptions()
     pieces: list[ScenePiece] = []
     plans: list[BridgePlan] = []
+    walked = {} if walks is None else {(a, b): lr for a, b, *lr in deck_walks(model, *walks)}
     visual_flags = {"lod_out": opt.lod_out_m}
     for b, (s0, s1) in enumerate(spans):
         plan = plan_bridge(model, s0, s1, ground_fn, opt, index=b)
@@ -449,6 +531,15 @@ def bridge_pieces(
                         dict(HIDDEN_WALL_FLAGS),
                     )
                 )
+        for side, has in zip(("left", "right"), walked.get((s0, s1), ()), strict=False):
+            if not has:
+                continue
+            k = 0 if side == "left" else 1
+            curb, top = _walk(model, plan, side, np.asarray(walks[k], bool), opt)
+            end = f"bridge{tag}{b:02d}_{side[0].upper()}"
+            if curb is not None and top is not None:  # physical, as the street's own
+                pieces.append(ScenePiece(f"1KERB_curb_{end}", "concrete", curb))
+                pieces.append(ScenePiece(f"1ROAD_walk_{end}", "walk", top))
         if concrete:
             pieces.append(
                 ScenePiece(
