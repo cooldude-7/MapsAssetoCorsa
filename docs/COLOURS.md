@@ -61,8 +61,8 @@ and the house's id only, never on the track's name, so a street looks the same o
   mostly low houses as "older", houses outside towns as "country" (no family).
 - Houses are matched to the street their front wall faces.
 - With an aerial photo, the roof colour still comes from the photo (shingles only in towns).
-  Flat roofs take the nearest of white, grey or black membrane and gravel. Trees above a roof and
-  shadows on it are left out.
+  Flat roofs take the nearest of white, grey or black membrane and gravel, large ones piece by
+  piece (`Building.roof_parts`). Trees above a roof and shadows on it are left out.
 
 ## Large buildings
 
@@ -88,6 +88,11 @@ up. An untyped block in a town of 350 m2 or more is flats, not a house, when hal
 high, or when it is flat and 8.5 m up (`_by_roof`).
 
 ## Shop fronts and bare walls: `ac/facade_textures.py`, `geometry/facades.py`
+
+**Rows** (`Building.row`): the map often draws a main street's block as one building. With two or
+more named shops in it and its front within 14 m of the middle of the street, every shop unit
+gets a wall, windows and cornice of its own, in the colour the photos show for that unit. A plaza
+behind its parking lot stays one building.
 
 Every shop unit gets one of 16 drawn fronts, never the one next to it; which one is ASSUMED.
 Buildings with rooms over the shops draw from painted wood too and get a cornice, windows upstairs
