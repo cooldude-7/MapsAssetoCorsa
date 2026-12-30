@@ -176,7 +176,8 @@ def test_a_mapped_roof_is_a_canopy_on_columns_over_pump_islands():
     lane = shapely.LineString([(-4.0, 20.0), (-4.0, 80.0)]).buffer(2.5)  # under the canopy
     roof = _fp("t:roof", _rect(-17, 40, 34, 12), {"building": "roof"})
     rep: dict[str, int] = {}
-    got = _place([roof], paved=lane, report=rep)
+    fuel = [(np.array([0.0, 60.0]), {"amenity": "fuel", "name": "Gas and Go"})]
+    got = _place([roof], paved=lane, report=rep, shops=fuel)
     b = got["t:roof"]  # not dropped for the lane under it
     assert rep["canopies"] == 1 and b.canopy is not None and not b.collide and not b.doors
     cn = b.canopy
@@ -251,3 +252,26 @@ def test_a_strip_plaza_front_is_cut_into_units_by_piers():
         assert not any(lo < x < hi for x in cx)
     one = {"building": "retail", "shop": "supermarket", "name": "Fresh Acres"}
     assert pilasters(_place([_fp("t:b", _rect(-40, 60, 80, 50), one, peak_m=8.0)])["t:b"]) is None
+
+
+def test_a_store_opens_on_its_parking_lot_not_on_the_nearer_street():
+    tags = {"building": "retail", "shop": "hardware", "name": "Nuts and Bolts"}
+    box_ = _fp("t:box", _rect(-20, 30, 40, 30), tags, peak_m=7.0)  # the road is at z = 0
+    street = _place([box_])["t:box"]
+    assert street.front_normal[1] < -0.9  # towards the road
+    lot = shapely.box(-40, 61, 40, 120)  # behind it
+    b = _place([box_], lots=[lot])["t:box"]
+    assert b.front_normal[1] > 0.9 and sum(b.ground_edges) == 1
+    q = store_signs([b], sign_names([b])).positions
+    assert np.allclose(q[:, 2], 60.0 + 0.06)  # the sign hangs on the lot side
+    side = shapely.box(21, 30, 80, 60)  # no lot at the wall: unchanged
+    assert _place([box_], lots=[side.buffer(-8)])["t:box"].front_normal[1] < -0.9
+
+
+def test_a_roof_away_from_any_fuel_station_is_a_shelter_without_pumps():
+    roof = _fp("t:roof", _rect(-6, 40, 12, 8), {"building": "roof"})
+    b = _place([roof], shops=[(np.array([300.0, 300.0]), {"amenity": "fuel"})])["t:roof"]
+    assert len(b.canopy.pumps) == 0 and not b.canopy.islands and len(b.canopy.columns) == 4
+    assert b.eave_h < 4.0 and b.canopy.deck_m < DECK_M
+    near = _place([roof], shops=[(np.array([0.0, 60.0]), {"amenity": "fuel"})])["t:roof"]
+    assert len(near.canopy.pumps) >= 1 and near.eave_h >= 4.9

@@ -440,6 +440,7 @@ _STORE_MIN_M2 = 40.0
 _STORE_SOFT_M2 = 400.0
 _STORE_TOWER_M = 14.0
 _CANOPY_TOP_M = 5.4  # a fuel canopy's deck top without a measured height (4.5 m clear)
+_FUEL_NEAR_M = 40.0  # a roof this close to a fuel station's point is its canopy, with pumps
 _USE_PARAPET_M = {"retail": 0.9, "industrial": 0.6, "institutional": 0.9, "office": 1.0,
                   "apartments": 0.6, "health": 1.0, "care": 0.6, "hall": 0.6,
                   "worship": 0.6, "parking": 0.3}  # fmt: skip
@@ -1488,6 +1489,7 @@ def place_buildings(
     drives: Callable[[Sequence[Building]], Mapping[int, Drives]] | None = None,
     shops: Sequence[tuple[np.ndarray, Mapping[str, str]]] | None = None,
     inside: shapely.Geometry | None = None,
+    lots: Sequence[shapely.Geometry] | None = None,
 ) -> list[Building]:
     """Turn footprints into `Building`s (module docstring, steps 1-7), sorted by id.
 
@@ -1516,7 +1518,8 @@ def place_buildings(
     fetch_shops`): an untyped footprint that holds one, or stands on retail land, is a store
     (flat roof, storefront), never a brick house; every store is placed whatever the budget;
     a `building=roof` is a canopy on columns (`geometry.storefronts`). `inside` (XZ, a free
-    roam map's box): a footprint in it is never too far from the road.
+    roam map's box): a footprint in it is never too far from the road. `lots` (XZ polygons of
+    parking lots): a store's storefront faces the lot at its wall instead of the street.
     """
     o = options or BuildingOptions()
     rep = report if report is not None else {}
@@ -1697,6 +1700,8 @@ def place_buildings(
     any_lines = road_lines + local_lines
     any_tree = shapely.STRtree(any_lines)
 
+    lot_list = [g for g in lots or () if not g.is_empty]
+    lot_tree = shapely.STRtree(lot_list) if lot_list else None
     around = _area_tags([c[2] for c in cand], areas or ())
     farm_share = _farm_share([c[2] for c in cand], landcover)
     out: list[Building] = []
@@ -1730,9 +1735,14 @@ def place_buildings(
         src, eave, rise, shape, cat = _heights(
             fp, cat, poly.area, poly.length, hw, hl / max(hw, 1e-9), lid, eroded[k], o, seed, town
         )
-        if is_roof:  # a canopy's deck: its lidar height when believable (clear 4.2 m+)
+        if is_roof:  # a canopy's deck at its lidar height; a fuel station's clears 4.2 m+
             top = med if src_l == "lidar" and med is not None else (fp.peak_m or 0.0)
-            eave, rise, shape = float(np.clip(top or _CANOPY_TOP_M, 4.9, 7.5)), 0.0, ROOF_FLAT
+            fuel = fp.tags.get("amenity") == "fuel" or (shop_tree is not None and any(
+                shop_pts[i][1].get("amenity") == "fuel" and poly.distance(
+                    shapely.Point(shop_pts[i][0])) <= _FUEL_NEAR_M
+                for i in shop_tree.query_ball_point(centre, hl + hw + _FUEL_NEAR_M)))
+            lo_top, typical = (4.9, _CANOPY_TOP_M) if fuel else (2.6, 3.2)
+            eave, rise, shape = float(np.clip(top or typical, lo_top, 7.5)), 0.0, ROOF_FLAT
         if fit is not None:
             src, eave, rise, shape = "lidar_pc", fit.eave_h, fit.rise, fit.shape
             if fit.across:  # the ridge runs along the short axis (same handedness)
@@ -1786,6 +1796,16 @@ def place_buildings(
             n_ = np.stack([-d_[:, 1], d_[:, 0]], axis=1) / np.maximum(
                 np.linalg.norm(d_, axis=1), 1e-12)[:, None]  # fmt: skip
             facing = n_ @ n_[front] >= 0.34  # within 70 degrees of the front wall
+            if use == "retail" and lot_tree is not None:
+                # A store's doors open on its parking lot: the longest wall with a lot right
+                # in front of it is the front, whatever street is nearer.
+                len_ = np.linalg.norm(d_, axis=1)
+                probes = shapely.points(0.5 * (ring + np.roll(ring, -1, axis=0)) + 6.0 * n_)
+                at_lot = np.array([len(lot_tree.query(p, predicate="dwithin", distance=2.0)) > 0
+                                   for p in probes]) & (len_ >= 4.0)  # fmt: skip
+                if at_lot.any():
+                    front = int(np.argmax(np.where(at_lot, len_, 0.0)))
+                    facing = at_lot & (n_ @ n_[front] >= 0.34)
             # Storefronts face the street; loading docks the side and back walls.
             ground_edges = tuple(bool(f) for f in (facing if use == "retail" else ~facing))
         out.append(
@@ -1821,7 +1841,7 @@ def place_buildings(
         if is_roof:  # Hook: geometry.storefronts
             b = out[-1]
             b.collide, b.wall_style, b.roof_style = False, "steel_white", "metal_grey"
-            b.canopy = plan_canopy(b, paved, ground)
+            b.canopy = plan_canopy(b, paved, ground, pumps=fuel)
             rep["canopies"] += 1
     if streets is not None:  # a street is one family (geometry.building_colours)
         colour_houses(out, streets)

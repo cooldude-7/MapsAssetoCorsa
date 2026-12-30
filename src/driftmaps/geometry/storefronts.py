@@ -282,14 +282,16 @@ class Canopy:
     islands: tuple[tuple[np.ndarray, float, float], ...]
     pumps: np.ndarray
     heading: float
+    deck_m: float = DECK_M
 
 
 def plan_canopy(
     b: Building, paved: shapely.Geometry | None = None,
-    ground: Callable[[np.ndarray], np.ndarray] | None = None,
+    ground: Callable[[np.ndarray], np.ndarray] | None = None, pumps: bool = True,
 ) -> Canopy:  # fmt: skip
     """Where the columns and pump islands of the canopy `b` stand: islands across the canopy
-    every `ISLAND_GAP_M` along it, two columns on each, none on a `paved` lane."""
+    every `ISLAND_GAP_M` along it, two columns on each, none on a `paved` lane. Without
+    `pumps` (a shelter, a covered walk: no fuel station at it) a thin deck on corner columns."""
     r = b.roof
     L, S = np.asarray(r.long_axis, float), np.asarray(r.short_axis, float)
     n = max(1, round(2.0 * r.half_length / ISLAND_GAP_M))
@@ -297,9 +299,9 @@ def plan_canopy(
     isl_len = float(np.clip(2.0 * r.half_width - 5.0, 0.0, 5.0))
     poly = b.polygon
     keep_out = paved.buffer(0.3) if paved is not None and not paved.is_empty else None
-    cols, islands, pumps = [], [], []
+    cols, islands, pump_at = [], [], []
     head = _heading(S)
-    for k in range(n):
+    for k in range(n if pumps else 0):
         c = r.centre + L * (-r.half_length + (k + 0.5) * step)
         if isl_len >= 2.5:
             foot = shapely.LineString([c - S * 0.5 * isl_len, c + S * 0.5 * isl_len]).buffer(0.7)
@@ -313,11 +315,12 @@ def plan_canopy(
         cols += spots
         if isl_len >= 2.5:
             islands.append((c, head, isl_len))
-            pumps.append(c)
+            pump_at.append(c)
     if not cols:  # no room for islands: the corners carry the deck, where no lane runs
         for sa in (-1.0, 1.0):
             for sc in (-1.0, 1.0):
-                c = r.centre + L * sa * (r.half_length - 1.0) + S * sc * (r.half_width - 1.0)
+                inset = 1.0 if pumps else 0.4
+                c = r.centre + L * sa * (r.half_length - inset) + S * sc * (r.half_width - inset)
                 pt = shapely.Point(c)
                 if poly.buffer(0.1).contains(pt) and not (keep_out is not None
                                                           and pt.buffer(0.4).intersects(keep_out)):
@@ -335,7 +338,7 @@ def plan_canopy(
 
     isl = feet([c for c, _, _ in islands])
     return Canopy(feet(cols), tuple((isl[i], h, ln) for i, (_, h, ln) in enumerate(islands)),
-                  feet(pumps), head)  # fmt: skip
+                  feet(pump_at), head, DECK_M if pumps else 0.35)  # fmt: skip
 
 
 def canopy_mesh(b: Building, atlas_size: int = ATLAS_SIZE) -> MeshData:
@@ -344,7 +347,7 @@ def canopy_mesh(b: Building, atlas_size: int = ATLAS_SIZE) -> MeshData:
     from driftmaps.geometry.buildings import _planar_piece, _triangles
 
     cn: Canopy = b.canopy  # type: ignore[assignment]
-    top, bot = b.eave_y, b.eave_y - DECK_M
+    top, bot = b.eave_y, b.eave_y - cn.deck_m
     ring = np.asarray(b.ring, np.float64)
     parts: list[MeshData] = []
     tris = _triangles(shapely.Polygon(ring))
@@ -369,7 +372,7 @@ def canopy_mesh(b: Building, atlas_size: int = ATLAS_SIZE) -> MeshData:
         pos += [[c[0], bot, c[1]], [a[0], bot, a[1]], [a[0], top, a[1]], [c[0], top, c[1]]]
         nrm += [out] * 4
         ua, ub = run / ATLAS_U_M, (run + ln) / ATLAS_U_M
-        vb = v0 + (v1 - v0) * DECK_M / STOREY_M
+        vb = v0 + (v1 - v0) * cn.deck_m / STOREY_M
         uvs += [[ub, vb], [ua, vb], [ua, v0], [ub, v0]]
         run += ln
     if pos:
@@ -396,8 +399,9 @@ def canopy_mesh(b: Building, atlas_size: int = ATLAS_SIZE) -> MeshData:
 def canopy_collision(b: Building) -> MeshData | None:
     """Boxes around the columns and pumps of the canopy `b` (for hidden `1WALL_` meshes)."""
     cn: Canopy = b.canopy  # type: ignore[assignment]
-    parts = [box((f[0], f[1] + 1.5, f[2]), (COLUMN_M + 0.1, 3.6, COLUMN_M + 0.1), cn.heading)
-             for f in cn.columns]  # fmt: skip
+    tall = max(1.0, b.eave_y - cn.deck_m - b.ground_y)
+    parts = [box((f[0], f[1] + 0.5 * tall - 0.3, f[2]), (COLUMN_M + 0.1, tall, COLUMN_M + 0.1),
+                 cn.heading) for f in cn.columns]  # fmt: skip
     parts += [box((f[0], f[1] + 1.0, f[2]), (0.7, 2.4, 1.3), cn.heading) for f in cn.pumps]
     return merge(parts) if parts else None
 

@@ -2921,6 +2921,15 @@ def _buildings(
     local += _local_route_runs(geo)
     areas = _use_areas(geo, options) if options.building_footprints is None else []
     shops = _shops(geo, options) if options.building_footprints is None else []
+    lots: list[shapely.Geometry] = []  # parking lots: stores open on them
+    with warnings.catch_warnings():  # `_places` reports a failure itself
+        warnings.simplefilter("ignore")
+        got_places = _places_osm(geo, options) if options.building_footprints is None else None
+    for a in (got_places or Places()).areas:
+        if a.kind == "parking" and len(a.outer) >= 3:
+            lot = shapely.make_valid(shapely.Polygon(_xz(geo.projection, a.outer)))
+            if not lot.is_empty and lot.area > 0:
+                lots.append(lot)
 
     landcover = _landcover_fn(geo, options)
     paved = sc.network.paved if sc.network is not None else None
@@ -2946,7 +2955,7 @@ def _buildings(
             roof_fit=roof_fit, options=b_opts,
             streets=[(s.key, s.xz) for s in _streets(geo, sc.network)
                      if s.highway in LOCAL_STREETS or s.highway in TOWN_STREETS],
-            drives=_house_drives(sc, geo, aerial), shops=shops, inside=inside,
+            drives=_house_drives(sc, geo, aerial), shops=shops, inside=inside, lots=lots,
         )  # fmt: skip
 
     try:
