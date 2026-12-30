@@ -549,6 +549,10 @@ def clear_items(
                 continue
         new = it
         srf = surface.of(it.kind)
+        if it.kind == SIGNAL_TRAFFIC and it.source == "rule":
+            # (`furniture._fit_poles` puts a pole on a boulevard where nothing else is near)
+            if srf.distance(xz)[0] < CLEARANCE_M <= srf.signs.distance(xz)[0]:
+                srf = srf.signs
         pl = placers[id(srf)]
         route_pole = (
             first
