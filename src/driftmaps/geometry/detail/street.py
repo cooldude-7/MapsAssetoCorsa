@@ -159,29 +159,67 @@ def wires(kit: Kit, a: Sequence[np.ndarray], b: Sequence[np.ndarray]) -> None:
         wire(kit, p, q)
 
 
+def _bar(k, f, pts, w: float, colour: str) -> None:
+    """A flat iron bar along (z, y) points in the frame's upright plane, seen from both sides
+    and from above and below."""
+    for (z0, h0), (z1, h1) in zip(pts[:-1], pts[1:], strict=True):
+        d = math.hypot(z1 - z0, h1 - h0)
+        if d < 1e-6:
+            continue
+        nz, nh = -(h1 - h0) / d * w, (z1 - z0) / d * w  # across the bar, in its plane
+        for s in (1, -1):
+            q = [f.at(s * 0.025, h0 - nh, z0 - nz), f.at(s * 0.025, h1 - nh, z1 - nz),
+                 f.at(s * 0.025, h1 + nh, z1 + nz), f.at(s * 0.025, h0 + nh, z0 + nz)]
+            k.flat(q[::-1] if s > 0 else q, colour)
+        for s in (1, -1):
+            q = [f.at(-0.025, h0 + s * nh, z0 + s * nz), f.at(0.025, h0 + s * nh, z0 + s * nz),
+                 f.at(0.025, h1 + s * nh, z1 + s * nz), f.at(-0.025, h1 + s * nh, z1 + s * nz)]
+            k.flat(q[::-1] if s > 0 else q, colour)
+
+
 def lantern_light(kit: Kit, base, toward, height: float, reach: float) -> None:
-    """The black four-sided lantern of the newer house streets, on a scrolled arm of a concrete
-    pole (`reach` > 0) or on top of its own black post."""
+    """The black four-sided lantern of the newer house streets, hanging from the crook of a
+    concrete pole with a thicker base (`reach` > 0; the same shape as
+    `geometry.street_lamps`), or on top of its own black post."""
     f, y, k = _at(base, toward)
     z, top = 0.0, height + 0.05
     if reach > 0.0:
         reach = float(np.clip(reach, 0.9, 1.7))
-        k.prism(f, 0.0, 0.0, -0.4, height + 0.45, 0.13, 0.08, 8, "concrete")
-        k.prism(f, 0.0, 0.0, height + 0.45, height + 0.52, 0.10, 0.02, 8, "iron")
-        z, top, y0 = reach, height + 0.07, height - 0.35
-        for pts in (((0.06, y0), (0.35 * reach, y0 + 0.22), (0.7 * reach, y0 + 0.37),
-                     (reach, y0 + 0.42)),
-                    ((0.06, y0 - 0.45), (0.3 * reach, y0 - 0.05), (0.62 * reach, y0 + 0.30))):
-            for (z0, h0), (z1, h1) in zip(pts[:-1], pts[1:], strict=True):
-                for s in (1, -1):
-                    q = [f.at(s * 0.025, h0 - 0.03, z0), f.at(s * 0.025, h1 - 0.03, z1),
-                         f.at(s * 0.025, h1 + 0.03, z1), f.at(s * 0.025, h0 + 0.03, z0)]
-                    k.flat(q[::-1] if s > 0 else q, "iron")
+        k.prism(f, 0.0, 0.0, -0.4, 1.1, 0.2, 0.18, 8, "concrete", top=False)
+        k.prism(f, 0.0, 0.0, 1.1, 1.24, 0.18, 0.125, 8, "concrete", top=False)
+        k.prism(f, 0.0, 0.0, 1.24, height + 0.15, 0.125, 0.075, 8, "concrete")
+        y0 = height - 0.25
+        k.prism(f, 0.0, 0.0, y0 - 0.07, y0 + 0.07, 0.1, 0.1, 8, "iron", top=False)
+        # The crook rises over the pole's top and comes down to the tip the lantern hangs from.
+        t = np.linspace(0.0, 1.0, 9)
+        arc = [(float(a * reach), float(y0 + 0.75 * math.sin(math.radians(138.0) * a))) for a in t]
+        _bar(k, f, arc, 0.03, "iron")
+        z, top = reach, arc[-1][1] - 0.16
+        _bar(k, f, [(reach, top - 0.02), (reach, arc[-1][1])], 0.015, "iron")
+        # The scroll under it, curling back at both ends, and its stay.
+        lo = [(0.16 + 0.07 * math.cos(a), y0 - 0.62 + 0.07 * math.sin(a))
+              for a in np.radians(np.linspace(-200.0, 60.0, 7))]
+        cx = 0.48 * reach - 0.02
+        hi = [(cx + 0.08 * math.cos(a), y0 + 0.48 + 0.08 * math.sin(a))
+              for a in np.radians(np.linspace(150.0, -120.0, 7))]
+        sweep = [(0.30, y0 - 0.50), (0.18 + 0.25 * reach, y0 - 0.12), (0.48 * reach, y0 + 0.36)]
+        _bar(k, f, [*lo, *sweep, *hi], 0.02, "iron")
+        _bar(k, f, [(0.0, y0 - 0.5), (0.3, y0 - 0.5)], 0.02, "iron")
     else:
         k.prism(f, 0.0, 0.0, -0.4, height - 0.55, 0.085, 0.05, 8, "iron")
-    k.prism(f, 0.0, z, top - 0.16, top, 0.25, 0.05, 4, "iron", phase=0.5)
-    k.prism(f, 0.0, z, top - 0.58, top - 0.16, 0.12, 0.21, 4, "lamp", top=False, phase=0.5)
-    k.prism(f, 0.0, z, top - 0.64, top - 0.58, 0.14, 0.14, 4, "iron", phase=0.5)
+    k.prism(f, 0.0, z, top - 0.02, top + 0.07, 0.035, 0.0, 4, "iron", top=False, phase=0.5)
+    k.prism(f, 0.0, z, top - 0.16, top - 0.02, 0.29, 0.05, 4, "iron", phase=0.5)
+    k.prism(f, 0.0, z, top - 0.58, top - 0.16, 0.13, 0.23, 4, "lamp", top=False, phase=0.5)
+    a0, a1, yb, yt = 0.13 * 0.7071 + 0.004, 0.23 * 0.7071 + 0.004, top - 0.58, top - 0.16
+    for sx, sz in ((1, 1), (1, -1), (-1, -1), (-1, 1)):  # the corner bars of the frame
+        x0, x1, z0, z1 = sx * a0, sx * a1, z + sz * a0, z + sz * a1
+        q = [f.at(x0, yb, z0), f.at(x0 - sx * 0.035, yb, z0), f.at(x1 - sx * 0.035, yt, z1),
+             f.at(x1, yt, z1)]  # on the face looking along the arm
+        k.flat(q if sx * sz > 0 else q[::-1], "iron")
+        q = [f.at(x0, yb, z0), f.at(x0, yb, z0 - sz * 0.035), f.at(x1, yt, z1 - sz * 0.035),
+             f.at(x1, yt, z1)]  # on the face looking across it
+        k.flat(q[::-1] if sx * sz > 0 else q, "iron")
+    k.prism(f, 0.0, z, top - 0.64, top - 0.58, 0.15, 0.15, 4, "iron", phase=0.5)
     h = top - 0.645  # the lens the night lights look for
     k.flat([f.at(-0.1, h, z - 0.1), f.at(0.1, h, z - 0.1), f.at(0.1, h, z + 0.1),
             f.at(-0.1, h, z + 0.1)], "led")  # fmt: skip

@@ -42,13 +42,42 @@ def _cobra(c, base, t, height: float, reach: float, uv) -> None:
 
 
 def _lantern(c, top: np.ndarray, t: np.ndarray) -> None:
-    """A black four-sided lantern hanging (or standing) with its cap at `top`."""
-    black, glass = swatch_uv("signal_black"), swatch_uv("lamp_lens")
+    """A black four-sided lantern hanging (or standing) with its cap at `top`: flared roof
+    with a finial, clear panes narrowing downwards between black corner bars, black foot."""
+    black, glass = swatch_uv("signal_black"), swatch_uv("lantern_glass")
     d = (t + np.cross(t, _UP)) / np.sqrt(2.0)  # corners along the axes: faces along t
-    c.furn.prism(top - _UP * 0.16, 0.16, 0.27, 0.05, 4, black, axis_a=d)
-    c.furn.prism(top - _UP * 0.58, 0.42, 0.13, 0.22, 4, glass, axis_a=d, top=False)
+    c.furn.prism(top - _UP * 0.02, 0.09, 0.035, 0.0, 4, black, axis_a=d, top=False)
+    c.furn.prism(top - _UP * 0.16, 0.14, 0.29, 0.05, 4, black, axis_a=d)
+    c.furn.prism(top - _UP * 0.18, 0.02, 0.25, 0.29, 4, black, axis_a=d, top=False)
+    c.furn.prism(top - _UP * 0.58, 0.40, 0.13, 0.23, 4, glass, axis_a=d, top=False)
+    for k in range(4):  # the corner bars of the frame
+        e = np.cos(k * np.pi / 2) * d + np.sin(k * np.pi / 2) * np.cross(d, _UP)
+        c.furn.ribbon(np.stack([top - _UP * 0.58 + e * 0.135, top - _UP * 0.18 + e * 0.235]),
+                      0.035, black)  # fmt: skip
     c.furn.prism(top - _UP * 0.64, 0.06, 0.15, 0.15, 4, black, axis_a=d, top=False)
     _lens(c, top - _UP * 0.645, t, 0.1, 0.1)
+
+
+def _lantern_arm(c, p0: np.ndarray, t: np.ndarray, reach: float, uv) -> np.ndarray:
+    """The crook of the house street lantern from `p0` on the pole: it rises in an arc over
+    the pole's top and comes down again to its tip, which the lantern hangs from; under it a
+    scroll with a curl at each end. Returns the lantern's top."""
+    k = np.linspace(0.0, 1.0, 9)
+    arc = p0 + np.outer(k * reach, t) + np.outer(0.75 * np.sin(np.radians(138.0) * k), _UP)
+    c.furn.ribbon(arc, 0.06, uv)
+    top = arc[-1] - _UP * 0.16
+    c.furn.ribbon(np.stack([arc[-1], top]), 0.04, uv)
+    # The scroll: a sweep from the pole up to the arm, curling back at both ends.
+    a = np.radians(np.linspace(-200.0, 60.0, 7))
+    low = np.stack([0.16 + 0.07 * np.cos(a), -0.62 + 0.07 * np.sin(a)], 1)
+    sweep = np.array([[0.30, -0.50], [0.18 + 0.25 * reach, -0.12], [0.48 * reach, 0.36]])
+    b = np.radians(np.linspace(150.0, -120.0, 7))
+    cx = 0.48 * reach - 0.02
+    high = np.stack([cx + 0.08 * np.cos(b), 0.48 + 0.08 * np.sin(b)], 1)
+    xy = np.concatenate([low, sweep, high])
+    c.furn.ribbon(p0 + np.outer(xy[:, 0], t) + np.outer(xy[:, 1], _UP), 0.04, uv)
+    c.furn.ribbon(np.stack([p0 - _UP * 0.5, p0 + t * 0.3 - _UP * 0.5]), 0.04, uv)  # its stay
+    return top
 
 
 def draw_lamp(
@@ -66,13 +95,14 @@ def draw_lamp(
         _lantern(c, base + _UP * (height + 0.05), t)
         return
     if style == "lantern":
-        c.furn.prism(foot, height + 0.45, 0.13, 0.08, 6, concrete)
+        # Tapered concrete pole on a thicker base, a black collar where the arm is clamped on.
+        c.furn.prism(foot, 1.5, 0.2, 0.18, 8, concrete, top=False)
+        c.furn.prism(base + _UP * 1.1, 0.14, 0.18, 0.125, 8, concrete, top=False)
+        c.furn.prism(base + _UP * 1.24, height - 1.09, 0.125, 0.075, 8, concrete)
         reach = float(np.clip(reach, 0.9, 1.7))
-        p0 = base + _UP * (height - 0.35)
-        _arm(c, p0, t, reach, 0.42, 0.06, black)
-        c.furn.ribbon(np.stack([p0 - _UP * 0.45, p0 + t * 0.3 * reach - _UP * 0.05,
-                                p0 + t * 0.62 * reach + _UP * 0.3]), 0.045, black)  # fmt: skip
-        _lantern(c, p0 + t * reach + _UP * 0.42, t)
+        p0 = base + _UP * (height - 0.25)
+        c.furn.prism(p0 - _UP * 0.07, 0.14, 0.1, 0.1, 8, black, top=False)
+        _lantern(c, _lantern_arm(c, p0, t, reach, black), t)
         return
     if on_pole:
         _cobra(c, base, t, height, max(reach, 1.8), metal)

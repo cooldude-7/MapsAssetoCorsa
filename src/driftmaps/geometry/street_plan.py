@@ -19,7 +19,9 @@ the survey sees every line. Outside it the plan's own poles stay.
 
 Styles (`StreetItem.ref` = "lamp:<style>:<height>:<reach>", drawn by `street_lamps`): "cobra",
 "double", "lantern" (the black lantern on a short scrolled arm of newer Halton house streets) and
-"post" (lantern on the post's top). The luminaire on signal poles is kept.
+"post" (lantern on the post's top). A measured head at most `LANTERN_LOW` high and far out is a
+lantern on any road class (street photos of north Oakville collectors, 2026-12-30), beside a
+lane or a lot aisle only near a lantern street. The luminaire on signal poles is kept.
 Poles carry "pole:<height>".
 """
 
@@ -53,6 +55,8 @@ LAMP_MAX_M = 13.6  # a taller post with one arm is a hydro pole
 # to show a long arm over the road, high up (roundabouts, lit junctions).
 LIT_NEAR_M = 80.0  # a lot or lane this close to a lit street may have lamps
 DARK_LAMP = (9.5, 1.8, 0.6)  # least height, reach, and cosine between arm and road
+LANTERN_LOW = (7.4, 2.4)  # a head this low on an arm this short is a lantern on any road ...
+LANTERN_LANE_M = 120.0  # ... beside a lane or an aisle with a lantern street this near
 LOW_POLE_ROAD_M = 20.0  # farther off, a line under `LOW_POLE_M` is a yard's or a building site's
 LOW_POLE_M = 11.0
 POLE_CLEAR_M = 0.6  # poles and lamp posts keep this off the drivable surface
@@ -187,10 +191,16 @@ def _off_drive(p: np.ndarray, room, drives, most: float) -> np.ndarray:
     return q[int(np.argmin(np.hypot(*(q - p).T) + 2.0 * np.abs(d - was)))]
 
 
-def _style(lamp: Lamp, highway: str) -> str:
+def _style(lamp: Lamp, highway: str, lanterns: cKDTree | None = None) -> str:
+    """`lanterns`: the measured lanterns of the streets (`_lantern_streets`)."""
     if lamp.double:
         return "double"
-    if highway in _LOCAL and lamp.height <= 9.3 and lamp.reach <= 1.9:
+    # Nobody hangs a cobra head that low on so short an arm: it is the lantern, on a collector
+    # as well; beside a lane or a lot aisle only where the streets around have lanterns.
+    low = lamp.height <= LANTERN_LOW[0] and lamp.reach <= LANTERN_LOW[1]
+    if low and highway in _UNLIT:
+        low = lanterns is not None and lanterns.query(lamp.xz)[0] <= LANTERN_LANE_M
+    if low or (highway in _LOCAL and lamp.height <= 9.3 and lamp.reach <= 1.9):
         return "lantern" if lamp.height > 5.4 or lamp.reach > 0.6 else "post"
     return "cobra"
 
@@ -318,6 +328,13 @@ def plan_street_objects(
         lamp_xz.append(np.asarray(p, float))
         stats[f"lamps_{source}_{style}"] += 1
 
+    lanterns = []  # the measured lanterns of the streets themselves (not of lanes and aisles)
+    for m in objects.lamps if objects is not None else ():
+        st, i = street_at(np.asarray(m.xz, float))
+        if beyond(np.asarray(m.xz, float)) <= LAMP_ROAD_M and _style(
+                m, str(st.highway[i])) in ("lantern", "post"):  # fmt: skip
+            lanterns.append(m.xz)
+    lantern_tree = cKDTree(np.array(lanterns)) if lanterns else None
     for m in objects.lamps if objects is not None else ():
         p = np.asarray(m.xz, float)
         t = np.asarray(m.toward, float)
@@ -354,7 +371,8 @@ def plan_street_objects(
             stats["lamps_on_road_dropped"] += 1
             continue
         q = _off_drive(q, room, keep_off, DRIVE_MOVE_M)
-        add(q, t, _style(m, str(st.highway[i])), m.height, max(reach, 1.0 if off < 9 else 0.5),
+        add(q, t, _style(m, str(st.highway[i]), lantern_tree), m.height,
+            max(reach, 1.0 if off < 9 else 0.5),
             "lidar")  # fmt: skip
 
     # -- rule-made lamps -----------------------------------------------------------------------

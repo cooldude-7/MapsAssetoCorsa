@@ -151,6 +151,7 @@ SWATCHES: dict[str, tuple[int, int, int]] = {
     "lens_off": (34, 34, 32),
     "box_green": (62, 88, 66),  # utility boxes (geometry.roadside_items)
     "box_grey": (158, 162, 158),
+    "lantern_glass": (196, 202, 198),  # clear panes of the house street lantern by day
 }
 _SWATCH_Y = 288
 _SWATCH = 32
