@@ -264,8 +264,20 @@ def test_a_store_opens_on_its_parking_lot_not_on_the_nearer_street():
     assert b.front_normal[1] > 0.9 and sum(b.ground_edges) == 1
     q = store_signs([b], sign_names([b])).positions
     assert np.allclose(q[:, 2], 60.0 + 0.06)  # the sign hangs on the lot side
-    side = shapely.box(21, 30, 80, 60)  # no lot at the wall: unchanged
-    assert _place([box_], lots=[side.buffer(-8)])["t:box"].front_normal[1] < -0.9
+    away = shapely.box(70, 30, 120, 60)  # somebody else's: unchanged
+    assert _place([box_], lots=[away])["t:box"].front_normal[1] < -0.9
+
+
+def test_a_big_store_opens_on_the_big_lot_beyond_its_fire_lane():
+    tags = {"building": "retail", "shop": "supermarket", "name": "Fresh Acres"}
+    store = _fp("t:big", _rect(-40, 60, 80, 50), tags, peak_m=8.0)
+    behind = shapely.box(-30, 113, 30, 119)  # a row of stalls right at the back wall
+    main = shapely.box(55, 40, 160, 130)  # 15 m of walk and fire lane, then the lot
+    b = _place([store], lots=[behind, main])["t:big"]
+    assert b.front_normal[0] > 0.9 and sum(b.ground_edges) == 1
+    # A main street's shop, its back on a lot: the street stays the front.
+    shop = _fp("t:s", _rect(-6, 9, 12, 20), {"building": "retail", "shop": "books"}, peak_m=7.0)
+    assert _place([shop], lots=[shapely.box(-30, 42, 30, 80)])["t:s"].front_normal[1] < -0.9
 
 
 def test_a_roof_away_from_any_fuel_station_is_a_shelter_without_pumps():

@@ -459,6 +459,8 @@ _USE_DEFAULT_PEAK_M = {"retail": 6.0, "industrial": 8.5, "institutional": 8.0, "
                        "apartments": 12.0, "health": 8.0, "care": 9.0, "hall": 9.0,
                        "worship": 8.0, "parking": 9.0}  # fmt: skip
 _HOSPITAL_PEAK_M = 18.0  # an untyped-height hospital: five or six storeys (ASSUMED)
+_LOT_AT_WALL_M, _LOT_REACH_M = 8.0, 45.0  # how far in front of a store its lot is looked for
+_SHOP_STREET_M = 18.0  # a shop nearer than this to a street's centre stands on its sidewalk
 _GROUND_STOREY_M = 3.3  # a storefront's / dock wall's ground storey
 # Storey heights of commercial uses (the wall bands stretch to them; houses keep 3 m), and the
 # tallest storey an OSM `building:levels` allows (eave <= levels x this + a parapet).
@@ -1306,6 +1308,34 @@ def _road_frame(model: RoadModel) -> tuple[shapely.Geometry, cKDTree, np.ndarray
 # --------------------------------------------------------------------------------------------
 
 
+def _lot_front(
+    ring: np.ndarray, normals: np.ndarray, lots: list, tree: shapely.STRtree, far: bool
+) -> tuple[int, np.ndarray] | None:
+    """(front edge, (N,) the walls on a parking lot) of a store: its doors open on its lot,
+    whatever street is nearer. A wall counts by how much lot lies straight in front of it:
+    right at the wall, or, `far` from any street, up to `_LOT_REACH_M` out (a big store has a
+    walk and a fire lane before the lot, and often a few stalls behind it). None: no lot."""
+    ends = np.roll(ring, -1, axis=0)
+    length = np.linalg.norm(ends - ring, axis=1)
+    near, reach = 0.5, _LOT_REACH_M if far else _LOT_AT_WALL_M
+    strips = shapely.polygons(np.stack([ring + near * normals, ends + near * normals,
+                                        ends + reach * normals, ring + reach * normals], axis=1))
+    seen = np.zeros(len(ring))  # metres of wall with nothing but lot in front of them
+    for i in np.flatnonzero(length >= 4.0):
+        around = [lots[k] for k in tree.query(strips[i], predicate="intersects")]
+        if around:
+            lot = shapely.union_all(around)
+            seen[i] = strips[i].intersection(lot).area / (reach - near)
+    at_lot = seen > 0.15 * length
+    if not at_lot.any():
+        return None
+    # The side of the store (walls within 70 degrees) with the most lot, and its best wall.
+    side = np.array([seen[at_lot & (normals @ n >= 0.34)].sum() for n in normals])
+    best = at_lot & (side >= 0.999 * side[at_lot].max())
+    front = int(np.argmax(np.where(best, seen, -1.0)))
+    return front, at_lot
+
+
 def _front_edge(ring: np.ndarray, towards: np.ndarray) -> int:
     """The ring edge whose outward normal best faces the unit XZ direction `towards`
     (edges weighted by length up to 10 m, so a short bay does not win)."""
@@ -1820,14 +1850,10 @@ def place_buildings(
                 np.linalg.norm(d_, axis=1), 1e-12)[:, None]  # fmt: skip
             facing = n_ @ n_[front] >= 0.34  # within 70 degrees of the front wall
             if use == "retail" and lot_tree is not None:
-                # A store's doors open on its parking lot: the longest wall with a lot right
-                # in front of it is the front, whatever street is nearer.
-                len_ = np.linalg.norm(d_, axis=1)
-                probes = shapely.points(0.5 * (ring + np.roll(ring, -1, axis=0)) + 6.0 * n_)
-                at_lot = np.array([len(lot_tree.query(p, predicate="dwithin", distance=2.0)) > 0
-                                   for p in probes]) & (len_ >= 4.0)  # fmt: skip
-                if at_lot.any():
-                    front = int(np.argmax(np.where(at_lot, len_, 0.0)))
+                far = any_lines[int(any_tree.nearest(poly))].distance(poly) > _SHOP_STREET_M
+                found_ = _lot_front(ring, n_, lot_list, lot_tree, far)
+                if found_ is not None:
+                    front, at_lot = found_
                     facing = at_lot & (n_ @ n_[front] >= 0.34)
             # Storefronts face the street; loading docks the side and back walls.
             ground_edges = tuple(bool(f) for f in (facing if use == "retail" else ~facing))
