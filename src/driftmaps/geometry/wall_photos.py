@@ -183,7 +183,7 @@ def _band(b: Building) -> tuple[float, float]:
     """The heights (m above the ground) between which the wall itself shows."""
     lo = 0.9
     if b.use:  # above the shop windows, awnings and parked cars
-        lo = 3.7 if b.eave_h >= 5.0 else 2.6
+        lo = 4.7 if b.eave_h >= 6.5 else 3.7 if b.eave_h >= 5.0 else 2.6
     return lo, max(b.eave_h - 0.35, lo + 0.5)
 
 
@@ -300,23 +300,31 @@ def _mode(lab: np.ndarray) -> np.ndarray:
     return near[int(near.sum(axis=1).argmax())]
 
 
-def _measure(p: StreetPhoto, img: np.ndarray, eye: np.ndarray, pts: np.ndarray):
-    """(linear colour, share) of the wall points `pts` in one photo, or None."""
+def _measure(p: StreetPhoto, img: np.ndarray, eye: np.ndarray, pts: np.ndarray,
+             above: np.ndarray):  # fmt: skip
+    """(linear colour, share) of the wall points `pts` in one photo, or None. A "wall" that
+    looks like the points `above` the eaves is the sky or a tree in front of it."""
     x, y, ok = project(p, _rays(pts, eye))
     if ok.sum() < 0.6 * len(pts):
         return None
-    lin = _linear(_pixels(img, x[ok], y[ok]))
     road = _road(p, img)
     if road is None:
         return None
     grey = float(road.mean())
-    lin = lin * np.clip(grey / np.maximum(road, 1e-4), 0.75, 1.35) * (ROAD_LIN / grey)
+    gain = np.clip(grey / np.maximum(road, 1e-4), 0.75, 1.35) * (ROAD_LIN / grey)
+    lin = _linear(_pixels(img, x[ok], y[ok])) * gain
     r, g, b = lin.T
     keep = ~((g > 1.08 * r) & (g > 1.12 * b)) & (b < 1.25 * r) & (lin.mean(axis=1) > 0.004)
     if keep.sum() < 12:
         return None
     group = _mode(_lab(lin[keep]))
-    return np.median(lin[keep][group], axis=0), float(group.sum()) / len(pts)
+    colour = np.median(lin[keep][group], axis=0)
+    x, y, ok = project(p, _rays(above, eye))
+    if ok.sum() >= 12:
+        over = _lab(_linear(_pixels(img, x[ok], y[ok])) * gain)
+        if (np.linalg.norm(over - _lab(colour), axis=1) < LIKE).mean() > 0.4:
+            return None
+    return colour, float(group.sum()) / len(pts)
 
 
 def _even_out(
@@ -372,8 +380,10 @@ def wall_colours(
         b = buildings[k]
         lo, hi = _band(b)
         pts = _grid(w.a[j], w.b[j], b.ground_y + lo, b.ground_y + hi)
+        top = b.ground_y + max(b.eave_h, hi)
+        above = _grid(w.a[j], w.b[j], top + 1.5, top + 4.5)
         eye = np.array([at[i][0], b.ground_y + EYE_M, at[i][1]])
-        m = _measure(photos[i], got[photos[i].id], eye, pts)
+        m = _measure(photos[i], got[photos[i].id], eye, pts, above)
         if m is not None and m[1] >= MIN_SHARE:
             seen.append((k, photos[i].sequence, *m))
     if not seen:

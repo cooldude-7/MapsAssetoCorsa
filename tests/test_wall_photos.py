@@ -103,6 +103,18 @@ def test_a_wall_brighter_than_any_paint_is_not_believed():
     assert 1 not in got
 
 
+def test_the_sky_where_a_wall_should_be_is_not_its_colour():
+    shops = [_shop("t:l", -9.0, 9.0)]
+    photos, at = [_photo("a", "one"), _photo("b", "one")], np.array([[-0.4, 14.0], [0.4, 14.0]])
+    wall = _picture(RED, RED)
+    wall[:200] = WHITE  # the sky, seen above the eaves
+    got = wall_colours(shops, photos, at, lambda ps: {p.id: wall for p in ps})
+    assert nearest_style(got[0].lab, tuple(RGB), RGB) == "brick_red"
+    # The building is lower than the map says, or a tree stands in front: one colour all over.
+    sky = _picture(WHITE, WHITE)
+    assert not wall_colours(shops, photos, at, lambda ps: {p.id: sky for p in ps})
+
+
 def test_no_picture_and_a_wall_behind_another_building_tell_nothing():
     front, hidden = _shop("t:f", -9.0, 9.0), _shop("t:h", -4.0, 4.0)
     hidden.ring = hidden.ring - np.array([0.0, 14.0])
