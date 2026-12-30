@@ -541,26 +541,31 @@ BANDS: tuple[tuple[str, str, int], ...] = (
 PATH_BAND = ("path", "path")  # the asphalt paths beside the roads (name, mesh material)
 
 
-def route_walks(model, section: RouteSection | None) -> list[shapely.Geometry]:
+def route_walks(model, section: RouteSection | None, keep=None) -> list[shapely.Geometry]:
     """The sidewalks and paths beside the route's own curbs, which are not in the network's
-    `urban_bands`."""
+    `urban_bands`, and the boulevard where it is paved (`keep.hard_*`, the network's masks)."""
     if section is None or len(section.urban) != len(model):
         return []
     from driftmaps.geometry.road import footprint_polygon
 
     n = len(model)
     seg = section.urban[:-1] & section.urban[1:]
-    near = np.broadcast_to(section_offsets(section.walk_w)[0][4], (n,)) + model.half_width
+    offs = section_offsets(section.walk_w)[0]
+    curb, near = (np.broadcast_to(offs[k], (n,)) + model.half_width for k in (3, 4))
     out = []
     for sgn, side in ((1.0, "left"), (-1.0, "right")):
         walk, path = getattr(section, f"walk_{side}"), getattr(section, f"path_{side}")
         on = walk | (path > 0)
         wide = path + np.where(walk, section.walk_w, 0.0)
         a = near + getattr(section, f"shift_{side}")
-        lines = [model.centre + model.left * (sgn * d)[:, None] for d in (a, a + wide)]
-        g = footprint_polygon(*(lines if sgn < 0 else lines[::-1]), seg & on[:-1] & on[1:])
-        if not g.is_empty:
-            out.append(g)
+        hard = getattr(keep, f"hard_{side}", None)
+        for lo, hi, m in ((a, a + wide, on[:-1] & on[1:]), (curb, a, hard)):
+            if m is None:
+                continue
+            lines = [model.centre + model.left * (sgn * d)[:, None] for d in (lo, hi)]
+            g = footprint_polygon(*(lines if sgn < 0 else lines[::-1]), seg & m)
+            if not g.is_empty:
+                out.append(g)
     return out
 
 

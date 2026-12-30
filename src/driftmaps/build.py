@@ -3168,7 +3168,7 @@ def _street_objects(geo: TrackGeometry, plan: FurniturePlan, surface: DrivableSu
         dense=lidar.dense if lidar is not None else None,
         medians=net.medians if net is not None else (),
         walks=walk_area(net.urban_bands if net is not None else None,
-                        route_walks(geo.model, geo.section)),
+                        route_walks(geo.model, geo.section, getattr(net, "masks", None))),
         keep_off=net.driveway_area if net is not None else None,
         junctions=net.junction_xz if net is not None else None,
         houses=[p for p in (_footprint_polygon(fp, geo.projection) for fp in (
@@ -3295,7 +3295,7 @@ def _street_trees(geo: TrackGeometry, ground, options, track_id: str, sc: _Scene
         low_leaves = sc.roadside.low_leaves(lidar.covered) if lidar is not None else None
     houses = [p for p in houses if p is not None and not p.is_empty]
     walks = walk_area(net.urban_bands if net is not None else None,
-                      route_walks(geo.model, geo.section))  # fmt: skip
+                      route_walks(geo.model, geo.section, getattr(net, "masks", None)))  # fmt: skip
     clear = options.verge_m + TREE_WALL_MARGIN_M
     sc.trees, stats = refine_trees(
         sc.trees, (sc.street or {}).get("streets", ()), surface,

@@ -409,6 +409,7 @@ def test_route_meshes_with_a_path():
     sec = RouteSection(~no, walk, no, np.full(n, 1.5), paths, model.s)
     model.shoulder = sec.width()
     masks = SimpleNamespace()  # a curbed road has no gravel, which only a masked one may lack
+    masks.hard_right = np.arange(n - 1) < 10  # a corner's boulevard is paved
     urban = build_road_meshes(model, chunk_m=50.0, section=sec, keep=masks).urban
 
     def area(key: str) -> shapely.Geometry:
@@ -425,7 +426,7 @@ def test_route_meshes_with_a_path():
     assert width(concrete, 75.5) == pytest.approx(1.5, abs=0.01)
     assert width(path, 110.5) == pytest.approx(PATH_M, abs=0.01) and width(concrete, 110.5) == 0
     # What trees and lamps keep off is what is paved there.
-    paved, off = path.union(concrete), shapely.union_all(route_walks(model, sec))
+    paved, off = path.union(concrete), shapely.union_all(route_walks(model, sec, masks))
     assert off.symmetric_difference(paved).area < 0.02 * paved.area
     everything = [area(k) for k in ("curb", "boulevard", "sidewalk", "path")]
     for x in (30.5, 59.5, 61.5, 75.5, 88.5, 89.5, 90.5, 110.5):
