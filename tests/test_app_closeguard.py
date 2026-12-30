@@ -106,6 +106,31 @@ def test_yes_keeps_building_and_says_when_the_map_is_ready(tmp_path):
     assert told == ['"Cedar Run" is ready. It is installed: look for it in Content Manager.']
 
 
+def test_continued_from_the_page_while_the_question_was_open_is_the_same_build(tmp_path):
+    app = FakeApp(tmp_path)
+    cut_off(app)
+    gate = threading.Event()
+    app.jobs.runner = lambda job: gate.wait(10) and app.unfinished.done("dm_cedar_run") or {}
+    real = app.continue_build
+    told, stopped = [], []
+
+    def ask(text):  # the user clicks Continue on the page first, then Yes here
+        real("dm_cedar_run")
+        app.continue_build = lambda track_id: (_ for _ in ()).throw(ApiError(409, "already"))
+        threading.Timer(0.2, gate.set).start()
+        return True
+
+    try:
+        closeguard.background(
+            app, lambda: stopped.append(1), ask=ask, tell=told.append,
+            sleep=lambda s: time.sleep(0.01),
+        )  # fmt: skip
+    finally:
+        gate.set()
+        app.jobs.close(5)
+    assert stopped == [1] and told == ['"Cedar Run" is ready. It is in My tracks.']
+
+
 def test_no_stops_and_the_map_is_offered_again_next_time(tmp_path):
     app = FakeApp(tmp_path)
     cut_off(app)

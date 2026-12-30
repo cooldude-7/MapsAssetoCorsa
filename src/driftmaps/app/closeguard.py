@@ -157,6 +157,10 @@ def _tell(text: str) -> None:
             pass
 
 
+def _track_id(job: Any) -> str | None:
+    return getattr(job.request, "track_id", None)
+
+
 def question(notes: list[dict], typical: str = "") -> str:
     """What the message box asks after the window was closed during a build."""
     first = notes[0]
@@ -204,7 +208,11 @@ def background(
         try:
             jobs.append((name, app.jobs.get(app.continue_build(n["track_id"])["job_id"])))
         except Exception as exc:  # e.g. its road is gone: say so below
-            lines.append(f'"{name}" could not be continued: {exc}')
+            mine = [j for j in app.jobs.active() if _track_id(j) == n["track_id"]]
+            if mine:  # continued from the page while the question was open: the same build
+                jobs.append((name, mine[0]))
+            else:
+                lines.append(f'"{name}" could not be continued: {exc}')
     while any(j is not None and j.snapshot()["state"] in ("queued", "running") for _, j in jobs):
         sleep(1.0)
     for name, job in jobs:
