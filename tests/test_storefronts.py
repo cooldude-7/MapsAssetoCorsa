@@ -275,3 +275,15 @@ def test_a_roof_away_from_any_fuel_station_is_a_shelter_without_pumps():
     assert b.eave_h < 4.0 and b.canopy.deck_m < DECK_M
     near = _place([roof], shops=[(np.array([0.0, 60.0]), {"amenity": "fuel"})])["t:roof"]
     assert len(near.canopy.pumps) >= 1 and near.eave_h >= 4.9
+
+
+def test_a_two_storey_shop_has_brick_and_windows_upstairs():
+    from driftmaps.ac.building_textures import WINDOWED
+
+    tags = {"building": "retail"}
+    for k in range(12):
+        row = _place([_fp(f"t:r{k}", _rect(-8, 30, 16, 20), tags, peak_m=7.5)])[f"t:r{k}"]
+        assert row.wall_style in WINDOWED and row.ground_style == "storefront"
+    low = {_place([_fp(f"t:l{k}", _rect(-8, 30, 16, 20), tags, peak_m=5.0)])[f"t:l{k}"].wall_style
+           for k in range(30)}  # fmt: skip
+    assert low & {"eifs_light", "eifs_tan"}  # single-storey plazas keep their plain fronts

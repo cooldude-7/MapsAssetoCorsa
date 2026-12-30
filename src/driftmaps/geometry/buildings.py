@@ -28,6 +28,10 @@ builders' buildings.md (2026-10-16: sources, conflation, heights, typical Ontari
    footprint is a house, or commercial when its roof is flat, and in a dense town a long,
    house-deep one (>= 18 m by 7-16 m, >= 180 m2) a townhouse row; only an OSM-tagged barn
    stays a barn.
+   **Stores** (`shops`, `areas`, `lots`): an untyped footprint with a mapped shop, eating
+   place or fuel station in it, or on retail land, is a store (commercial, flat roof with a
+   parapet, storefront towards its parking lot), not a house; `geometry.storefronts` adds its
+   sign bands, piers and rooftop units. A `building=roof` is a canopy on columns.
 4. Heights, the first that applies (buildings.md §4):
    - **point cloud** (`place_buildings(roof_fit=...)`, `geometry.lidar_detail`): a roof fitted
      to the lidar points inside the footprint, when the fit is clear, sets the shape, the ridge
@@ -429,6 +433,12 @@ _USE_WALLS: dict[str, tuple[tuple[str, float], ...]] = {
                    ("steel_white", 15)),
     **USE_WALLS,  # hospitals, schools, offices, apartments ... (geometry.building_colours)
 }  # fmt: skip
+# A shop of two storeys or more that is no big box (a main street's row, a plaza's two-storey
+# block): offices or flats upstairs, so brick with windows over the storefront. ASSUMED mix.
+_SHOP_ROW_WALLS = (("brick_red", 28), ("brick_buff", 20), ("brick_brown", 16), ("brick_tan", 16),
+                   ("brick_grey", 10), ("brick_pale_red", 10))  # fmt: skip
+_SHOP_ROW_EAVE_M = 6.5
+_SHOP_ROW_MAX_M2 = 1500.0
 _USE_GROUND = {"retail": "storefront", "industrial": "loading_docks"}
 # Stores (`place_buildings(shops=...)`): an untyped footprint with a shop in it or on retail
 # land. Below `_STORE_MIN_M2` it is a bin enclosure or a shed; a shop point alone makes a
@@ -1109,7 +1119,10 @@ def _styles(
     uw, ur = _u01(seed, fp.id, "wall"), _u01(seed, fp.id, "roofstyle")
     if use in _USE_WALLS:
         roof_style = "flat_membrane" if roof == ROOF_FLAT else _pick(_BARN_ROOFS[:2], ur)
-        return large_wall(use, fp.tags, fp.id, eave_h, _USE_WALLS[use]), roof_style
+        table = _USE_WALLS[use]
+        if use == "retail" and eave_h >= _SHOP_ROW_EAVE_M and area < _SHOP_ROW_MAX_M2:
+            table = _SHOP_ROW_WALLS  # rooms over the shop: brick with windows upstairs
+        return large_wall(use, fp.tags, fp.id, eave_h, table), roof_style
     walls, roofs = {
         "commercial": (_COMMERCIAL_WALLS, None),
         "barn": (_BARN_WALLS, _BARN_ROOFS),
