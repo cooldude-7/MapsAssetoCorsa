@@ -119,6 +119,25 @@ def test_a_double_yellow_line_meets_a_single_one():
     assert all(np.abs(np.diff(p.offset))[p.keep].max() < 0.1 for p in out)
 
 
+def test_a_double_yellow_line_goes_on_as_the_next_one():
+    lines = [white(at, solid(0, 150), "yellow") for at in (-0.12, 0.12)]
+    lines += [white(at, solid(150, 300), "yellow") for at in (-0.02, 0.22)]
+    lines += [white(-1.5, dashes(152, 300))]  # beside it, not between
+    out = [p for p in tidy(lines, oneway=0) if p.colour == "yellow"]
+    end = sorted(float(p.offset[150]) for p in out if p.keep[100])
+    start = sorted(float(p.offset[150]) for p in out if p.keep[200])
+    assert np.allclose(end, start, atol=0.02) and np.allclose(np.diff(end), 0.24, atol=0.02)
+
+
+def test_a_double_yellow_line_meets_a_single_one_beside_a_lane_line():
+    pair = [white(at, solid(0, 145), "yellow") for at in (-0.12, 0.12)]
+    lane = white(1.8, dashes(148, 300))  # nearer than the yellow line, on the other side
+    out = tidy([*pair, white(-2.0, solid(148, 300), "yellow"), lane], oneway=0)
+    yellow = [p for p in out if p.colour == "yellow"]
+    ends = [p.offset[145] for p in yellow if p.keep[100]]
+    assert abs(np.mean(ends) - next(p.offset[148] for p in yellow if p.keep[200])) < 0.1
+
+
 def test_no_white_line_right_beside_the_yellow_one():
     yellow = white(1.7, solid(0, 300), "yellow")
     lane = white(2.4, solid(200, 215))  # 0.7 m: no lane fits between the two
