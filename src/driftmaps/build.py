@@ -288,6 +288,7 @@ from driftmaps.geometry.driveway_clearance import (
     free_spot,
     on_driveway,
 )
+from driftmaps.geometry.fuel_canopies import split_canopies
 from driftmaps.geometry.furniture import (
     FurnitureMesh,
     FurnitureOptions,
@@ -2955,6 +2956,11 @@ def _buildings(
 
     landcover = _landcover_fn(geo, options)
     paved = sc.network.paved if sc.network is not None else None
+    footprints = split_canopies(  # hook: geometry.fuel_canopies
+        res.footprints, [p for p, t in shops if t.get("amenity") == "fuel"],
+        lambda ll: _xz(geo.projection, ll),
+        lambda xz: np.stack(geo.projection.to_lonlat(xz[:, 0], -xz[:, 1]), axis=1),
+        canopy, aerial)  # fmt: skip
 
     sc.wall_px = detail_levels.wall_texture_px(options.detail)
 
@@ -2971,7 +2977,7 @@ def _buildings(
 
     def place(c: CanopyFn | None) -> list[Building]:
         return place_buildings(
-            res.footprints, geo.projection, geo.near_model, ground,
+            footprints, geo.projection, geo.near_model, ground,
             corridor=corridor, canopy=c, seed=track_id, roads=roads, landcover=landcover,
             paved=paved, report=sc.building_report, areas=areas, local_roads=local,
             roof_fit=roof_fit, options=b_opts,
@@ -2986,7 +2992,7 @@ def _buildings(
         warnings.warn(f"lidar unavailable for building heights ({_short(e)})", stacklevel=2)
         sc.buildings = place(None)
     if sc.buildings:
-        lines = res.attributions_for({b.id for b in sc.buildings})
+        lines = res.attributions_for({b.id.removesuffix(":canopy") for b in sc.buildings})
         sc.attributions += [a for a in lines if a not in sc.attributions]
 
 
