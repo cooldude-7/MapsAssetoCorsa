@@ -182,7 +182,7 @@ def step_faces(
 
 def terrain_patches(
     hole: shapely.Geometry, points: np.ndarray, heights: np.ndarray, removed: np.ndarray,
-    edge: np.ndarray,
+    edge: np.ndarray, outline: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:  # fmt: skip
     """The ground missing round the roads: the `removed` triangles (over `points` (M, 2) with
     `heights`) lay partly on the area the road meshes cover (`hole`), and this is the rest of
@@ -190,7 +190,8 @@ def terrain_patches(
     road or a sliver of sky. `edge` (M,): the points on the outline.
 
     Returns (new points (K, 2), their heights, triangles (T, 3)); the triangles index the
-    old points and, from M on, the new ones."""
+    old points and, from M on, the new ones. `outline` (K, 3): more points of the outline
+    with their heights (x, y, z), where it has none of `points` (the end of a bridge)."""
     if hole.is_empty or not len(removed):
         return None
     lost = shapely.polygons(points[removed])
@@ -209,10 +210,14 @@ def terrain_patches(
     new, inv = np.unique(np.round(xz[fresh], 4), axis=0, return_inverse=True)
     index[fresh] = len(points) + inv.reshape(-1)
     known = np.flatnonzero(edge) if edge.any() else used
-    d, i = cKDTree(points[known]).query(new, k=min(2, len(known)))
+    at, at_y = points[known], heights[known]
+    if outline is not None and len(outline):
+        at = np.concatenate([at, outline[:, [0, 2]]])
+        at_y = np.concatenate([at_y, outline[:, 1]])
+    d, i = cKDTree(at).query(new, k=min(2, len(at)))
     d, i = d.reshape(len(new), -1), i.reshape(len(new), -1)
     w = 1.0 / np.maximum(d, 1e-4)
-    y = (heights[known[i]] * w).sum(axis=1) / w.sum(axis=1)
+    y = (at_y[i] * w).sum(axis=1) / w.sum(axis=1)
     tris = index.reshape(-1, 3)
     ok = (tris[:, 0] != tris[:, 1]) & (tris[:, 1] != tris[:, 2]) & (tris[:, 0] != tris[:, 2])
     return new, y, tris[ok]
