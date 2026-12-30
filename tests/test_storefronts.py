@@ -354,3 +354,14 @@ def test_piers_stop_at_the_shop_floor_of_a_tall_store():
 
     assert pier_top(6.0) > 5.0
     assert pier_top(12.0) < 4.0
+
+
+def test_a_building_reaching_a_little_into_the_street_is_trimmed_not_lost():
+    # The drivable edge is at z = 4: a small house 0.6 m into it, one half on the road.
+    near, on = _rect(-6, 3.4, 12, 10), _rect(40, -4, 12, 12)
+    around = [_fp(f"t:{i}", _rect(-150 + 14 * i, 40, 10, 9), peak_m=7.0) for i in range(20)]
+    got = _place([_fp("t:near", near, peak_m=7.0), _fp("t:on", on, peak_m=7.0), *around])
+    assert "t:on" not in got
+    ring = got["t:near"].ring
+    assert ring[:, 1].min() >= 4.0 + BuildingOptions().town_clearance_m - 1e-6
+    assert shapely.Polygon(ring).area > 0.75 * 120.0

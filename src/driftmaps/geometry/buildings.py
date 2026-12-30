@@ -514,12 +514,14 @@ class BuildingOptions:
     max_area_m2: float = 250_000.0
     # Landmarks (`_landmark`): OSM institutional / commercial / industrial buildings, named
     # buildings of at least `landmark_named_m2`, and any footprint of `landmark_area_m2`,
-    # placed whatever the budget; where one overlaps the road or a paved side road it is cut
-    # back (when at least `landmark_keep` of it remains) instead of dropped.
+    # placed whatever the budget. Where one overlaps the road or a paved side road it is cut
+    # back (when at least `landmark_keep` of it remains) instead of dropped; so is any other
+    # building of `trim_min_m2` in a town.
     landmark_min_m2: float = 400.0
     landmark_named_m2: float = 1000.0
     landmark_area_m2: float = 5000.0
     landmark_keep: float = 0.75
+    trim_min_m2: float = 40.0
     max_buildings: int = 6000  # hard cap (nearest first); the byte budget usually binds first
     # Context (`_town_context`): footprints of `min_neighbour_m2` or more within
     # `context_radius_m`; a town from `town_neighbours` (mostly not barn-sized, with some urban
@@ -1615,7 +1617,7 @@ def place_buildings(
         return d_c, d_c - float(outer[j])
 
     def route_cut(poly: shapely.Polygon, clear: float) -> shapely.Polygon | None:
-        """A landmark cut back to `clear` beyond the route's drivable edge (None: too much)."""
+        """A building cut back to `clear` beyond the route's drivable edge (None: too much)."""
         x0, z0, x1, z1 = poly.bounds
         reach = 0.5 * math.hypot(x1 - x0, z1 - z0) + float(np.max(outer)) + clear + 5.0
         c = poly.centroid
@@ -1624,8 +1626,13 @@ def place_buildings(
             return poly
         js = np.asarray(sorted(js))
         pts = shapely.points(tree.data[js])
-        road = shapely.union_all(shapely.buffer(pts, outer[js] + clear, quad_segs=4))
-        return _clip_off(poly, road, o.landmark_keep)
+        # The discs are scalloped between the stations: a little more, until it really is clear.
+        for more in (0.05, 0.3, 0.8):
+            road = shapely.union_all(shapely.buffer(pts, outer[js] + clear + more, quad_segs=8))
+            cut = _clip_off(poly, road, o.landmark_keep)
+            if cut is None or edge_distance(cut)[1] >= clear:
+                return cut
+        return None
 
     shop_pts = [(np.asarray(p, np.float64).reshape(2), t) for p, t in shops or ()]
     shop_tree = cKDTree(np.array([p for p, _ in shop_pts])) if shop_pts else None
@@ -1687,7 +1694,8 @@ def place_buildings(
         ):
             rep["far"] += 1
             continue
-        if d_edge < min(o.clearance_m, o.town_clearance_m) and lm:
+        # Our road may be drawn a little wide, or the footprint a little off: trimmed, not lost.
+        if d_edge < min(o.clearance_m, o.town_clearance_m) and (lm or poly.area >= o.trim_min_m2):
             cut = route_cut(poly, o.town_clearance_m)
             if cut is not None:
                 poly = cut
@@ -1704,7 +1712,7 @@ def place_buildings(
             cand.append((d_edge, fp, poly, int(ctx), lm))  # lanes run under a canopy
             continue
         if ctx >= 1 or urban >= o.urban_clearance:
-            if lm and paved_out is not None:
+            if (lm or poly.area >= o.trim_min_m2) and paved_out is not None:
                 cut = _clip_off(poly, paved_out, o.landmark_keep)  # a lane under its canopy
                 poly = cut if cut is not None else poly
             if d_edge < o.town_clearance_m - 1e-6 or (
