@@ -221,6 +221,35 @@ def test_shores_go_by_the_map(plan):
     assert not ((c[:, 0] > 105) & (c[:, 0] < 145) & (c[:, 2] > 110)).any()  # none on the quay
 
 
+def test_a_straight_sharp_edge_in_the_photo_is_a_wall(plan):
+    """Concrete to the water's edge west of x = -80, armour stone east of it, whatever the map
+    says there; the lawn on the river stays a bank."""
+
+    class Photo:
+        def sample_at(self, xz, res):
+            x, z = np.asarray(xz, float).T
+            ragged = np.where(x < -80, 0.0, 1.6 * np.sin(x * 2.3) + 1.2 * np.sin(x * 5.1))
+            wet = (z > LAKE_Z + ragged) | (np.abs(x - RIVER_X) < 10)
+            out = np.where(wet[:, None], (50.0, 55.0, 45.0, 30.0), (150.0, 148.0, 140.0, 160.0))
+            lawn = ~wet & (np.abs(x - RIVER_X) < 30)
+            out[lawn] = (70.0, 110.0, 60.0, 190.0)
+            return out
+
+        def square(self, x0, z0, size, px):
+            g = (np.arange(px) + 0.5) * size / px
+            gx, gz = np.meshgrid(x0 + g, z0 + g)
+            v = self.sample_at(np.stack([gx.ravel(), gz.ravel()], axis=1), 0.25)
+            return v.reshape(px, px, 4).astype(np.uint8)
+
+    s = shores.trace_shores(plan, shapely.LineString(ROUTE), Photo())
+    kind = np.array(shores.KINDS)[s.kind]
+    lake = np.abs(s.xz[:, 1] - LAKE_Z) < 0.5
+    assert (kind[lake & (s.xz[:, 0] > -190) & (s.xz[:, 0] < -95)] == "wall").all()
+    assert not (kind[lake & (s.xz[:, 0] > -65) & (s.xz[:, 0] < 90)] == "wall").any()
+    river = (np.abs(s.xz[:, 0] - RIVER_X) < 11) & (s.xz[:, 1] < 90) & (s.xz[:, 1] > -150)
+    assert river.sum() > 20 and (kind[river] == "bank").all()
+
+
 def test_no_water_changes_nothing():
     empty = plan_water(gw.OsmWater(), PROJ, _ground, ROUTE)
     assert len(empty) == 0 and np.isnan(empty.level_at([[0.0, 0.0]])).all()

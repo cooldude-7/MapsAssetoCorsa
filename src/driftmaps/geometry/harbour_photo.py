@@ -313,7 +313,7 @@ def _clear(bar: Bar, tiles: list[tuple]) -> float:
         return px[c[:, 1], c[:, 0]].astype(np.float32)
 
     def noise(v: np.ndarray) -> np.ndarray:
-        return np.diff(np.percentile(v, (20, 80), axis=0), axis=0)[0] / 1.68
+        return 1.48 * np.median(np.abs(v - np.median(v, axis=0)), axis=0)
 
     inside = at(np.linspace(-1, 1, 5) * max(bar.width / 2 - 0.3, 0.05))
     if not len(inside):

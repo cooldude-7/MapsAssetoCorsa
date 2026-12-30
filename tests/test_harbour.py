@@ -348,8 +348,8 @@ def test_sun_glitter_is_no_dock_and_a_path_no_boat():
             r = size / px
             gx, gz = np.meshgrid(x0 + (np.arange(px) + 0.5) * r, z0 + (np.arange(px) + 0.5) * r)
             k = np.random.default_rng(int(abs(x0) + 7 * abs(z0)))
-            waves = (gz > 95) & (k.random((px, px)) < 0.4)
-            img[waves] = (150, 150, 140, 140)
+            light = k.gamma(1.2, 45.0, (px, px, 1))  # every wave another brightness
+            img = np.where((gz > 95)[..., None], np.minimum(img + light, 255), img)
             img[(np.abs(gz - 28) < 1.2) & (gx > 0)] = (200, 196, 188, 205)  # a pale footpath
             return img.astype(np.uint8)
 
