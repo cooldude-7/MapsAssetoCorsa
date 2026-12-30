@@ -95,6 +95,14 @@ def test_a_wall_the_map_describes_keeps_its_style():
     assert paint_walls([shop], got, RGB)["changed"] == 0 and shop.wall_style == "brick_buff"
 
 
+def test_a_wall_brighter_than_any_paint_is_not_believed():
+    shops = [_shop("t:l", -9.0, -0.5), _shop("t:r", 0.5, 9.0)]
+    photos, at = [_photo("a", "one"), _photo("b", "one")], np.array([[-0.4, 0.0], [0.4, 0.0]])
+    pic = _picture((60, 60, 60), (250, 250, 250), road=50.0)  # against the light
+    got = wall_colours(shops, photos, at, lambda ps: {p.id: pic for p in ps})
+    assert 1 not in got
+
+
 def test_no_picture_and_a_wall_behind_another_building_tell_nothing():
     front, hidden = _shop("t:f", -9.0, 9.0), _shop("t:h", -4.0, 4.0)
     hidden.ring = hidden.ring - np.array([0.0, 14.0])

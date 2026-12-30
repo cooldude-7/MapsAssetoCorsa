@@ -41,7 +41,7 @@ log = logging.getLogger(__name__)
 
 __all__ = ["WallColour", "paint_walls", "pick_points", "to_lab", "wall_colours"]
 
-REACH_M = (4.0, 42.0)
+REACH_M = (4.0, 60.0)
 EYE_M = 1.7
 MIN_WALL_M = 3.0
 SLANT = 0.22  # cosine between the wall's normal and the line of sight at least this
@@ -50,6 +50,7 @@ MAX_ASK = 3000  # cameras asked for
 MAX_PHOTOS = 220  # photos downloaded
 NU, NV = 14, 12  # sample points along and up a wall
 ROAD_LIN = 0.19  # the asphalt's linear grey: sRGB 120
+PLAUSIBLE_L = (15.0, 96.0)  # lighter or darker than any wall: the road misled us
 LIKE = 9.0  # Lab distance within which two pixels are the same paint
 AGREE = 15.0
 MIN_SHARE = 0.2
@@ -379,7 +380,8 @@ def wall_colours(
         return {}
     found: dict[int, list[tuple[np.ndarray, float]]] = {}
     for k, lab, share in _even_out(seen):
-        found.setdefault(k, []).append((lab, share))
+        if PLAUSIBLE_L[0] <= lab[0] <= PLAUSIBLE_L[1]:
+            found.setdefault(k, []).append((lab, share))
     out: dict[int, WallColour] = {}
     for k, ms in found.items():
         labs = np.array([m[0] for m in ms])
