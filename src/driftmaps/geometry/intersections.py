@@ -658,6 +658,8 @@ def lay_out(
             photo = seen(arm)
             if photo is not None:
                 kind = photo[0]
+        if sure == "zebra" and x.kind == "signal":
+            sure = "ladder"  # mappers call both styles that; at signals bars have border lines
         if sure is not None and not arm.link:  # the map names the pattern itself
             kind = sure
         t_stop = arm.clear_t + STOP_BAR_SETBACK_M

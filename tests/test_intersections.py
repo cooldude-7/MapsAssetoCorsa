@@ -394,6 +394,8 @@ def _crossed(tags):
 def test_all_crosswalks_of_a_signal_take_the_one_pattern_the_map_names():
     assert {a.crosswalk for a in _crossed({"crossing:markings": "lines"}).arms} == {"lines"}
     assert {a.crosswalk for a in _crossed({"crossing:markings": "ladder"}).arms} == {"ladder"}
+    # Mappers call bars with and without border lines a zebra: at signals they have them.
+    assert {a.crosswalk for a in _crossed({"crossing:markings": "zebra"}).arms} == {"ladder"}
 
 
 def test_a_street_that_rejoins_its_own_one_way_piece_has_no_control():

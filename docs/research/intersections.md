@@ -61,7 +61,7 @@ same signs and lines on every leg (`intersections.decide_control`):
 | Private or commercial entrance, a road that only divides, a window street (a loop of up to 160 m off a road and back onto it under the same name) | nothing, unless a sign is mapped | **ASSUMED** (aerial photos show no line on them) |
 | A street that only meets a one-way piece of itself (the far side of an island) | nothing, unless a sign is mapped; no ONE WAY or DO NOT ENTER where the one-way pieces are under 120 m together | **ASSUMED** |
 | A road that divides 15 m or more before a crossing | it divides outside the intersection: crosswalk and stop line lie between the two; a signal mapped at the split (within 60 m) is the crossing's | **ASSUMED** |
-| Crosswalk pattern at signals | the one the map names (`crossing:markings`), else the photographed one, else that of the intersection's other crosswalks, else a ladder | **ASSUMED** (a town paints one intersection alike) |
+| Crosswalk pattern at signals | the one the map names (`crossing:markings`; its "zebra" is a ladder here: mappers call both that), else the photographed one, else that of the intersection's other crosswalks, else a ladder | **ASSUMED** (a town paints one intersection alike) |
 | Turn lane mapped as its own way beside its road | part of that road's leg | – |
 | ONE WAY and DO NOT ENTER at a divided road | only where the carriageways are 9 m (30 ft) apart or more; KEEP RIGHT on every median nose | MUTCD 2009 §2B.40; **ASSUMED** for Ontario |
 
