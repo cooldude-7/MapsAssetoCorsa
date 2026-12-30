@@ -365,6 +365,7 @@ def test_a_large_nameless_block_four_storeys_high_is_no_house():
     assert _by_roof(fp, 600.0, True, flat, o).kind == "apartments"
     assert _by_roof(fp, 600.0, True, np.full(200, 9.0), o).kind == "apartments"  # a flat top
     assert _by_roof(fp, 600.0, True, gable, o) is fp  # a big house
+    assert _by_roof(fp, 600.0, True, np.full(200, 6.5), o).roof_shape == "flat"
     assert _by_roof(fp, 600.0, False, flat, o) is fp  # in the country: a barn or silo
     assert _by_roof(fp, 200.0, True, flat, o) is fp
     club = _fp("t:2", _rect(0, 40, 30, 20), {"name": "Old Mill Club"})

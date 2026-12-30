@@ -453,6 +453,7 @@ _STORE_SOFT_M2 = 400.0
 _STORE_TOWER_M = 14.0
 _BY_SHOPS = "driftmaps:by_shops"  # a tag: typed from the shops in it (`as_store`)
 _FLATS_M, _FLAT_BLOCK_M, _BLOCK_MIN_M2 = 11.0, 8.5, 350.0  # `_by_roof`
+_LEVEL_M = 2.0  # a roof whose lidar heights lie this close together (p10 to p90) is flat
 _SHELTER_MAX_M2 = 80.0  # an untyped building this small inside a parking lot is a shelter
 _CANOPY_TOP_M = 5.4  # a fuel canopy's deck top without a measured height (4.5 m clear)
 _FUEL_NEAR_M = 40.0  # a roof this close to a fuel station's point is its canopy, with pumps
@@ -1123,8 +1124,11 @@ def _by_roof(
     p10, med, p75, p90 = np.percentile(v, (10, 50, 75, 90))
     if ours:
         kind = "apartments" if p75 >= _FLATS_M else "retail"
-    elif med >= _FLATS_M or (med >= _FLAT_BLOCK_M and p90 - p10 <= 2.0):
+    elif med >= _FLATS_M or (med >= _FLAT_BLOCK_M and p90 - p10 <= _LEVEL_M):
         kind = "apartments"
+    elif p90 - p10 <= _LEVEL_M and area >= 400.0 and not fp.roof_shape:
+        # As big and as level as that is no gable, whatever one mast on it measures.
+        return dataclasses.replace(fp, tags={**fp.tags, "roof:shape": "flat"})
     else:
         return fp
     return fp if kind == fp.kind else dataclasses.replace(fp, tags={**fp.tags, "building": kind})

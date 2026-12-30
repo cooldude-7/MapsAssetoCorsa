@@ -151,9 +151,12 @@ def _fronts(b: Building, q: _Quads) -> None:
     for i in sorted({u[0] for u in units}):
         d = ring[(i + 1) % len(ring)] - ring[i]
         length = float(np.linalg.norm(d))
+        right = d / length
+        n = np.array([-right[1], right[0]])
         if b.wall_style not in WINDOWED or own_windows(b, length):
-            right = d / length
-            _upstairs(b, ring[i], right, np.array([-right[1], right[0]]), length, q, kind)
+            _upstairs(b, ring[i], right, n, length, q, kind)
+        elif b.wall_u0 is not None and len(b.wall_u0) == len(ring):
+            _over_windows(b, i, right, n, length, q, "wide" if kind == "sash" else "wide_dark")
 
 
 def _awning(q: _Quads, c, right, n, w: float, y: float, cell: str) -> None:
@@ -333,6 +336,21 @@ def _upstairs(b: Building, a, right, n, length: float, q: _Quads, kind: str | No
         for k in range(m):
             c = a + (0.5 * length + (k - 0.5 * (m - 1)) * pitch) * right
             q.wall(c, right, n, w * tall / h, y, y + tall, cell, 0.04)
+
+
+def _over_windows(b: Building, i: int, right, n, length: float, q: _Quads, cell: str) -> None:
+    """A long front: large windows over the band's own, one per period, which they cover."""
+    from driftmaps.geometry.buildings import _floors
+
+    ys = [float(v) for v in _floors(b)]
+    first = (0.5 * WINDOW_PERIOD_M - b.wall_u0[i]) % WINDOW_PERIOD_M
+    for s in np.arange(first, length - 1.15, WINDOW_PERIOD_M):
+        if s < 1.15:
+            continue
+        for lo, hi in zip(ys[:-1], ys[1:], strict=True):
+            if lo >= b.ground_y + GROUND_STOREY_M - 0.1:
+                q.wall(b.ring[i] + s * right, right, n, 2.2, lo + 0.25 * (hi - lo),
+                       lo + 0.79 * (hi - lo), cell, 0.04)  # fmt: skip
 
 
 def facade_mesh(buildings: Sequence[Building], every: Sequence[Building] | None = None):
