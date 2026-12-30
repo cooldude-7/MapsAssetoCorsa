@@ -231,6 +231,7 @@ from driftmaps.geo.roadside_osm import RoadsideOsm, fetch_roadside_osm
 from driftmaps.geo.router import Continuation, Route, route_continuations, route_text
 from driftmaps.geo.sidewalks import SIDEWALK_SOURCES, fetch_sidewalks
 from driftmaps.geo.street_features import StreetFeatures, fetch_street_features
+from driftmaps.geo.water import OsmWater, WaterUnavailable, fetch_water
 from driftmaps.geometry import parked_cars  # hook: parked cars
 from driftmaps.geometry.aerial_ground import (
     DETAIL_M as AERIAL_DETAIL_M,
@@ -407,6 +408,7 @@ from driftmaps.geometry.warrants import (
     warrant_inputs,
     warrant_spans,
 )
+from driftmaps.geometry.water import WaterPlan, plan_water
 from driftmaps.graphics import csp
 from driftmaps.graphics.csp import summary as graphics_summary
 from driftmaps.parallel import on_threads
@@ -601,6 +603,7 @@ class BuildOptions:
     # OSM data (None: fetched from Overpass, failing soft).
     places: bool = True
     place_options: PlaceOptions = field(default_factory=PlaceOptions)
+    osm_water: OsmWater | None = None  # hook: the water map data (geo.water)
     osm_places: Places | None = None
     # Fences, long grass, wood edges, tree lines and boxes beside the road
     # (geometry.roadside). `roadside_osm`: the OSM data (None: fetched, failing soft).
@@ -1932,6 +1935,7 @@ class _Scenery:
     aerial: dict[str, object] = field(default_factory=dict)  # its stats
     lidar: dict[str, object] = field(default_factory=dict)  # lidar detail stats
     places: PlacesBuild | None = field(default=None, repr=False)  # recognized places
+    water: WaterPlan = field(default_factory=WaterPlan, repr=False)  # geometry.water
     look: SurfaceLook | None = field(default=None, repr=False)  # geometry.surface_look
     details: DetailScene | None = field(default=None, repr=False)  # detailed models
     wall_px: int = 1024  # the houses' texture (driftmaps.detail)
@@ -3099,6 +3103,38 @@ def _places_osm(geo: TrackGeometry, options: BuildOptions) -> Places | None:
         return None
 
 
+def _water_plan(geo: TrackGeometry, options: BuildOptions, height_fn, aerial,
+                places: Places | None) -> WaterPlan:  # fmt: skip
+    """Where the water near the route is and how high it stands (`geometry.water`; failing
+    soft: without its own map data, the ponds and lakes among the places). `height_fn` is the
+    terrain's (`build_terrain`): the ground before the road is cut into it."""
+    if not (options.places and options.place_options.water):
+        return WaterPlan()
+    osm = options.osm_water
+    if osm is None and options.osm_places is None:
+        try:
+            osm = fetch_water(_route_lonlat(geo), cache_dir=options.cache_dir,
+                              offline=options.offline)  # fmt: skip
+        except (WaterUnavailable, *_DATA_ERRORS) as e:
+            warnings.warn(f"OSM rivers and shores unavailable ({_short(e)}); only ponds and lakes "
+                          "are built", stacklevel=2)  # fmt: skip
+    if osm is None:
+        osm = OsmWater(areas=tuple(a for a in (places.areas if places is not None else ())
+                                   if a.kind == "water"))  # fmt: skip
+    route = geo.near_model.centre[:, [0, 2]]
+    tree = cKDTree(route)
+
+    def height(xz: np.ndarray) -> np.ndarray:
+        out = np.full(len(xz), np.nan)
+        far = tree.query(xz)[0] > options.terrain.near_m
+        for sel in (~far, far):
+            if sel.any():
+                out[sel] = height_fn(xz[sel], bool(far[sel][0]))
+        return out
+
+    return plan_water(osm, geo.projection, height, route, aerial)
+
+
 def _places(
     geo, terrain, ground, osm: Places, aerial, walks, lot_ids, options, sc, tick=None
 ) -> PlacesBuild:
@@ -3996,6 +4032,9 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         )
         if area is not None:
             ground_args = area.terrain(net, roads.left_outer, roads.right_outer, terrain_fn)
+        # Hook: water (geometry.water): where it is and how high, before anything is placed.
+        places_osm = _places_osm(geo, options)
+        water = _water_plan(geo, options, ground_args[3], aerial, places_osm)
         terrain = build_terrain(*ground_args)
         corridor = corridor_polygon(m, m.outer + options.verge_m)
         fine_zone = None
@@ -4004,7 +4043,6 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             corridor = shapely.union(corridor, net.corridor(options.verge_m))
         # Recognized places: their OSM data; the parking lots touching the drivable corridor
         # join the hidden walls' corridor (geometry.places.drivable_corridor).
-        places_osm = _places_osm(geo, options)
         wall_corridor, lot_ids = corridor, frozenset()
         if places_osm is not None and options.place_options.drivable_lots:
             wall_corridor, lot_ids = drivable_corridor(
@@ -4030,6 +4068,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         # Scenery (scenery.md §7): bridges first (they may lower the terrain under a deck).
         progress("Adding bridges, walls and guardrails", 0.45)
         sc = _Scenery()
+        sc.water = water
         sc.attributions += walk_credits
         terrain = _bridges(geo, terrain, options, road_height, sc,
                            net.decks if net is not None else ())  # fmt: skip
