@@ -297,3 +297,16 @@ def test_a_church_is_not_as_tall_as_its_steeple():
         return got[1] + got[2]
 
     assert top({"building": "church"}) < 13.0 < 20.0 < top({"building": "yes", "office": "yes"})
+
+
+def test_track_lies_above_a_bump_between_its_stations():
+    from driftmaps.geometry.railway import lay_track
+
+    xz = np.stack([np.linspace(0.0, 100.0, 11), np.zeros(11)], 1)
+
+    def ground(p):
+        return 0.8 * np.exp(-(((p[:, 0] - 52.5) / 1.5) ** 2))
+
+    t = lay_track(xz, np.zeros(10, bool), ground, ground, shapely.Polygon(), None)
+    at = np.linspace(45.0, 60.0, 61)
+    assert (np.interp(at, t.s, t.y) > ground(np.stack([at, 0 * at], 1))).all()

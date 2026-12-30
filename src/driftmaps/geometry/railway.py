@@ -31,6 +31,7 @@ GAUGE_M = 1.435
 SMOOTH_M = 40.0  # the profile's smoothing
 BALLAST_M = 0.35  # sleepers' top above the ground
 RAIL_H, RAIL_W = 0.16, 0.075
+CORNER_M = 9.0  # no tree this close to a crossing (beyond the tracks)
 CLEAR_M = 4.6  # least room under a railway bridge
 LEVEL_M = 1.2  # a track closer to the road's height than this crosses it at grade
 MAIN_ROAD_M = 7.4  # an untagged crossing on a road this wide has lights
@@ -79,11 +80,14 @@ def _unit(d: np.ndarray) -> np.ndarray:
 
 
 def _ground_across(xz: np.ndarray, ground: Heights) -> tuple[np.ndarray, np.ndarray]:
-    """The mean and the highest ground across the track at each station."""
+    """The mean ground across the track at each station, and the highest up to half way to the
+    next stations."""
     d = np.gradient(xz, axis=0)
-    n = np.stack([-d[:, 1], d[:, 0]], 1) / np.maximum(np.hypot(*d.T), 1e-9)[:, None]
-    g = np.stack([ground(xz + n * o) for o in (-1.7, 0.0, 1.7)], 1)
-    return np.nanmean(g, axis=1), np.nanmax(g, axis=1)
+    d = d / np.maximum(np.hypot(*d.T), 1e-9)[:, None]
+    n = np.stack([-d[:, 1], d[:, 0]], 1)
+    g = np.stack([np.stack([ground(xz + n * o + d * a) for o in (-1.7, 0.0, 1.7)], 1)
+                  for a in (0.0, -STEP_M / 2, STEP_M / 2)])  # fmt: skip
+    return np.nanmean(g[0], axis=1), np.nanmax(g, axis=(0, 2))
 
 
 def join_ways(ways: Sequence[tuple[np.ndarray, bool, tuple[int, ...]]]) -> list[tuple]:
@@ -169,7 +173,7 @@ def lay_track(xz: np.ndarray, bridge: np.ndarray, ground: Heights, road_y: Heigh
         w = np.clip(k[0] / 30.0, 0.0, 1.0)
         w = w * w * (3 - 2 * w)
         y = np.where(road, 0.0, w * y + (1 - w) * h[k[1]])
-        y = np.where(ok & ~road & (k[0] > 2.0), np.maximum(y, top + 0.04), y)
+        y = np.where(ok & ~road & (k[0] > 2.0), np.maximum(y, top + 0.06), y)
         y[road] = h
     for i, j in _runs(deck):
         a, b = max(i - 1, 0), min(j, len(s) - 1)
@@ -499,4 +503,6 @@ def build_railways(
         out.area = shapely.union_all([shapely.LineString(t.xz).buffer(3.6) for t in out.tracks])
         for x in find_crossings(nodes, out.tracks, paved, centres):
             dress_crossing(kit, x, out.tracks, hard, paved, ground, road_y, out.count)
+            # Railways keep the corners of a crossing open: masts and lights are seen.
+            out.area = out.area.union(shapely.Point(x.xz).buffer(x.reach + CORNER_M))
     return out

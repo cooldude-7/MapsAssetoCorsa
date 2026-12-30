@@ -3527,6 +3527,7 @@ def _roadside_fences(geo, net, aerial, lidar, ground, options, sc) -> None:
         driveways=_driveway_area(net), views=sign_views(items), places=sc.places,
         details=sc.details, lidar=lidar, barriers=barriers, verge_m=options.verge_m,
         photo=photo if aerial is not None else None,
+        clear=sc.landmarks.keep_clear if sc.landmarks is not None else None,
     )  # fmt: skip
 
 
