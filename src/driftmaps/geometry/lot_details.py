@@ -8,7 +8,8 @@ Rules (Ontario plaza practice, ASSUMED where no source is given):
 
 - a row of `ISLAND_ROW` stalls or more ends in a curbed, planted island one stall wide at both
   ends (Town of Oakville zoning by-law 2014-014 asks for landscaped islands at the ends of
-  parking rows in larger lots); two rows back to back share one island;
+  parking rows in larger lots); two rows back to back share one island; only without an
+  aerial photo, which shows where the real ones are (`place_photo.planted`);
 - light poles stand on the line at the back of the stalls (between two rows back to back, or
   at the lot's edge), one about every `POLE_EVERY_M` along a row, `POLE_APART_M` or more from
   the next pole: 9 m poles on concrete bases light about 30 m each way;
@@ -76,13 +77,15 @@ def rows_of(stalls) -> list[Row]:
     return out
 
 
-def plan_lot(stalls) -> LotPlan:
-    """Islands, light poles and cart corrals for one lot's stalls (module notes)."""
+def plan_lot(stalls, islands: bool = True, corrals: bool = True) -> LotPlan:
+    """Islands, light poles and cart corrals for one lot's stalls (module notes). `islands`
+    False: none by rule, the photo shows where they are (`place_photo.planted`);
+    `corrals` False: the map has the lot's own."""
     plan = LotPlan()
     rows = rows_of(stalls)
     ends = []
     for r in rows:
-        if r.n >= ISLAND_ROW:
+        if islands and r.n >= ISLAND_ROW:
             for k in (r.first, r.first + r.n - 1):
                 plan.gone.add(k)
                 ends.append(stalls[k].buffer(-0.05, join_style="mitre"))
@@ -101,7 +104,7 @@ def plan_lot(stalls) -> LotPlan:
             if all(float(np.hypot(*(xz - o))) >= POLE_APART_M for o in placed):
                 placed.append(xz)
                 plan.poles.append((xz, r.t))
-    if len(stalls) >= CORRAL_LOT:
+    if corrals and len(stalls) >= CORRAL_LOT:
         long_rows = [r for r in rows if r.n >= CORRAL_ROW]
         for r in long_rows[CORRAL_ROWS // 2 :: CORRAL_ROWS]:
             k = r.n // 3

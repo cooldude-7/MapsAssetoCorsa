@@ -3824,6 +3824,7 @@ def build_driveways(
     options: NetworkOptions | None = None,
     *,
     infer: bool = True,
+    mouths: Sequence[shapely.Geometry] = (),
 ) -> DrivewayResult:
     """OSM driveways and inferred ones (`footprints`: the placed buildings' (polygon,
     building kind) in AC XZ, or (polygon, kind, fronts) where `fronts` are the building's
@@ -3838,9 +3839,13 @@ def build_driveways(
     that road's edge, as wide as the door + `DRIVEWAY_DOOR_MARGIN_M`, unless an OSM driveway
     already serves the building, it would cross another building or most of another
     driveway, or its mouth falls in a junction. Rural houses (and buildings without doors)
-    get one driveway from the road nearest to them (`DRIVEWAY_MAX_M`)."""
+    get one driveway from the road nearest to them (`DRIVEWAY_MAX_M`).
+
+    `mouths`: more places where the curb and the sidewalk drop (the entrances of parking lots,
+    `geometry.plazas`); what is paved behind them is built elsewhere."""
     options = options or NetworkOptions()
     res = DrivewayResult()
+    lot_mouths = list(mouths)
     if not net.route_columns:
         return res
     roads = _roads_for_driveways(net)
@@ -4096,7 +4101,14 @@ def build_driveways(
         net.masks.cut_right = np.zeros(len(useg), bool)
     out_l = 0.5 * (left_outer[:-1, [0, 2]] + left_outer[1:, [0, 2]])
     out_r = 0.5 * (right_outer[:-1, [0, 2]] + right_outer[1:, [0, 2]])
-    mouths: list[shapely.Geometry] = []  # curb cuts on the side roads' urban section
+    mouths = lot_mouths  # curb cuts on the side roads' urban section
+    if lot_mouths and useg.any():
+        lot_cut = _union(lot_mouths)
+        for outs, cut_mask in ((out_l, net.masks.cut_left), (out_r, net.masks.cut_right)):
+            hit = useg & shapely.intersects(lot_cut, shapely.points(outs))
+            if hit.any():
+                cut_mask[hit] = True
+                res.masks_changed = True
     outer_cls = [CentreLine(cl.xz, cl.y, cl.hw + sh) for _, cl, sh in roads]
 
     section = _union([urban_strip, *(net.urban_bands or {}).values()])

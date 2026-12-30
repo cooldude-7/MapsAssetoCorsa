@@ -415,3 +415,138 @@ def stall_cars(aerial, lot: shapely.Geometry, stalls, res: float = 0.3) -> list[
     if len(taken) >= 20 and taken.mean() > 0.85:
         return None
     return [bool(v) for v in taken]
+
+
+def striped(aerial, band: shapely.Geometry, res: float = 0.15) -> bool:
+    """Does the photo show painted crosswalk bars on `band`: a good part of it much lighter
+    than the pavement between them?"""
+    p = patch(aerial, band, 0.5, res)
+    if p is None:
+        return False
+    lum = p.px[..., :3].mean(axis=2)[p.inside(band)]
+    if len(lum) < 40:
+        return False
+    dark = float(np.percentile(lum, 30.0))
+    return 0.12 <= float((lum > dark + 28.0).mean()) <= 0.6
+
+
+# What is painted and planted in a parking lot (Ontario 2023 orthophoto, 8 cm pixels: the
+# symbols, hatching and planted islands show clearly).
+PLANTED_M2 = 6.0
+CAR_LIKE_M2 = 14.0
+
+
+def planted(aerial, ground: shapely.Geometry, res: float = 0.25) -> list[tuple]:
+    """The planted islands and beds the photo shows on `ground`: (polygon, share that is
+    green). Lawn, or the brown of mulch and winter shrubs, which reflects more infrared than
+    any pavement; never blue or teal (roofs, awnings) nor a red car."""
+    p = patch(aerial, ground, 0.0, res)
+    if p is None:
+        return []
+    r, _, b, _, ndvi, red, lum = _bands(p.px)
+    m = (r - b > 8.0) & (ndvi > 0.06) & (lum < 0.62) & p.inside(ground)
+    k = max(1, int(round(0.5 / p.res)))
+    m = ndimage.binary_closing(m, iterations=k)
+    m = ndimage.binary_fill_holes(ndimage.binary_opening(m, iterations=k))
+    lab, n = ndimage.label(m)
+    out = []
+    px2 = p.res * p.res
+    for i, sl in enumerate(ndimage.find_objects(lab), start=1):
+        blob = lab[sl] == i
+        area = float(blob.sum()) * px2
+        if area < PLANTED_M2 or (area < CAR_LIKE_M2 and float(red[sl][blob].mean()) > 0.055):
+            continue
+        poly = band_mask_polygon(blob, p.x0 + sl[1].start * p.res, p.z0 + sl[0].start * p.res,
+                                 p.res)  # fmt: skip
+        # rounded like a curb, without the pixels' steps
+        poly = poly.buffer(0.6).buffer(-1.1).buffer(0.6).simplify(0.18)
+        green = float((ndvi[sl][blob] > 0.18).mean())
+        out += [(q, green) for q in shapely.get_parts(poly)
+                if q.geom_type == "Polygon" and q.area >= PLANTED_M2]  # fmt: skip
+    return out
+
+
+def accessible_seen(aerial, ground: shapely.Geometry) -> list[np.ndarray]:
+    """Where the photo shows the blue square of an accessible stall on bare pavement (XZ)."""
+    out: list[np.ndarray] = []
+    for win in _windows(ground, 90.0):
+        p = patch(aerial, win, 0.0, 0.1)
+        if p is None:
+            continue
+        r, g, b = (p.px[..., k] for k in range(3))
+        lum = (r + g + b) / 3.0
+        inside = p.inside(win)
+        if inside.sum() < 400:
+            continue
+        cool, light = float(np.median((b - r)[inside])), float(np.median(lum[inside]))
+        m = ndimage.binary_opening(((b - r) > cool + 14.0) & (lum > light + 4.0) & inside,
+                                   iterations=2)  # fmt: skip
+        lab, n = ndimage.label(m)
+        for i, sl in enumerate(ndimage.find_objects(lab), start=1):
+            blob = lab[sl] == i
+            area = float(blob.sum()) * p.res**2
+            h, w = blob.shape
+            if not 0.8 <= area <= 3.4 or max(h, w) * p.res > 2.7:
+                continue
+            rows, cols = np.nonzero(blob)
+            e = np.linalg.eigvalsh(np.cov(np.stack([cols, rows]).astype(float)))
+            if e[0] <= 0 or math.sqrt(e[1] / e[0]) > 1.45:
+                continue
+            if area < 0.62 * 12.0 * math.sqrt(e[0] * e[1]) * p.res**2:  # not a filled square
+                continue
+            grow = 9
+            y0, x0 = max(sl[0].start - grow, 0), max(sl[1].start - grow, 0)
+            big = lab[y0 : sl[0].stop + grow, x0 : sl[1].stop + grow] == i
+            ring = ndimage.binary_dilation(big, iterations=8) & ~ndimage.binary_dilation(
+                big, iterations=4)  # fmt: skip
+            around = lum[y0 : sl[0].stop + grow, x0 : sl[1].stop + grow][ring]
+            if len(around) < 20 or float(np.percentile(np.abs(around - light), 80.0)) > 24.0:
+                continue  # part of a car
+            out.append(np.array([p.x0 + (sl[1].start + cols.mean() + 0.5) * p.res,
+                                 p.z0 + (sl[0].start + rows.mean() + 0.5) * p.res]))  # fmt: skip
+    return out
+
+
+def yellow_bars(aerial, ground: shapely.Geometry) -> list[shapely.Geometry]:
+    """The solid yellow bars the photo shows painted on the pavement `ground` (speed bumps, the
+    ends of a fire lane): rectangles. Stall lines are too thin, red cars too red."""
+    out: list[shapely.Geometry] = []
+    for win in _windows(ground, 120.0):
+        p = patch(aerial, win, 0.0, 0.15)
+        if p is None:
+            continue
+        rgb = p.px[..., :3]
+        yel = 0.5 * (rgb[..., 0] + rgb[..., 1]) - rgb[..., 2]
+        inside = p.inside(win)
+        if inside.sum() < 400:
+            continue
+        over = yel - float(np.median(yel[inside]))
+        hue = (rgb[..., 0] - rgb[..., 1] < 34.0) & (rgb[..., 0] >= rgb[..., 1])
+        lum = rgb.mean(axis=2)
+        hue &= lum > float(np.median(lum[inside])) + 4.0  # paint, not mulch
+        m = ndimage.binary_opening((over > 16.0) & hue & inside, iterations=2)
+        lab, _ = ndimage.label(ndimage.binary_closing(m, iterations=2))
+        for i, sl in enumerate(ndimage.find_objects(lab), start=1):
+            blob = lab[sl] == i
+            if not 2.5 <= float(blob.sum()) * p.res**2 <= 40.0:
+                continue
+            poly = _largest(band_mask_polygon(blob, p.x0 + sl[1].start * p.res,
+                                              p.z0 + sl[0].start * p.res, p.res))  # fmt: skip
+            box = shapely.minimum_rotated_rectangle(poly)
+            c = shapely.get_coordinates(box)
+            sides = np.linalg.norm(np.diff(c[:3], axis=0), axis=1)
+            if poly.area > 0.7 * box.area and sides.max() > 2.0 * sides.min():
+                out.append(box)
+    return out
+
+
+def _windows(ground: shapely.Geometry, size: float) -> list[shapely.Geometry]:
+    """`ground` cut into squares, so that each one's photo keeps its fine pixels."""
+    out = []
+    x0, z0, x1, z1 = ground.bounds
+    for x in np.arange(x0, x1, size):
+        for z in np.arange(z0, z1, size):
+            g = ground.intersection(shapely.box(x, z, x + size, z + size))
+            if g.area > 20.0:
+                out.append(g)
+    return out
