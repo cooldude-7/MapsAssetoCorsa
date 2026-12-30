@@ -15,9 +15,6 @@ from driftmaps.ac.textures import kn5_texture, solid_texture
 LIMITS = {
     "surface_step": 22,  # the edges of gravel yards and lots
     "paint_on_other_road": 1,
-    "light_in_driveway": 4,
-    "fence_crossing": 1,
-    "fence_alone": 1,
 }
 
 
