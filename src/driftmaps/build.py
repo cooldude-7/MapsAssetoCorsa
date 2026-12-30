@@ -203,6 +203,7 @@ from driftmaps.geo.buildings import (
     route_boxes,
     within_route,
 )
+from driftmaps.geo.landmarks import Landmarks, fetch_landmarks  # railways, towers, churches ...
 from driftmaps.geo.lidar import LIDAR_ATTRIBUTION
 from driftmaps.geo.mapillary import (
     MAPILLARY_ATTRIBUTION,
@@ -299,6 +300,14 @@ from driftmaps.geometry.furniture import (
     street_names,
 )
 from driftmaps.geometry.intersections import SignSeen
+from driftmaps.geometry.landmarks import (
+    LandmarksBuild,
+    add_landmarks,
+    mark_xz,
+    plan_landmarks,
+    street_rest,
+    without_own,
+)
 from driftmaps.geometry.lanes import (
     PaintLine,
     RoadLanes,
@@ -612,6 +621,10 @@ class BuildOptions:
     roadside: bool = True
     roadside_options: RoadsideOptions = field(default_factory=RoadsideOptions)
     roadside_osm: RoadsideOsm | None = None
+    # Railways, level crossings, hydro towers, water towers, silos, masts, steeples, cemeteries
+    # and flags (geometry.landmarks). `osm_landmarks`: the OSM data (None: fetched, failing soft).
+    landmarks: bool = True
+    osm_landmarks: Landmarks | None = None
     # Free roam (geometry.area.AreaBuild, made by `driftmaps.area.build_area`): the route is
     # only one street of an area, and every street of it is built alike. None: a normal track.
     area: AreaBuild | None = field(default=None, repr=False)
@@ -757,6 +770,10 @@ class BuildResult:
             pl = sc.get("places") or {}
             if pl:  # recognized places (geometry.places)
                 lines.append(_places_summary(pl))
+            marks = sc.get("landmarks") or {}
+            if marks:  # railways, towers ... (geometry.landmarks)
+                got = ", ".join(f"{k} {v}" for k, v in marks.items() if k != "seconds")
+                lines.append(f"marks    {got}; {marks.get('seconds', 0)} s")
             if sc.get("roadside"):  # geometry.roadside
                 lines.append(roadside_summary(sc["roadside"]))
             if sc.get("models"):  # detailed models (geometry.detail)
@@ -1873,6 +1890,12 @@ def _assemble_kn5(
 
             scenery.roadside.plan.stats |= add_roadside(
                 scene, scenery.roadside.plan, mats["wall_hidden"], add_side)  # fmt: skip
+        if scenery.landmarks is not None:  # railways, towers ... (geometry.landmarks)
+
+            def add_mark(mesh, name, material, key, **flags):
+                _add_split(scene, mesh, name, material, counts, key, **flags)
+
+            add_landmarks(scene, scenery.landmarks, mats["wall_hidden"], add_mark, ext)
         if scenery.trees is not None and len(scenery.trees) and ground is not None:
             scene.textures.setdefault(TREE_ATLAS, _atlas(TREE_ATLAS))
             stats = tree_scene(scene, scenery.trees, ground, texture_format="dds")
@@ -1943,6 +1966,8 @@ class _Scenery:
     wall_px: int = 1024  # the houses' texture (driftmaps.detail)
     parked: parked_cars.ParkedCars | None = field(default=None, repr=False)
     roadside: RoadsideStage | None = field(default=None, repr=False)  # geometry.roadside
+    marks: Landmarks | None = field(default=None, repr=False)  # geo.landmarks
+    landmarks: LandmarksBuild | None = field(default=None, repr=False)  # geometry.landmarks
 
 
 def _ground_fn(terrain: Terrain, road_height: Callable[[np.ndarray], np.ndarray],
@@ -3156,6 +3181,51 @@ def _water_plan(geo: TrackGeometry, options: BuildOptions, height_fn, aerial,
             aerial.src.hold = hold
 
 
+def _landmarks_osm(geo: TrackGeometry, options: BuildOptions) -> Landmarks | None:
+    """The railways and landmarks near the route (`geo.landmarks`; failing soft)."""
+    if not options.landmarks or options.osm_landmarks is not None:
+        return options.osm_landmarks if options.landmarks else None
+    try:
+        return fetch_landmarks(_route_lonlat(geo), cache_dir=options.cache_dir,
+                               offline=options.offline)  # fmt: skip
+    except _DATA_ERRORS as e:
+        warnings.warn(f"OSM railways and landmarks unavailable ({_short(e)})", stacklevel=2)
+        return None
+
+
+def _landmarks(geo, terrain, ground, item_ground, centres, canopy, aerial, places, sc) -> None:
+    """Hook: build them (`geometry.landmarks`), after the buildings, before the trees."""
+    net = sc.network
+    paved = corridor_polygon(geo.model, geo.model.outer)
+    walks = shapely.Polygon()
+    if net is not None:
+        paved = shapely.union(paved, net.paved) if not net.paved.is_empty else paved
+        walks = shapely.union_all(list((net.urban_bands or {}).values()))
+    edge = cKDTree(np.asarray(terrain.points)[:, [0, -1]])
+    marks = Landmarks(
+        [m for m in sc.marks.items
+         if m.kind in ("rail", "power_line") or edge.query(mark_xz(m, geo.projection)[0])[0] < 60],
+        sc.marks.supports,
+    )  # fmt: skip
+
+    def road_y(xz: np.ndarray) -> np.ndarray:
+        h = np.asarray(item_ground(xz), float).copy()
+        if net is not None and net.height is not None:
+            on = shapely.contains_xy(paved, xz[:, 0], xz[:, 1])
+            h[on] = net.height(xz[on])
+        return h
+
+    lots = [d.polygon for d in net.driveways] if net is not None else []
+    for a in places.areas if places is not None else ():
+        if a.kind == "parking" and len(a.outer) >= 4:
+            lots.append(shapely.Polygon(_xz(geo.projection, a.outer)).buffer(0))
+    sc.landmarks = plan_landmarks(
+        marks, geo.projection, ground=ground, road_y=road_y, paved=paved, walks=walks,
+        centres=centres, buildings=[b.polygon for b in sc.buildings], lots=lots, canopy=canopy,
+        photo=aerial.sample if aerial is not None else None,
+    )  # fmt: skip
+
+
 def _places(
     geo, terrain, ground, osm: Places, aerial, walks, lot_ids, options, sc, tick=None
 ) -> PlacesBuild:
@@ -3367,6 +3437,7 @@ def _furniture(
     meshes and the route's markings."""
     ll = _route_lonlat(geo)
     osm = _street_features(geo, options) if feats is _NOT_FETCHED else feats
+    osm = street_rest(osm, sc.marks)  # the big hydro lines are geometry.landmarks'
     sc.street_features = osm
     mly, coverage = mapillary if mapillary is not None else _mapillary_layer(ll, options)
     m = geo.model
@@ -3432,6 +3503,8 @@ def _street_trees(geo: TrackGeometry, ground, options, track_id: str, sc: _Scene
         houses += sc.details.obstacles
     if sc.footprints is not None:
         houses += [_footprint_polygon(fp, geo.projection) for fp in sc.footprints.footprints]
+    if sc.landmarks is not None:  # railways, towers (geometry.landmarks)
+        houses.append(sc.landmarks.keep_clear)
     low_leaves = None
     if sc.roadside is not None:  # no tree in a fence (geometry.roadside)
         houses += sc.roadside.plan.fence_area()
@@ -3513,6 +3586,7 @@ def _roadside_fences(geo, net, aerial, lidar, ground, options, sc) -> None:
         driveways=_driveway_area(net), views=sign_views(items), places=sc.places,
         details=sc.details, lidar=lidar, barriers=barriers, verge_m=options.verge_m,
         photo=photo if aerial is not None else None,
+        clear=sc.landmarks.keep_clear if sc.landmarks is not None else None,
     )  # fmt: skip
 
 
@@ -3608,6 +3682,8 @@ def _tree_exclusion(geo: TrackGeometry, sc: _Scenery) -> shapely.Geometry | None
                   if it.kind == POLE_UTILITY]  # fmt: skip
         # ... nor in front of a sign, as its drivers see it.
         polys.append(sign_views(sc.furniture.items))
+    if sc.landmarks is not None:  # nor on a railway or in a hydro tower
+        polys.append(sc.landmarks.keep_clear)
     polys = [p for p in polys if p is not None and not p.is_empty]
     if not polys:
         return None
@@ -3685,6 +3761,7 @@ def _scenery_stats(sc: _Scenery, geo: TrackGeometry, extra: Mapping[str, object]
         "aerial": dict(sc.aerial),
         "lidar": dict(sc.lidar),
         "places": sc.places.stats() if sc.places is not None else {},
+        "landmarks": sc.landmarks.stats() if sc.landmarks is not None else {},
         **({"models": sc.details.stats()} if sc.details is not None else {}),
         **({"parked_cars": sc.parked.summary()} if sc.parked is not None else {}),
         **({"roadside": sc.roadside.stats()} if sc.roadside is not None else {}),
@@ -4133,11 +4210,13 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 canopy = options.canopy_source(geo.projection)
             else:
                 canopy = CanopySampler(geo.projection, cache_dir=options.cache_dir)
+        sc.marks = _landmarks_osm(geo, options)
         if options.buildings:
             progress("Placing buildings", 0.55)
             _buildings(geo, ground, corridor, canopy, options, track_id, sc,
                        roof_fit=lidar.roof_fit() if lidar is not None else None,
                        aerial=aerial)
+            sc.buildings = without_own(sc.buildings, sc.marks, geo.projection)
             if aerial is not None and options.aerial.roofs and sc.buildings:
                 t_part = time.perf_counter()
                 sc.aerial["roofs"] = roof_styles(sc.buildings, aerial, _roof_palette())
@@ -4207,6 +4286,14 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if sc.details is not None:  # detailed models (geometry.detail)
             progress("Adding fences and street objects", 0.68)
             _detail_street(geo, sc, roads)
+        if sc.marks is not None:  # geometry.landmarks
+            progress("Laying railway tracks, raising towers and steeples", 0.685)
+            try:
+                _landmarks(geo, terrain, ground, item_ground, centres[:, [0, 2]], canopy, aerial,
+                           places_osm, sc)  # fmt: skip
+            except Exception as e:  # noqa: BLE001 - a map without them is still a map
+                log.exception("landmarks")
+                warnings.warn(f"railways and landmarks left out ({_short(e)})", stacklevel=2)
         if sc.roadside is not None:  # geometry.roadside
             progress("Putting up fences", 0.69)
             _roadside_fences(geo, net, aerial, lidar, item_ground, options, sc)

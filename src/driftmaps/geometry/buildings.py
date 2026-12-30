@@ -1152,6 +1152,11 @@ def _styles(
     return wall_style, roof_style
 
 
+def _is_church(fp: Footprint) -> bool:
+    return (fp.kind in ("church", "chapel", "cathedral")
+            or fp.tags.get("amenity") == "place_of_worship")  # fmt: skip
+
+
 def _heights(
     fp: Footprint, cat: str, area: float, perimeter: float, half_width: float, aspect: float,
     lid: tuple[float, float] | None, eroded: float, o: BuildingOptions, seed: object,
@@ -1159,6 +1164,8 @@ def _heights(
 ) -> tuple[str, float, float, str, str]:  # fmt: skip
     """(height source, eave, rise, roof shape, category) by the module docstring's steps 4-5."""
     peak, eave_m, msrc = _measured(fp)
+    if peak is not None and lid is not None and _is_church(fp) and peak > lid[1] + 4.0:
+        peak, eave_m = lid[1] + 0.5, None  # the peak is the steeple's (geometry.landmarks)
     spread = (lid[1] - lid[0]) if lid is not None else None
     if peak is not None and spread is not None and area < 400.0:
         # A house with a measured peak: only a clearly flat DSM makes its roof flat (a low

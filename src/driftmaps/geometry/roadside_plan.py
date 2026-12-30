@@ -177,9 +177,10 @@ class RoadsideStage:
 
     def plan_fences(
         self, geo, net, *, ground: GroundFn, buildings, footprints, driveways, views, places,
-        details, lidar, barriers, verge_m: float, photo=None,
+        details, lidar, barriers, verge_m: float, photo=None, clear=None,
     ) -> list[shapely.Geometry]:  # fmt: skip
-        """Step 1. Returns the fences as thin polygons, for the trees to keep out of."""
+        """Step 1. Returns the fences as thin polygons, for the trees to keep out of.
+        `clear`: railways, towers ... where neither fence nor long grass stands."""
         start = time.perf_counter()
         m = geo.model
         paved = corridor_polygon(m, m.outer)
@@ -189,7 +190,8 @@ class RoadsideStage:
             paved = _union([paved, net.paved, gravel])
             corridor = corridor.union(net.corridor(verge_m))
         roads = self._roads(geo, net)
-        houses = _union([b.polygon for b in buildings] + list(footprints))
+        houses = _union([b.polygon for b in buildings] + list(footprints)
+                        + ([clear] if clear is not None and not clear.is_empty else []))
         centres = np.array([b.ring.mean(axis=0) for b in buildings]).reshape(-1, 2)
         homes = np.array([b.category == "house" for b in buildings], bool)
         flat, water, drawn = [], [], []
