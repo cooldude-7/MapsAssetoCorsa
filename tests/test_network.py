@@ -22,6 +22,7 @@ from driftmaps.geometry.network import (
     NetworkOptions,
     PlaneZone,
     _corner_fill,
+    _over_ground,
     _own_crossings,
     build_driveways,
     build_network,
@@ -381,6 +382,72 @@ def test_inferred_rural_driveway_with_mailbox(t_junction):
     # A house that already has a driveway gets no second one.
     again = build_driveways(net, [(house, "house"), (house.buffer(-2), "house")], flat, OPTS)
     assert again.stats["driveways_inferred"] == 1
+
+
+def test_a_bigger_roads_centre_line_runs_across_the_route_and_past_a_parking_lot():
+    model = _model(np.array([[-150.0, 0.0], [150.0, 0.0]]))
+    ways = [
+        NetWay(1, (1, 2, 3), np.array([[-150, 0], [0, 0], [150, 0.0]]),
+               {"highway": "residential", "lanes": "2"}),
+        NetWay(2, (8, 7, 2, 10, 11), np.array([[0, -110], [0, -55], [0, 0], [0, 55], [0, 110.0]]),
+               {"highway": "secondary", "lanes": "2"}),
+        # A parking lot's entrance and a street.
+        NetWay(3, (10, 20), np.array([[0, 55], [40, 62.0]]), {"highway": "service"}),
+        NetWay(4, (7, 21), np.array([[0, -55], [10, -100.0]]), {"highway": "residential"}),
+    ]  # fmt: skip
+    net = build_network(
+        model, ways, [], route_nodes={1, 2, 3}, route_segments={(1, 2), (2, 3)},
+        route_highway=["residential"] * len(model), dtm=flat, options=OPTS,
+    )  # fmt: skip
+    across = shapely.union_all(net.turn_paint)  # (the map check's: it belongs there)
+    assert across.contains(shapely.Point(0.0, 0.0)) and across.bounds[2] < 1.0
+    yellow = [p.mesh for p in net.pieces if p.material == "paint_yellow"]
+    mid = np.concatenate([m.positions[m.triangles].mean(axis=1) for m in yellow])
+
+    def longest_gap(z0, z1):
+        z = np.sort(mid[(np.abs(mid[:, 0]) < 1.0) & (mid[:, 2] > z0) & (mid[:, 2] < z1)][:, 2])
+        return np.diff([z0, *z, z1]).max()
+
+    assert longest_gap(-5, 5) < 3.0
+    assert longest_gap(45, 100) < 3.0  # past the entrance too
+    assert longest_gap(-70, -45) > 3.0  # a street's mouth interrupts it
+
+
+def test_a_driveway_lies_on_the_gravel_it_crosses(t_junction):
+    """Also where the shoulder is wider than the road's own (a junction's corner, a cul-de-sac):
+    it hung over the gravel there, a step for the wheels."""
+    _, net = t_junction
+    wide = shapely.box(55, -7.5, 85, -4.0)
+    net = dataclasses.replace(net, polygons={**net.polygons, "gravel": wide})
+    house = shapely.Polygon([(60, -40), (75, -40), (75, -30), (60, -30)])
+
+    def slope(xz):
+        return -0.15 * np.asarray(xz)[:, 1]  # up from the road
+
+    res = build_driveways(net, [(house, "house")], slope, OPTS)
+    p = np.concatenate([q.mesh.positions[q.mesh.triangles] for q in res.pieces])
+    mid = p.mean(axis=1)
+    over = mid[shapely.contains_xy(wide, mid[:, 0], mid[:, 2])]
+    assert len(over) and np.abs(over[:, 1] - slope(over[:, [0, 2]])).max() < 0.03
+    far = p.reshape(-1, 3)[p.reshape(-1, 3)[:, 2] < -10]
+    assert (far[:, 1] > slope(far[:, [0, 2]]) + 0.05).all()
+
+
+def test_no_ground_comes_through_a_driveway():
+    def ridge(xz):  # 25 cm high, 1 m wide, between the vertices of a 3 m grid
+        return 0.25 * np.clip(1.0 - np.abs(np.asarray(xz)[:, 0] - 4.5) / 0.5, 0.0, 1.0)
+
+    poly = shapely.box(0, 0, 9, 9)
+    mesh = mesh_polygon(poly, flat, cell_m=3.0, seg_m=3.0, lift=0.06)
+    (none, up) = _over_ground([None, mesh], ridge, lambda xz: np.ones(len(xz)))
+    assert none is None and np.array_equal(up.triangles, mesh.triangles)
+    tri = up.positions[up.triangles]
+    for w in ([1, 1, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1]):
+        q = np.einsum("j,tjc->tc", np.array(w) / sum(w), tri)
+        assert (q[:, 1] > ridge(q[:, [0, 2]])).all()
+    # What lies on a road's shoulder stays where it is.
+    (same,) = _over_ground([mesh], ridge, lambda xz: np.zeros(len(xz)))
+    assert np.allclose(same.positions, mesh.positions)
 
 
 def test_no_driveway_opens_the_side_of_a_bridge(t_junction):

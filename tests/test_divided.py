@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import shapely
 
+from driftmaps.build import _tapered
 from driftmaps.geometry.divided import (
     carriageway,
     carriageway_key,
@@ -125,3 +126,11 @@ def test_network_builds_the_median_and_a_junction_across_both_carriageways():
     assert not any(it.ref == f"junction:{w_nodes[10]}" and it.kind.startswith("sign:stop")
                    and math.hypot(it.xz[0] - 100.0, it.xz[1] + 7.0) < 4.0
                    for it in net.planned_items)  # fmt: skip
+
+
+def test_a_road_narrows_beside_a_median_without_a_step():
+    s = np.arange(0.0, 101.0)
+    wide = np.full(101, 7.5)
+    half = _tapered(s, wide, np.where((s >= 40) & (s <= 60), 6.8, 7.5))
+    assert np.allclose(half[40:61], 6.8) and np.allclose(half[[0, 100]], 7.5)
+    assert np.abs(np.diff(half)).max() < 0.1

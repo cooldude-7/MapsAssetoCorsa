@@ -114,6 +114,15 @@ def test_paint_on_the_road_only():
     assert kinds(surfaces.paint(scene({**ASPHALT, **side}))) == {"paint_on_other_road": 1}
 
 
+def test_a_turn_lanes_own_line_belongs_on_the_route():
+    tris = {**ASPHALT, "paint_white_net000": quad(50, 2, 53, 2.1, 0.01)}
+    net = SimpleNamespace(turn_paint=[shapely.box(50, 2, 53, 2.1)], side_roads=[])
+    assert kinds(surfaces.paint(scene(tris, net=net))) == {}
+    # ... any other line of a side road over it does not.
+    net.turn_paint = [shapely.box(80, 2, 83, 2.1)]
+    assert kinds(surfaces.paint(scene(tris, net=net))) == {"paint_on_other_road": 1}
+
+
 def test_steps_and_holes_between_road_surfaces():
     net = SimpleNamespace(paved=shapely.box(50, 4, 56, 40))
     flush = {**ASPHALT, "1ROAD_net000": quad(50, 4, 56, 40)}

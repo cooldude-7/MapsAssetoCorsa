@@ -306,6 +306,7 @@ from driftmaps.geometry.lanes import (
 from driftmaps.geometry.lidar_detail import LidarDetail, LidarOptions, junction_lights, open_lidar
 from driftmaps.geometry.lidar_objects import StreetObjects
 from driftmaps.geometry.lidar_signals import SignalArms
+from driftmaps.geometry.line_tidy import clear_of_islands, clear_of_lines, tidy_lines
 from driftmaps.geometry.network import (
     CURB_CUT_TRANSITION_M,
     DRIVEWAY_DOOR_MARGIN_M,
@@ -2069,7 +2070,28 @@ def _route_lanes(geo: TrackGeometry, ctx: UrbanContext) -> None:
         centre_ok=m.centre_line, edge_ok=np.ones(n, bool), oneway=np.asarray(geo.oneway),
         lined=np.array([line_tag(t) for t in tags]),
     )  # fmt: skip
-    geo.paint = merge_lines(geo.paint, geo.photo_fit)
+    geo.paint = tidy_lines(merge_lines(geo.paint, geo.photo_fit), m.s, m.half_width, geo.urban,
+                           np.asarray(geo.oneway), _nodes_s(geo))  # fmt: skip
+
+
+def _nodes_s(geo: TrackGeometry) -> np.ndarray:
+    """The stations where other roads meet the route."""
+    m, route = geo.model, geo.route
+    pts = [route.nodes[n] for n in {int(k) for k, _, _ in route.stubs} if n in route.nodes]
+    if not pts:
+        return np.zeros(0)
+    return m.s[cKDTree(m.centre[:, [0, 2]]).query(_xz(geo.projection, np.array(pts)))[1]]
+
+
+def _clear_paint(geo: TrackGeometry, net: RoadNetwork) -> None:
+    """The route's lines without what the network paints itself (a turn lane's line) or
+    covers (a raised median)."""
+    if not geo.paint:
+        return
+    m = geo.model
+    xz, left = m.centre[:, [0, 2]], m.left[:, [0, 2]]
+    geo.paint = clear_of_lines(geo.paint, xz, left, shapely.union_all(net.turn_lines))
+    geo.paint = clear_of_islands(geo.paint, m.s, xz, left, shapely.union_all(net.islands))
 
 
 def _sidewalk_lines(
@@ -2166,6 +2188,20 @@ def _aerial(geo: TrackGeometry, options: BuildOptions) -> AerialGround | None:
     return ground
 
 
+ROOM_TAPER = 0.08  # metres per metre
+
+
+def _tapered(s: np.ndarray, wide: np.ndarray, narrow: np.ndarray) -> np.ndarray:
+    """`narrow` half widths that go over to the `wide` ones around them without a step in the
+    curb: at most `ROOM_TAPER`."""
+    less, step = wide - narrow, ROOM_TAPER * np.diff(s)
+    for i in range(1, len(less)):
+        less[i] = max(less[i], less[i - 1] - step[i - 1])
+    for i in range(len(less) - 2, -1, -1):
+        less[i] = max(less[i], less[i + 1] - step[i])
+    return wide - less
+
+
 def _median_room(geo: TrackGeometry, osm: NetworkData) -> MedianRoom:
     """The divided roads near the route, for `MedianRoom.fit`; the route's own width fitted."""
     region = geo.elevation.region
@@ -2182,6 +2218,7 @@ def _median_room(geo: TrackGeometry, osm: NetworkData) -> MedianRoom:
     if geo.photo_fit is not None:
         half = np.where(geo.photo_fit.measured, m.half_width, half)
     if np.any(half < m.half_width):
+        half = np.where(m.bridge, half, _tapered(m.s, m.half_width, half))
         geo.model = dataclasses.replace(m, half_width=half)
     return room
 
@@ -2214,10 +2251,7 @@ def _photo_roads(geo: TrackGeometry, aerial: AerialGround, osm: NetworkData | No
     photo = PhotoRoads(aerial)
     if geo.region == "na" and len(geo.way_id) == len(m):
         xz = m.centre[:, [0, 2]]
-        pts = [route.nodes[nd] for nd in {int(k) for k, _, _ in route.stubs} if nd in route.nodes]
-        tree = cKDTree(xz)
-        if pts:
-            photo.route_nodes_s = m.s[tree.query(_xz(geo.projection, np.array(pts)))[1]]
+        photo.route_nodes_s = _nodes_s(geo)
         out = np.full(len(m), np.inf)
         if np.any(m.bridge):
             out = np.abs(m.s[:, None] - m.s[np.asarray(m.bridge, bool)][None, :]).min(axis=1)
@@ -2336,6 +2370,7 @@ def _network(
         ],
         route_lanes=geo.lane_layout,
         photo_roads=photo_roads,
+        route_paint=geo.paint,
     )
 
 
@@ -3870,6 +3905,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 photo_roads=photo_roads, lights=lights,
             )  # fmt: skip
             geo.model = net.model  # heights moved onto roundabout planes
+            _clear_paint(geo, net)
         m = geo.model
         area = options.area if net is not None else None  # free roam (geometry.area)
         near_model = area.make_tour(net) if area is not None else m  # "near the road" is this

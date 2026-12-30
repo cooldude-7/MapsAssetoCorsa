@@ -161,7 +161,9 @@ def paint(ctx: Ctx) -> dict[str, list[dict]]:
         net_paint & np.isin(sup, ["ROAD_c"])
     )
     # An intersection's crosswalks, stop lines and arrows belong on the route's asphalt too.
-    mine = _intersection_paint(ctx)
+    # So does a turn lane's own line: that lane is cut out of the median, or of the route itself.
+    lanes = [p.buffer(0.05) for p in getattr(ctx.net, "turn_paint", ()) or ()]
+    mine = shapely.union_all([_intersection_paint(ctx), *lanes])
     if not mine.is_empty:
         wrong_road &= ~shapely.contains_xy(mine, c[:, 0], c[:, 2])
     area = 0.5 * np.linalg.norm(np.cross(pt[:, 1] - pt[:, 0], pt[:, 2] - pt[:, 0]), axis=1)

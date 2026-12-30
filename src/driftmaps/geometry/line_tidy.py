@@ -1,0 +1,342 @@
+"""The last look at one road's painted lines (`lanes.PaintLine`), wherever they come from (the
+rules, the aerial photo, or both): a driver sees whole lines, one where there should be one.
+
+`tidy_lines`, in this order:
+- the pale gutter along a curb, read as a second line outside a bike lane's, is no line;
+- of two white lines closer than `DOUBLE_M` the one that runs on is painted, not both;
+- a broken lane line stays broken: a solid piece between two dashes is worn paint, a crack or
+  a queue of cars (solid lines lead up to a junction, and none is in the way there);
+- a line hidden for a while (cars, trees) goes on, unless a junction lies in between;
+- where one line takes over from another a little to the side, the two meet.
+
+`clear_of_lines` / `clear_of_islands` leave out what a turn lane's own line or a raised island
+replaces."""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Sequence
+
+import numpy as np
+import shapely
+
+from driftmaps.geometry.lanes import PaintLine
+
+__all__ = ["clear_of_islands", "clear_of_lines", "painted_runs", "tidy_lines"]
+
+DASH_JOIN_M = 13.0  # dashes (3 m line, at most 9 m gap) this near belong to one line
+DOUBLE_M = 1.0  # two white lines this close are one (the least bike lane is 1.2 m)
+YELLOW_ROOM_M = 0.6  # no white line this near a yellow one
+GUTTER_M, BIKE_M = 1.0, 2.6  # from the curb; from that "line" to the bike lane's
+DASH_M = 5.5  # a longer painted piece is a solid line
+NARROW_M = 2.3  # no lane is narrower: two broken lines closer than this are one
+LANE_M = 2.9  # room beside a line that is a driving lane (less: a bike lane or a buffer)
+GAP_M = 65.0  # a line hidden for this long goes on
+MEET_M = 0.7  # ... if it is seen again this near to where it was heading
+NODE_M = 8.0
+EASE_M = 15.0
+STUB_M = 9.0
+STEP_M = 1.5  # a line that jumps this far aside is still the same one
+
+
+def painted_runs(keep: np.ndarray, s: np.ndarray, gap_m: float = DASH_JOIN_M):
+    """[first, last) segments of the painted stretches, joined over gaps of up to `gap_m`."""
+    i = np.flatnonzero(keep)
+    if not len(i):
+        return []
+    cut = np.flatnonzero(s[i[1:]] - s[i[:-1] + 1] > gap_m)
+    first = i[np.concatenate([[0], cut + 1])]
+    last = i[np.concatenate([cut, [len(i) - 1]])] + 1
+    return list(zip(first.tolist(), last.tolist(), strict=True))
+
+
+def _extent(p: PaintLine, s: np.ndarray) -> np.ndarray:
+    """(N - 1,) the segments along which the line runs, the gaps between dashes included."""
+    out = np.zeros(len(p.keep), bool)
+    for a, b in painted_runs(p.keep, s):
+        out[a:b] = True
+    return out
+
+
+def tidy_lines(
+    lines: Sequence[PaintLine],
+    s: np.ndarray,
+    half: np.ndarray,
+    curbed: np.ndarray,
+    oneway: np.ndarray,
+    nodes: Sequence[float] = (),
+) -> list[PaintLine]:
+    """`lines` of a road with stations `s` (N,), asphalt half widths `half`, `curbed` and
+    `oneway` per station; `nodes`: the stations where other roads join it."""
+    s = np.asarray(s, np.float64)
+    out = [
+        dataclasses.replace(p, offset=np.array(p.offset, np.float64), keep=np.array(p.keep, bool))
+        for p in lines
+    ]
+    if len(s) < 3 or not out:
+        return out
+    half, nodes = np.asarray(half, np.float64), np.sort(np.asarray(nodes, np.float64))
+    _no_gutter(out, s, half, np.asarray(curbed, bool))
+    _one_of_two(out, s)
+    _stay_broken(out, s, half, np.asarray(oneway))
+    out = _go_on(out, s, nodes)
+    _meet(out, s)
+    _one_rhythm(out, s)
+    _no_stubs(out, s)
+    return [p for p in out if p.keep.any()]
+
+
+def _whites(lines: Sequence[PaintLine]) -> list[PaintLine]:
+    return [p for p in lines if p.colour == "white"]
+
+
+def _no_gutter(lines: list[PaintLine], s: np.ndarray, half: np.ndarray, curbed: np.ndarray):
+    for p in _whites(lines):
+        side = np.sign(p.offset)
+        beside = curbed & (half - np.abs(p.offset) < GUTTER_M)
+        inner = np.zeros(len(s) - 1, bool)
+        for q in _whites(lines):
+            if q is not p:
+                d = side * (p.offset - q.offset)
+                inner |= _extent(q, s) & ((d > 0.0) & (d < BIKE_M))[:-1]
+        p.keep &= ~(inner & beside[:-1])
+
+
+def _broken(p: PaintLine, s: np.ndarray) -> np.ndarray:
+    """(N - 1,) the stretches where the line is mostly gaps."""
+    out = np.zeros(len(p.keep), bool)
+    for a, b in painted_runs(p.keep, s):
+        out[a:b] = p.keep[a:b].mean() < 0.65 and s[b] - s[a] > 2 * DASH_M
+    return out
+
+
+def _one_of_two(lines: list[PaintLine], s: np.ndarray) -> None:
+    ds = np.diff(s)
+    whites = _whites(lines)
+    for p in whites:  # a turn lane's first dash on the yellow line it leaves
+        for y in (q for q in lines if q.colour == "yellow"):
+            p.keep &= ~(_extent(y, s) & (np.abs(p.offset - y.offset)[:-1] < YELLOW_ROOM_M))
+    for k, p in enumerate(whites):
+        for q in whites[k + 1 :]:
+            apart = np.abs(p.offset - q.offset)[:-1]
+            both = _extent(p, s) & _extent(q, s)
+            both &= (apart < DOUBLE_M) | ((apart < NARROW_M) & _broken(p, s) & _broken(q, s))
+            for a, b in painted_runs(both, s, 3.0):
+                length = []
+                for x in (p, q):  # the line that goes on is the real one
+                    run = next((r for r in painted_runs(x.keep, s) if r[0] < b and r[1] > a), None)
+                    length.append(0.0 if run is None else s[run[1]] - s[run[0]])
+                paint = [float(ds[a:b][x.keep[a:b]].sum()) for x in (p, q)]
+                first = length[0] > length[1] or (length[0] == length[1] and paint[0] >= paint[1])
+                (q if first else p).keep[a:b] = False
+
+
+def _room(p: PaintLine, lines: Sequence[PaintLine], s, half, a: int, b: int) -> float:
+    """The narrower of the two lanes beside a line, along segments a..b."""
+    left, right = (half - p.offset)[a:b], (half + p.offset)[a:b]
+    for q in lines:
+        if q is p or q.colour == "green":
+            continue
+        on = _extent(q, s)[a:b]
+        d = (q.offset - p.offset)[a:b]
+        left = np.where(on & (d > 0.3), np.minimum(left, d), left)
+        right = np.where(on & (d < -0.3), np.minimum(right, -d), right)
+    return float(min(np.median(left), np.median(right)))
+
+
+def _broken_between(p: PaintLine, s: np.ndarray, first, last) -> None:
+    """Dashes from the one at `first` to the one at `last` ([a, b) segments), evenly."""
+    a, b = float(s[first[0]]), float(s[last[0]])
+    line = float(np.clip(np.median([s[i1] - s[i0] for i0, i1 in (first, last)]), 2.0, 3.5))
+    count = max(1, int(round((b - a) / 9.0)))
+    step = (b - a) / count
+    mid = 0.5 * (s[:-1] + s[1:])
+    span = slice(first[1], last[0])
+    p.keep[span] = (((mid - a) % step) < line)[span]
+
+
+def _stay_broken(lines: list[PaintLine], s: np.ndarray, half: np.ndarray, one: np.ndarray) -> None:
+    for p in _whites(lines):
+        for a, b in painted_runs(p.keep, s):
+            pieces = [(a + i, a + j) for i, j in painted_runs(p.keep[a:b], s[a : b + 1], 0.1)]
+            size = np.array([s[j] - s[i] for i, j in pieces])
+            dash = np.flatnonzero(size <= DASH_M)
+            if len(dash) < 2:
+                continue
+            first, last = int(dash[0]), int(dash[-1])
+            # One way: behind a junction too, only what leads up to the next one is solid.
+            if len(dash) > 2 and one[a:b].min() == one[a:b].max() != 0:
+                first, last = (0, last) if one[a] > 0 else (first, len(pieces) - 1)
+            solid = [k for k in range(first, last + 1) if size[k] > DASH_M]
+            if not solid:
+                continue
+            i0, i1 = pieces[first][0], pieces[last][1]
+            share = size[solid].sum() / max(float(s[i1] - s[i0]), 1e-6)
+            if (share > 0.5 and not one[i0:i1].all()) or _room(p, lines, s, half, i0, i1) < LANE_M:
+                continue
+            for k in solid:
+                (i, j), end = pieces[k], int(np.searchsorted(s, s[pieces[k][0]] + 3.0))
+                before = pieces[dash[dash < k][-1]] if (dash < k).any() else (i, end)
+                start = int(np.searchsorted(s, s[j] - 3.0))
+                after = pieces[dash[dash > k][0]] if (dash > k).any() else (start, j)
+                _broken_between(p, s, before, after)
+
+
+def _go_on(lines: list[PaintLine], s: np.ndarray, nodes: np.ndarray) -> list[PaintLine]:
+    ends = [(p, a, b) for p in lines if p.colour != "green" for a, b in painted_runs(p.keep, s)]
+    solid = {}
+    for p, a, b in ends:
+        for which, c in (("end", slice(max(a, b - 30), b)), ("start", slice(a, min(b, a + 30)))):
+            solid[id(p), a, which] = p.keep[c].mean() > 0.75
+    taken: set[tuple[int, int]] = set()
+    out = list(lines)
+    for p, a, b in sorted(ends, key=lambda e: e[2]):
+        best = None
+        for q, c, d in ends:
+            gap = s[c] - s[b]
+            if q.colour != p.colour or q.role != p.role or not 0.0 < gap <= GAP_M:
+                continue
+            if gap <= DASH_JOIN_M or (id(q), c) in taken:
+                continue
+            if min(s[b] - s[a], s[d] - s[c]) < 0.5 * gap:  # too little line to go by
+                continue
+            near = np.searchsorted(nodes, [s[b] - NODE_M, s[c] + NODE_M])
+            if near[0] != near[1]:
+                continue
+            # Where both were heading, half way.
+            i, j = max(a, b - 25), min(d, c + 25)
+            slope = [(o[v] - o[u]) / max(s[v] - s[u], 1.0) for o, u, v in
+                     ((p.offset, i, b), (q.offset, c, j))]  # fmt: skip
+            slope = np.clip(slope, -0.03, 0.03)
+            miss = abs(p.offset[b] + slope[0] * gap / 2 - q.offset[c] + slope[1] * gap / 2)
+            miss = min(miss, abs(p.offset[b] - q.offset[c]))
+            if miss <= MEET_M and (best is None or miss < best[0]):
+                best = (miss, q, c)
+        if best is None:
+            continue
+        _, q, c = best
+        k = np.arange(b, c + 1)
+        way = np.interp(s[k], [s[b], s[c]], [p.offset[b], q.offset[c]])
+        others = [r for r in lines if r is not p and r is not q and r.colour != "green"]
+        if any((np.abs(r.offset[k] - way)[:-1] < DOUBLE_M)[r.keep[b:c]].any() for r in others
+               if not (r.colour == p.colour == "yellow")):  # fmt: skip
+            continue
+        taken.add((id(q), c))
+        new = PaintLine(p.colour, np.array(p.offset), p.width, np.zeros(len(s) - 1, bool), p.role)
+        new.offset[k] = way
+        new.offset[:b], new.offset[c + 1 :] = p.offset[b], q.offset[c]
+        if solid[id(p), a, "end"] and solid[id(q), c, "start"]:
+            new.keep[b:c] = True
+        else:  # from the last dash to the next one
+            u = painted_runs(p.keep[a:b], s[a : b + 1], 0.1)[-1]
+            v = painted_runs(q.keep[c:], s[c:], 0.1)[0]
+            first, last = (a + u[0], a + u[1]), (c + v[0], c + v[1])
+            if s[first[1]] - s[first[0]] > DASH_M:
+                first = (first[1] - 3, first[1])
+            _broken_between(new, s, first, last)
+        out.append(new)
+    return out
+
+
+def _meet(lines: list[PaintLine], s: np.ndarray) -> None:
+    """One line's end and the next one's start, a step aside, both led half way."""
+    runs = [(p, a, b) for p in lines if p.colour != "green" for a, b in painted_runs(p.keep, s)]
+    moves = []
+    for p, a, b in runs:
+        for q, c, d in runs:
+            if p is q or q.colour != p.colour or abs(s[c] - s[b]) > DASH_JOIN_M:
+                continue
+            step = q.offset[c] - p.offset[b]
+            if not 0.05 < abs(step) <= STEP_M or d <= b:
+                continue
+            taken = any(r is not p and r is not q and r.keep[max(b - 3, 0) : c + 3].any()
+                        and abs(r.offset[b] - p.offset[b]) < abs(step) for r in lines)  # fmt: skip
+            if not taken:
+                moves.append((p, a, b, 0.5 * step))
+                moves.append((q, d, c, -0.5 * step))
+    for p, far, at, by in moves:
+        reach = min(max(EASE_M, 30.0 * abs(by)), max(abs(s[far] - s[at]), 1.0))
+        behind = (s - s[at]) * np.sign(s[far] - s[at])
+        t = np.clip(1.0 - behind / reach, 0.0, 1.0)
+        here = np.zeros(len(s), bool)
+        here[min(far, at) : max(far, at) + 1] = True
+        beyond = behind < 0
+        p.offset += by * np.where(here | (beyond & (behind > -3.0)), t * t * (3 - 2 * t), 0.0)
+
+
+def _one_rhythm(lines: list[PaintLine], s: np.ndarray) -> None:
+    """Where one broken line takes over from another, two dashes can almost touch: one goes."""
+    whites = _whites(lines)
+    pieces = [(p, a, b) for p in whites for a, b in painted_runs(p.keep, s, 0.1)]
+    for p, a, b in pieces:
+        if s[b] - s[a] > DASH_M or not p.keep[a:b].all():
+            continue
+        for q, c, d in pieces:
+            near = abs(s[c] - s[b]) < 3.0 or abs(s[a] - s[d]) < 3.0
+            if q is p or not near or not q.keep[c:d].any():
+                continue
+            if abs(q.offset[c] - p.offset[a]) < MEET_M and s[d] - s[c] >= s[b] - s[a]:
+                p.keep[a:b] = False
+                break
+
+
+def _no_stubs(lines: list[PaintLine], s: np.ndarray) -> None:
+    """No scrap of a line on its own."""
+    for p in lines:
+        if p.colour == "green":
+            continue
+        for a, b in painted_runs(p.keep, s):
+            if s[b] - s[a] >= STUB_M:
+                continue
+            c = slice(max(a - 12, 0), b + 12)
+            joins = any(
+                q is not p and q.colour == p.colour
+                and (q.keep[c] & (np.abs(q.offset[:-1][c] - p.offset[a]) < MEET_M)).any()
+                for q in lines
+            )  # fmt: skip
+            if not joins:
+                p.keep[a:b] = False
+
+
+def clear_of_lines(
+    lines: Sequence[PaintLine], xz: np.ndarray, left: np.ndarray, others: shapely.Geometry
+) -> list[PaintLine]:
+    """`lines` of a road (stations `xz`, unit vectors `left`) without the white pieces that run
+    along the lines `others`, painted already."""
+    if others.is_empty:
+        return list(lines)
+    out = []
+    for p in lines:
+        if p.colour == "white":
+            at = xz + left * np.asarray(p.offset)[:, None]
+            near = shapely.dwithin(others, shapely.points(0.5 * (at[:-1] + at[1:])), DOUBLE_M)
+            p = dataclasses.replace(p, keep=np.asarray(p.keep, bool) & ~near)
+        out.append(p)
+    return [p for p in out if p.keep.any()]
+
+
+def clear_of_islands(
+    lines: Sequence[PaintLine],
+    s: np.ndarray,
+    xz: np.ndarray,
+    left: np.ndarray,
+    islands: shapely.Geometry,
+) -> list[PaintLine]:
+    """`lines` without what lies under a raised island. A line along an island's edge was the
+    curb itself, seen from the air: all of it goes, not only the hidden pieces."""
+    if islands.is_empty:
+        return list(lines)
+    out = []
+    for p in lines:
+        at = xz + left * np.asarray(p.offset)[:, None]
+        mid = shapely.points(0.5 * (at[:-1] + at[1:]))
+        under = np.asarray(p.keep, bool) & shapely.dwithin(islands, mid, 0.5 * p.width + 0.02)
+        if under.any():
+            keep = np.asarray(p.keep, bool) & ~under
+            for a, b in painted_runs(p.keep, np.asarray(s, np.float64)):
+                beside = shapely.dwithin(islands, mid[a:b], 0.45)
+                if under[a:b].any() and beside.mean() > 0.5:
+                    keep[a:b] = False
+            p = dataclasses.replace(p, keep=keep)
+        out.append(p)
+    return [p for p in out if p.keep.any()]
