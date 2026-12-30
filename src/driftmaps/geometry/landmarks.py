@@ -417,7 +417,7 @@ def cemetery(st: _Site, m: Landmark, ring: np.ndarray, photo, taken: shapely.Geo
     rows, along = np.arange(-reach, reach, 4.2), np.arange(-reach, reach, 1.9)
     q = (o + f * along[None, :, None] + s * rows[:, None, None]).reshape(-1, 2)
     q = q[shapely.contains_xy(poly, *q.T)]
-    q = q[st.road.query(q)[0] < 200.0] if len(q) else q
+    q = q[st.road.query(q)[0] < 130.0] if len(q) else q
     if not len(q):
         return
     rng = np.random.default_rng(abs(m.id) % 2**32)

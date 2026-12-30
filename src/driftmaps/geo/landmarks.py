@@ -28,12 +28,14 @@ import numpy.typing as npt
 
 from driftmaps.geo.buildings import _fmt, _read_gz_json, _relation_rings, _ring, _write_gz
 from driftmaps.geo.overpass import OverpassError, default_cache_dir, post_query, query_cache_key
+from driftmaps.parallel import pool
 
 __all__ = ["Landmark", "Landmarks", "far_query", "fetch_landmarks", "kind_of", "near_query",
            "parse", "tiles"]  # fmt: skip
 
 NEAR_M, FAR_M = 250.0, 1500.0
-NEAR_DEG, FAR_DEG = 0.02, 0.1
+NEAR_DEG, FAR_DEG = 0.04, 0.1
+WORKERS = 3
 TRACKS = ("rail", "light_rail", "narrow_gauge")
 # man_made=* -> what to build. Underground tanks and covered reservoirs do not show.
 MAN_MADE = {
@@ -229,27 +231,29 @@ def fetch_landmarks(
     route_lonlat: npt.ArrayLike, *, cache_dir: Path | str | None = None,
     mirrors: Sequence[str] | None = None, offline: bool = False, **post_kwargs,
 ) -> Landmarks:  # fmt: skip
-    """The landmarks near the (N, 2) lon/lat route line, one query after the other. A tile that
+    """The landmarks near the (N, 2) lon/lat route line, `WORKERS` queries at a time. A tile that
     cannot be had is left out; OverpassError when none can."""
     cache = Path(cache_dir) if cache_dir is not None else default_cache_dir()
     queries = [near_query(t) for t in tiles(route_lonlat, NEAR_M, NEAR_DEG)]
     queries += [far_query(t) for t in tiles(route_lonlat, FAR_M, FAR_DEG)]
-    good, error = [], None
-    for query in queries:
+
+    def load(query: str) -> Mapping | OverpassError:
         path = cache / "overpass" / f"{query_cache_key(query)}.json.gz"
         payload = _read_gz_json(path)
         if payload is None:
             if offline:
-                error = OverpassError("no cached Overpass landmark data for this route")
-                continue
+                return OverpassError("no cached Overpass landmark data for this route")
             try:
                 body = post_query(query, mirrors, **post_kwargs)
             except OverpassError as e:
-                error = e
-                continue
+                return e
             payload = json.loads(body)
             _write_gz(path, body)
-        good.append(payload)
-    if not good and error is not None:
-        raise error
+        return payload
+
+    with pool(WORKERS) as ex:
+        got = list(ex.map(load, queries))
+    good = [g for g in got if not isinstance(g, OverpassError)]
+    if got and not good:
+        raise next(g for g in got if isinstance(g, OverpassError))
     return parse(*good)
