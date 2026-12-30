@@ -615,6 +615,10 @@ def town(
     ),
     out: Path = typer.Option(Path("out/tracks"), help="Folder to write the squares into."),
     retry_failed: bool = typer.Option(False, help="Also build the squares that failed before."),
+    redo_incomplete: bool = typer.Option(
+        False, help="Also build again the squares that were built without some data "
+        "(a server did not answer).",
+    ),
     only: list[str] = typer.Option(None, help="Build only this square (r0c1). Repeatable."),
     status: bool = typer.Option(False, help="Only show what is built; build nothing."),
     min_free_gb: float = typer.Option(
@@ -638,7 +642,8 @@ def town(
             tgrid = tw.grid_from_args(corner, grid, area, square)
             state = tw.build_town(
                 tgrid, out, name=name, town_id=tid, build_args=list(ctx.args),
-                retry_failed=retry_failed, only=only or None, min_free_gb=min_free_gb,
+                retry_failed=retry_failed, redo_incomplete=redo_incomplete,
+                only=only or None, min_free_gb=min_free_gb,
                 say=typer.echo,
             )  # fmt: skip
     except tw.TownError as e:

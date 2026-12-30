@@ -127,6 +127,9 @@ class SquareRun:
     seconds: float
     peak_mb: float | None = None  # the build's highest memory use, where it can be measured
     message: str = ""  # the last "error: ..." line of the build, if it gave one
+    # What the build could not download and went without ("... unavailable (...)" warnings):
+    # the square is whole to drive, but poorer than it should be.
+    missing: tuple[str, ...] = ()
 
 
 Runner = Callable[[Square, str, Path], SquareRun]
@@ -184,6 +187,17 @@ def _last_error(log: Path) -> str:
     return ""
 
 
+def _went_without(log: Path) -> tuple[str, ...]:
+    """The build's warnings about data it could not get, without the server's own words."""
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ()
+    went = re.compile(r"warning\s+(.*?\b(?:unavailable|could not be downloaded))")
+    found = [m[1].strip() for ln in lines if (m := went.match(ln))]
+    return tuple(dict.fromkeys(found))
+
+
 def subprocess_runner(
     out_dir: Path,
     name: str,
@@ -221,7 +235,8 @@ def subprocess_runner(
                 proc.kill()
                 proc.wait()
                 raise
-        return SquareRun(proc.returncode, time.monotonic() - t0, peak, _last_error(log))
+        return SquareRun(proc.returncode, time.monotonic() - t0, peak, _last_error(log),
+                         _went_without(log))  # fmt: skip
 
     return run
 
@@ -277,6 +292,7 @@ def build_town(
     build_args: Sequence[str] = (),
     runner: Runner | None = None,
     retry_failed: bool = False,
+    redo_incomplete: bool = False,
     only: Sequence[str] | None = None,
     min_free_gb: float = 0.0,
     memory_wait_s: float = 1800.0,
@@ -286,6 +302,8 @@ def build_town(
     (also in `<out_dir>/<town_id>_town/town.json`). A square's track is `<town_id>_<key>`.
 
     `only`: just these squares (`r0c1`). `retry_failed`: also the ones that failed before.
+    `redo_incomplete`: also the built ones whose build went without some data (a server did
+    not answer), to get them whole.
     `min_free_gb`: wait (at most `memory_wait_s`) for this much free memory before a square."""
     out_dir = Path(out_dir)
     town_dir = out_dir / f"{town_id}_town"
@@ -325,6 +343,9 @@ def build_town(
             rec["status"] = TODO
         if rec["status"] == BUILT and _kn5_mb(out_dir / rec["track"]) is None:
             rec["status"] = TODO  # its folder is gone
+        if rec["status"] == BUILT and redo_incomplete and rec.get("missing"):
+            if only is None or sq.key in only:
+                rec["status"] = TODO
     _save(path, state)
     run = runner or subprocess_runner(out_dir, name, build_args)
     again = (TODO, FAILED) if retry_failed else (TODO,)
@@ -352,10 +373,12 @@ def build_town(
         rec["finished"] = _now()
         mb = _kn5_mb(out_dir / rec["track"])
         if got.code == 0 and mb is not None:
-            rec.update(status=BUILT, kn5_mb=round(mb, 1))
+            rec.update(status=BUILT, kn5_mb=round(mb, 1), missing=list(got.missing))
             done_s.append(got.seconds)
             peak = "" if got.peak_mb is None else f", {got.peak_mb / 1024:.1f} GB of memory"
             say(f"{sq.key}  built in {got.seconds:.0f} s{peak}, {mb:.0f} MB")
+            for what in got.missing:
+                say(f"{sq.key}  built without: {what}")
         elif got.message and got.code != -9:
             # The builder refused it (no street long enough for a start line, no streets at
             # all, ...): building it again would end the same way.
@@ -387,6 +410,10 @@ def summary(state: dict) -> str:
             f"{sum(r.get('kn5_mb', 0) for r in built):.0f} MB"
             + (f", highest memory use {max(peaks) / 1024:.1f} GB" if peaks else "")
         )
+    poor = [key for key, r in state["squares"].items()
+            if r["status"] == BUILT and r.get("missing")]  # fmt: skip
+    for key in poor:
+        lines.append(f"         {key} built without: {'; '.join(state['squares'][key]['missing'])}")
     for key, r in state["squares"].items():
         if r["status"] in (FAILED, SKIPPED):
             lines.append(f"         {key} {r['status'].replace('skipped', 'left out')}: "
@@ -394,6 +421,8 @@ def summary(state: dict) -> str:
     if count[TODO] or count[FAILED]:
         more = " (add --retry-failed for the failed ones)" if count[FAILED] else ""
         lines.append("next     run the same command again to continue" + more)
+    if poor:
+        lines.append("         add --redo-incomplete to build those again when the servers answer")
     return "\n".join(lines)
 
 

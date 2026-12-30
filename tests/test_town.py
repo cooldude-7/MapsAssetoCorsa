@@ -33,8 +33,10 @@ class FakeBuilds:
         if how == "refuse":
             return tw.SquareRun(1, 0.5, 100.0, "there are no public streets in this area")
         folder = self.out / track
-        folder.mkdir(parents=True)
+        folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{track}.kn5").write_bytes(b"x" * 2_000_000)
+        if how == "poor":
+            return tw.SquareRun(0, 3.0, 1500.0, "", ("OSM fields and parking lots unavailable",))
         return tw.SquareRun(0, 3.0, 1500.0)
 
 
@@ -243,3 +245,30 @@ def test_the_edge_report_says_whether_neighbours_meet(tmp_path: Path) -> None:
         _end(mid, line, 100.01, -0.02), _end(mid + 200 * m, line, 90.0)]}))  # fmt: skip
     again = {(e["a"], e["b"]): e for e in tw.edge_report(tmp_path, state)}
     assert again["r0c0", "r0c1"]["meet"] is True
+
+
+def test_a_square_built_without_some_data_is_named_and_can_be_built_again(tmp_path: Path) -> None:
+    state = _build(tmp_path, FakeBuilds(tmp_path, {"r0c1": "poor"}))
+    assert state["squares"]["r0c1"]["status"] == "built"
+    assert state["squares"]["r0c1"]["missing"] == ["OSM fields and parking lots unavailable"]
+    text = tw.summary(state)
+    assert "r0c1 built without: OSM fields" in text and "--redo-incomplete" in text
+    again = FakeBuilds(tmp_path)
+    _build(tmp_path, again)
+    assert again.calls == []
+    redo = FakeBuilds(tmp_path)
+    state = _build(tmp_path, redo, redo_incomplete=True)
+    assert redo.calls == ["r0c1"] and state["squares"]["r0c1"]["missing"] == []
+    assert "--redo-incomplete" not in tw.summary(state)
+
+
+def test_what_a_build_went_without_is_read_from_its_log(tmp_path: Path) -> None:
+    log = tmp_path / "a.log"
+    log.write_text(
+        "houses   12 buildings\n"
+        "warning  OSM fields, parking lots and bus stops unavailable (all mirrors failed:)\n"
+        "warning  no loop of streets passes the start\n"
+        "warning  OSM fields, parking lots and bus stops unavailable (all mirrors failed:)\n"
+    )
+    assert tw._went_without(log) == ("OSM fields, parking lots and bus stops unavailable",)
+    assert tw._went_without(tmp_path / "none.log") == ()
