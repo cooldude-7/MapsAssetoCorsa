@@ -38,7 +38,7 @@ ANGLES = 60  # directions tried for a dock bar, 3 degrees apart
 BOAT_RES_M = 0.32
 BOAT_LONG = (6.0, 7.5, 9.0, 11.0, 13.5)
 BOAT_WIDE = 0.33  # beam / length
-BOAT_ANGLES = 24  # over half a turn
+BOAT_ANGLES = 18  # over half a turn
 BOAT_SCORE = 0.60  # least correlation of a boat on land ...
 BOAT_SCORE_WATER = 0.55  # ... and on water, where nothing else is light and oval
 BOAT_LIGHT = 150.0  # brightness of its middle (0..255); concrete and planks are 110 to 140 ...
@@ -118,7 +118,14 @@ def _tiles(aerial, zone: shapely.Geometry, res: float) -> Iterator[tuple]:
 def _within(zone: shapely.Geometry, shape, ox: float, oz: float, res: float) -> np.ndarray:
     gx, gz = np.meshgrid(ox + (np.arange(shape[1]) + 0.5) * res,
                          oz + (np.arange(shape[0]) + 0.5) * res)  # fmt: skip
-    return shapely.contains_xy(zone, gx, gz)
+    zone = shapely.clip_by_rect(zone, ox, oz, ox + shape[1] * res, oz + shape[0] * res)
+    out = np.zeros(shape[:2], bool)
+    if not zone.is_empty:  # only the rows and columns it reaches
+        x0, z0, x1, z1 = zone.bounds
+        c = slice(max(0, int((x0 - ox) / res) - 1), int((x1 - ox) / res) + 2)
+        r = slice(max(0, int((z0 - oz) / res) - 1), int((z1 - oz) / res) + 2)
+        out[r, c] = shapely.contains_xy(zone, gx[r, c], gz[r, c])
+    return out
 
 
 # --------------------------------------------------------------------------------------------

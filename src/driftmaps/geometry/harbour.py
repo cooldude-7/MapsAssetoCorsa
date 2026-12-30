@@ -12,7 +12,8 @@ ramps, harbour lights and mooring buoys.
 - **boats**: where the photo shows one, afloat or in the boatyard, each with its size, direction
   and colour. Ontario's photos are taken in spring, when most boats are still ashore, while the
   map's trees have their summer leaves: so the free slips beside the finger docks are filled
-  by chance too (`SLIP_SHARE`). That is a guess, the docks and the yard are not;
+  by chance too (`SLIP_SHARE`; far fewer where the photo is a summer one and shows the boats
+  afloat). That is a guess, the docks and the yard are not;
 - **breakwaters** that lie in the water: a mound of rock (one that is land in the map is shaped by
   `geometry.shores`);
 - **boat ramps**: a concrete slab from the land into the water at each mapped `leisure=slipway`;
@@ -54,7 +55,7 @@ ZONE_M = {"marina": 170.0, "boatyard": 80.0, "pier": 45.0, "slipway": 70.0, "qua
           "dock": 30.0, "breakwater": 20.0, "mooring": 30.0}  # fmt: skip
 AREA_ZONE_M = 40.0  # round a marina or yard mapped as an area
 EDGE_M = 3.0
-YARD_M = 120.0  # boats ashore stand this near a dock, a ramp or a marina
+YARD_M = 190.0  # boats ashore stand this near a dock, a ramp or a marina
 MAX_TILES = 40  # photo squares of 160 m read per map
 
 FLOAT_WIDE_M = 3.3
@@ -62,6 +63,7 @@ FLOAT_M, FIXED_M = 0.45, 1.5  # a deck above the water
 PIER_W_M = 2.2  # a mapped line's width
 SHORE_BAR = 0.6  # a "dock" with this share of it within 2 m of land is the shore itself
 SLIP_SHARE = 0.68
+SUMMER_SHARE = 0.25  # of that where the photo shows the boats afloat
 SIDE_SHARE = 0.3  # places along a dock without fingers
 FINGER_M = (3.5, 17.0)
 MAX_BOATS = 1500
@@ -115,8 +117,8 @@ class Harbour:
 
     def yard(self) -> shapely.Geometry:
         """The ground among the boats ashore: what stands as high as a tree there is a boat."""
-        got = [b.footprint(7.0) for b in self.boats if b.place == "yard"]
-        return shapely.union_all(got).buffer(-4.0) if got else _NONE
+        got = [b.footprint(9.0) for b in self.boats if b.place == "yard"]
+        return shapely.union_all(got).buffer(-5.0) if got else _NONE
 
     def add(self, scene: Scene, hidden: int, add: Callable[..., None]) -> None:
         """Textures, materials and meshes; `add(mesh, name, material, key, **flags)`."""
@@ -320,8 +322,10 @@ def _boat(kind: str, length: float, *keys, **kw) -> B.Boat:
     return B.Boat(kind, round(length * 2) / 2, **kw)
 
 
-def _slips(bars: list[Bar], lev: _Levels, zone, off, seed, taken: list) -> list[Moored]:
-    """Boats in the free slips beside finger docks and along docks without fingers."""
+def _slips(bars: list[Bar], lev: _Levels, zone, off, seed, taken: list,
+           share: float = 1.0) -> list[Moored]:  # fmt: skip
+    """Boats in the free slips beside finger docks and along docks without fingers; `share`:
+    times as many as usual."""
     if not bars:
         return []
     polys = [b.polygon for b in bars]
@@ -363,7 +367,7 @@ def _slips(bars: list[Bar], lev: _Levels, zone, off, seed, taken: list) -> list[
             n = np.array([-d[1], d[0]])
             for s in (-1, 1):
                 k = f"{key}/{s}"
-                if _u01(seed, k, "taken") > (SLIP_SHARE if busy else 0.55):
+                if _u01(seed, k, "taken") > share * (SLIP_SHARE if busy else 0.55):
                     continue
                 want = float(np.clip(b.length * (0.95 + 0.35 * _u01(seed, k, "len")), 5.0, 13.5))
                 kind = _afloat_kind(want, _u01(seed, k, "kind"), busy)
@@ -387,7 +391,7 @@ def _slips(bars: list[Bar], lev: _Levels, zone, off, seed, taken: list) -> list[
                 while t < b.length - 5.0:
                     k = f"{key}/{s}/{round(t)}"
                     long = 5.5 + 4.5 * _u01(seed, k, "len")
-                    if _u01(seed, k, "taken") < SIDE_SHARE and t + long < b.length + 2.0:
+                    if _u01(seed, k, "taken") < share * SIDE_SHARE and t + long < b.length + 2.0:
                         kind = _afloat_kind(long, _u01(seed, k, "kind"), busy)
                         beam = B.beam_of(kind, long)
                         m = a + d * (t + long / 2) + n * s * (b.width / 2 + beam / 2 + 0.3)
@@ -479,7 +483,9 @@ def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
         hb.boats.append(m)
         taken.append((b.x, b.z, m.footprint(0.12)))
     piers = shapely.union_all([p for p, *_ in hb.piers]) if hb.piers else _NONE
-    hb.boats += _slips(bars, lev, zone, shapely.union_all([roads, piers]), seed, taken)
+    # A photo taken in summer shows the boats in their slips: the others are free for a reason.
+    share = SUMMER_SHARE if len(seen) >= max(6, 0.15 * len(bars)) else 1.0
+    hb.boats += _slips(bars, lev, zone, shapely.union_all([roads, piers]), seed, taken, share)
 
     if aerial is not None and not zone.is_empty:
         by = [g.buffer(AREA_ZONE_M if f.area else YARD_M) for f, g in shapes
@@ -489,7 +495,7 @@ def plan_harbour(features: Sequence[ShoreFeature], water, projection, ground, *,
         yard = _nearest_tiles(yard, route, MAX_TILES)
         off = shapely.union_all([solid.buffer(0.3), roads, piers.buffer(0.5)])
         for b in boats_seen(aerial, yard, off=off):
-            if off.intersects(b.footprint(0.2)):
+            if off.intersects(b.footprint(0.2)) or roads.intersects(b.footprint(0.34)):
                 continue
             key = f"{round(b.x)},{round(b.z)}"
             boat = _yard_boat(b, seed, key)
