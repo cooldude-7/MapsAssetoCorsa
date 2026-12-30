@@ -43,6 +43,12 @@ Binds 127.0.0.1 only. Endpoints (all JSON; errors are `{"error": "<plain English
   `GET /api/jobs/<job_id>`: one build at a time, the rest queued (see `jobs.py`);
   `POST /api/jobs/<job_id>/cancel` stops it (409 once its files are being written). A loop route
   builds a circuit; `loop` is optional and, if sent, must match the route.
+  A job's `eta` is the time left in plain words (`eta.py`).
+- `GET /api/builds`: `{active: {job_id, name, track_id} | null, unfinished: [{track_id, name,
+  percent, step, why: "stopped"|"failed"|"closed", error, updated, restarts}]}`: the build
+  under way and the builds that were stopped or cut off (`unfinished.py`);
+  `POST /api/builds/<track_id>/continue` builds that map again as it was asked for
+  (`{job_id, name}`; downloads are reused), `DELETE /api/builds/<track_id>` forgets it.
 - `POST /api/roads {tiles: ["14/x/y", ...]}` (at most 16): the drivable roads crossing those
   z14 map tiles, for the turn-by-turn builder: `{tiles: {"14/x/y": "ok"|"error"},
   nodes: {"<id>": [lon, lat]}, ways: [{id, name, ref, highway, oneway, nodes}], error}`.
@@ -100,6 +106,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -129,6 +136,7 @@ from driftmaps.app.jobs import (
     is_network_error,
 )
 from driftmaps.app.settings import APP_NAME, Settings, SettingsError
+from driftmaps.app.unfinished import Unfinished
 from driftmaps.app.updates import UpdateError, Updater
 
 if TYPE_CHECKING:
@@ -163,6 +171,15 @@ AFTER_UPDATE_REOPEN_S = 15.0  # after an update, open the page unless the old ta
 PAINT_AHEAD_S = 5.0  # after the start: the page comes first
 
 MAP_SERVERS_MESSAGE = "Couldn't reach the map servers - check your internet and try again."
+ROUTE_LIMIT_S = 40.0  # /api/route answers within this, whatever the map servers do
+ROUTE_SLOW_MESSAGE = (
+    "The map servers didn't answer within {limit:.0f} seconds, so the road wasn't found. The "
+    "app is still asking them in the background: press Try again in a moment."
+)
+OFFLINE_ROADS_TIP = (
+    " To stop waiting for them, download Ontario's roads once (the Assetto Corsa button at "
+    "the top right, then Offline roads): roads are then found on this PC."
+)
 STALE_MAP_WARNING = (
     "Couldn't reach the map servers, so this route uses map data saved earlier (it may be "
     "out of date)."
@@ -170,6 +187,12 @@ STALE_MAP_WARNING = (
 COARSE_WARNING = (
     "No detailed elevation data here - elevation will be coarse (30 m), so small bumps and "
     "dips won't be in the road."
+)
+MAX_UNFINISHED_SHOWN = 3
+RESTARTS_NOTE = (
+    "Everything it downloaded is kept (roads, aerial photos, laser scans, heights, street "
+    "photos), so there is no second wait for those. The building steps themselves start "
+    "again from the first one."
 )
 ROUTE_GONE = "That route isn't available any more - draw it again."
 ROADS_GONE = (
@@ -642,6 +665,15 @@ class RouteStore:
 # ---------------------------------------------------------------------------------------------
 
 
+class _RouteWait:
+    """One route download under way (`App._limited_route`): its result, for all who wait."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.route: Route | None = None
+        self.error: Exception | None = None
+
+
 class App:
     """Everything behind the API. Methods take the decoded JSON body and return the JSON
     response, or raise `ApiError`.
@@ -660,8 +692,12 @@ class App:
         self.settings = settings or Settings()
         self.route_fn = route_fn
         self.routes = RouteStore(self.settings.routes_dir)
-        self.jobs = JobQueue(BuildRunner(self.settings, build_fn))
+        self.unfinished = Unfinished(self.settings.data_dir / "unfinished")
+        self.jobs = JobQueue(BuildRunner(self.settings, build_fn, self.unfinished))
+        self.jobs.on_end = self._job_ended
         self._by_pins: OrderedDict[tuple, Route] = OrderedDict()
+        self._route_waits: dict[tuple, _RouteWait] = {}  # route downloads under way, by pins
+        self.route_limit_s = ROUTE_LIMIT_S
         self._lock = threading.Lock()
         self._share_lock = threading.Lock()
         self._tiles: TileStore | None = None
@@ -689,6 +725,7 @@ class App:
         self.port: int | None = None
         self.shutdown_hook: Callable[[], None] | None = None
         self.page_seen = threading.Event()  # the page has called the API since the start
+        self.last_call = 0.0  # time.monotonic() of the page's latest API call (0: none yet)
 
     @property
     def tiles(self) -> TileStore:
@@ -859,11 +896,51 @@ class App:
             log.warning("could not use the cached road tiles: %s", exc)
             return None
 
+    def _remember_route(self, key: tuple, route: Route) -> None:
+        # The page moves its points onto the road (`snapped`) and sends those next time: the
+        # same route, so no new download for it (e.g. after Undo).
+        pins, loop = key
+        on_road = tuple((round(p.snap_lat, 7), round(p.snap_lon, 7)) for p in route.pins)
+        with self._lock:
+            self._by_pins[key] = route
+            if len(route.pins) >= len(pins):
+                self._by_pins.setdefault((on_road[: len(pins)], loop), route)
+            while len(self._by_pins) > ROUTE_MEMORY:
+                self._by_pins.popitem(last=False)
+
+    def _limited_route(self, key: tuple, pins: list[tuple[float, float]], kw: dict) -> Route:
+        """`_call_route` with a time limit: raises `TimeoutError` after `route_limit_s`. The
+        download goes on in its own thread and its route is remembered when it comes, so
+        asking again (Try again) joins it or gets the answer at once, never a second wait."""
+        with self._lock:
+            wait = self._route_waits.get(key)
+            if wait is None:
+                wait = self._route_waits[key] = _RouteWait()
+
+                def work(wait: _RouteWait = wait) -> None:
+                    try:
+                        wait.route = self._call_route(pins, **kw)
+                        self._remember_route(key, wait.route)
+                    except Exception as exc:  # handed to whoever waits
+                        wait.error = exc
+                    finally:
+                        with self._lock:
+                            self._route_waits.pop(key, None)
+                        wait.done.set()
+
+                threading.Thread(target=work, name="drift-maps-route", daemon=True).start()
+        if not wait.done.wait(self.route_limit_s):
+            raise TimeoutError(f"no route within {self.route_limit_s:.0f} s")
+        if wait.error is not None:
+            raise wait.error
+        assert wait.route is not None
+        return wait.route
+
     def _base_route(
         self, pins: list[tuple[float, float]], loop: bool = False
     ) -> tuple[Route, list[str]]:
         """The route through the pins as given (not reversed; with `loop`, back to the first
-        pin), and data warnings."""
+        pin), and data warnings. Never takes much longer than `route_limit_s`."""
         from driftmaps.geo.router import RouteError
 
         key = (tuple(pins), loop)
@@ -874,7 +951,7 @@ class App:
             return cached, []
         notes: list[str] = []
         try:
-            route = self._call_route(pins, **kw)
+            route = self._limited_route(key, pins, kw)
         except RouteError as exc:
             raise route_error(exc, pins) from None
         except Exception as exc:
@@ -887,19 +964,21 @@ class App:
             except RouteError as exc2:
                 raise route_error(exc2, pins) from None
             except Exception:
-                raise ApiError(502, MAP_SERVERS_MESSAGE) from None
+                tip = "" if self._offline_roads_ready() else OFFLINE_ROADS_TIP
+                if isinstance(exc, TimeoutError) and str(exc).startswith("no route within"):
+                    slow = ROUTE_SLOW_MESSAGE.format(limit=self.route_limit_s)
+                    raise ApiError(504, slow + tip, {"retry": True, "slow": True}) from None
+                raise ApiError(502, MAP_SERVERS_MESSAGE + tip, {"retry": True}) from None
             notes.append(STALE_MAP_WARNING)
             return route, notes  # not remembered: try the map servers again next time
-        # The page moves its points onto the road (`snapped`) and sends those next time: the
-        # same route, so no new download for it (e.g. after Undo).
-        on_road = tuple((round(p.snap_lat, 7), round(p.snap_lon, 7)) for p in route.pins)
-        with self._lock:
-            self._by_pins[key] = route
-            if len(route.pins) >= len(pins):
-                self._by_pins.setdefault((on_road[: len(pins)], loop), route)
-            while len(self._by_pins) > ROUTE_MEMORY:
-                self._by_pins.popitem(last=False)
         return route, notes
+
+    def _offline_roads_ready(self) -> bool:
+        """True when Ontario's roads are on this PC (no tip to download them then)."""
+        try:
+            return self.offline.status().get("state") == "ready"
+        except Exception:  # only decides whether a tip is shown
+            return False
 
     def route(self, body: dict) -> dict:
         pins = parse_pins(body.get("pins"))
@@ -954,7 +1033,28 @@ class App:
         except ValueError as exc:
             raise ApiError(400, str(exc)) from None
         stats: dict = {}
-        found, error = self.tiles.get(tiles, stats=stats)
+        box: dict = {}
+
+        def work() -> None:
+            try:
+                box["got"] = self.tiles.get(tiles, stats=stats)
+            except Exception as exc:  # raised below, in the request
+                box["error"] = exc
+
+        # The same time limit as for routes: a download that drags on goes on by itself and
+        # fills the cache; the page gets what is there and asks for the rest again.
+        store = self.tiles
+        worker = threading.Thread(target=work, name="drift-maps-roads", daemon=True)
+        worker.start()
+        worker.join(self.route_limit_s)
+        if "error" in box:
+            raise box["error"]
+        if "got" in box:
+            found, error = box["got"]
+        else:
+            found = {t: d for t in tiles if (d := store.cached(t)) is not None}
+            error = "slow"
+            stats.setdefault("download_s", self.route_limit_s)
         nodes, ways = self.tiles.api_payload(found[t] for t in tiles if t in found)
         hint = None
         if stats.get("download_s", 0.0) >= SLOW_ROADS_S:
@@ -1202,6 +1302,8 @@ class App:
         conflict = folder_conflict(track_id, folders)
         if conflict:
             raise ApiError(409, conflict)
+        # Noted from now on, also while it waits in the queue: cut off, it can be continued.
+        self.unfinished.begin(track_id, name, {**body, "name": name, "track_id": track_id})
         job = self.jobs.submit(
             BuildRequest(
                 route_id=route_id,
@@ -1225,9 +1327,84 @@ class App:
                 models=models,
                 parked_cars=bool(opts.get("parked_cars", True)),
                 traffic_cars=bool(opts.get("traffic_cars", False)),
+                body={**body, "name": name, "track_id": track_id},
             )
         )
         return {"job_id": job.id}
+
+    # -- builds that didn't finish (app.unfinished) ----------------------------------------------
+
+    def _job_ended(self, job) -> None:
+        """Note why a build ended without a track, for "Continue"."""
+        track_id = getattr(job.request, "track_id", None)
+        snap = job.snapshot()
+        if track_id and snap["state"] == "cancelled":
+            self.unfinished.end(track_id, "stopped")
+        elif track_id and snap["state"] == "error":
+            self.unfinished.end(track_id, "failed", snap["error"])
+
+    def builds(self) -> dict:
+        """The build under way (so a page opened later can show it) and the builds that were
+        cut off: which map, how far it was, why it ended and what continuing means."""
+        from driftmaps.app import eta
+
+        active = [j for j in self.jobs.active() if hasattr(j.request, "track_id")]
+        busy = {j.request.track_id for j in active}
+        history = eta.load_history(self.settings.data_dir / eta.HISTORY_FILE)
+        out = []
+        for note in self.unfinished.all():
+            if note["track_id"] in busy:
+                continue
+            body = note["body"]
+            kind = "area" if body.get("area") is not None else "route"
+            route = self.routes.get(body.get("route_id")) if kind == "route" else None
+            km = getattr(route, "length_m", 0.0) / 1000.0  # 0: size unknown, not scaled
+            typical = eta.typical_total_s(history, kind, km or None)
+            state = note.get("state")
+            out.append({
+                "track_id": note["track_id"],
+                "name": note.get("name") or note["track_id"],
+                "percent": int(round(100 * float(note.get("progress") or 0.0))),
+                "step": note.get("step") or "",
+                # "stopped" by the user, "failed", or "closed": the app went away under it
+                "why": state if state in ("stopped", "failed") else "closed",
+                "error": note.get("error"),
+                "updated": note.get("updated"),
+                "restarts": RESTARTS_NOTE
+                + (f" A map like this took {eta.say_span(typical)} here." if typical else ""),
+            })  # fmt: skip
+        first = active[0] if active else None
+        return {
+            "active": None
+            if first is None
+            else {"job_id": first.id, "name": first.request.name,
+                  "track_id": first.request.track_id},
+            "unfinished": out[:MAX_UNFINISHED_SHOWN],
+        }  # fmt: skip
+
+    def continue_build(self, track_id: str) -> dict:
+        """Build an unfinished map again, exactly as it was asked for."""
+        note = self.unfinished.get(track_id)
+        if note is None:
+            raise ApiError(404, "That map isn't waiting to be continued any more.")
+        if any(getattr(j.request, "track_id", None) == track_id for j in self.jobs.active()):
+            raise ApiError(409, "That map is already being built.")
+        try:
+            started = self.build(dict(note["body"]))
+        except ApiError as exc:
+            if exc.status == 404:  # its route was cleared away: nothing to continue from
+                self.unfinished.done(track_id)
+                raise ApiError(
+                    410, "That map's road isn't saved any more - draw it again and create it."
+                ) from None
+            raise
+        return {**started, "name": note.get("name") or track_id}
+
+    def forget_build(self, track_id: str) -> dict:
+        if any(getattr(j.request, "track_id", None) == track_id for j in self.jobs.active()):
+            raise ApiError(409, "That map is being built right now - stop it first.")
+        self.unfinished.done(track_id)
+        return self.builds()
 
     def job(self, job_id: str) -> dict:
         job = self.jobs.get(job_id)
@@ -1601,6 +1778,7 @@ class _Handler(BaseHTTPRequestHandler):
         segs = [urllib.parse.unquote(s) for s in path.split("/")[2:] if s]
         key = (method, segs[0] if segs else "", len(segs))
         app.page_seen.set()
+        app.last_call = time.monotonic()
         if key == ("GET", "status", 1):
             self._json(200, app.status())
         elif key == ("POST", "settings", 1):
@@ -1625,6 +1803,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, app.job(segs[1]))
         elif key == ("POST", "jobs", 3) and segs[2] == "cancel":
             self._json(200, app.cancel_job(segs[1]))
+        elif key == ("GET", "builds", 1):
+            self._json(200, app.builds())
+        elif key == ("POST", "builds", 3) and segs[2] == "continue":
+            self._body()
+            self._json(200, app.continue_build(segs[1]))
+        elif key == ("DELETE", "builds", 2):
+            self._json(200, app.forget_build(segs[1]))
         elif key == ("GET", "tracks", 1):
             self._json(200, app.tracks())
         elif key == ("DELETE", "tracks", 2):
@@ -1667,6 +1852,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "profile",
                 "build",
                 "jobs",
+                "builds",
                 "tracks",
                 "open-folder",
                 "install-touge",
@@ -1839,6 +2025,21 @@ def _paint_ahead(app: App) -> None:
         log.warning("couldn't paint the textures ahead", exc_info=True)
 
 
+def _open_server(settings: Settings, port: int | None, tries: int = 1) -> AppServer:
+    """The app on its port. The background copy tries for a while: the app whose window was
+    closed may hold the port a moment longer."""
+    for left in range(tries - 1, -1, -1):
+        app = App(settings)
+        try:
+            return AppServer(app, port)
+        except OSError:
+            app.close()
+            if not left:
+                raise
+            time.sleep(0.5)
+    raise OSError("no tries")  # not reached
+
+
 def run(
     port: int | None = None,
     open_browser: bool = True,
@@ -1852,8 +2053,15 @@ def run(
     `after_update` (the installer restarted it) the page the user had open reloads itself, so
     the browser opens only if no page has called within AFTER_UPDATE_REOPEN_S.
     """
+    from driftmaps.app import closeguard
+
     settings = Settings(data_dir)
     _setup_logging(settings.data_dir)
+    # The copy started when the window was closed during a build (see closeguard): the app it
+    # replaces still holds the port for a moment.
+    background = closeguard.is_background()
+    if background:
+        closeguard.wait_for_old(lambda: running_instance(port or DEFAULT_PORT))
     if port is None:
         existing = running_instance(DEFAULT_PORT)
         if existing:
@@ -1862,7 +2070,7 @@ def run(
                 webbrowser.open(existing)
             return
     try:
-        server = AppServer(App(settings), port)
+        server = _open_server(settings, port, tries=20 if background else 1)
     except OSError as exc:
         _say(f"Couldn't start the app on port {port}: {exc}")
         raise SystemExit(1) from None
@@ -1883,6 +2091,12 @@ def run(
         timer.start()
     elif open_browser:
         threading.Timer(0.3, webbrowser.open, args=(url,)).start()
+    closeguard.install(app)  # Windows: closing the window during a build asks, never loses it
+    if background:
+        threading.Thread(
+            target=closeguard.background, args=(app, server.request_stop),
+            name="drift-maps-background", daemon=True,
+        ).start()  # fmt: skip
     app.updater.start_background_check()
     ahead = threading.Timer(PAINT_AHEAD_S, _paint_ahead, args=(app,))
     ahead.daemon = True
@@ -1891,5 +2105,7 @@ def run(
         server.serve_forever()
     except KeyboardInterrupt:
         _say("Stopping.")
+        if app.jobs.active():  # Ctrl+C during a build: say that it isn't lost
+            _say("A map was being made. Open the app again and click Continue this map.")
     finally:
         server.stop()

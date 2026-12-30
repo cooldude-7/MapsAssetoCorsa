@@ -327,7 +327,9 @@ def test_route_errors_are_plain(env, monkeypatch):
 
     monkeypatch.setattr(router, "route_from_pins", no_net)
     status, body = env.client.post("/api/route", {"pins": [PIN_A, [43.81, -79.98]]})
-    assert status == 502 and body["error"] == MAP_SERVERS_MESSAGE and "far_pin" not in body
+    assert status == 502 and body["error"].startswith(MAP_SERVERS_MESSAGE)
+    assert "far_pin" not in body and body["retry"] is True  # the page offers Try again
+    assert "download Ontario's roads" in body["error"]  # what to do about it
 
     def boom(pins, cache_dir=None, **kw):
         raise KeyError("bad data")
@@ -1355,3 +1357,223 @@ def test_a_refused_request_is_read_to_its_end(env):
         sock.settimeout(10)
         sock.sendall(b"}")
         assert b" 403 " in sock.recv(64)
+
+
+# ---------------------------------------------------------------------------------------------
+# "Finding the road" can't hang: the route answers within a time limit
+# ---------------------------------------------------------------------------------------------
+
+
+def test_route_gives_up_on_slow_map_servers_and_try_again_gets_the_late_answer(
+    env, monkeypatch, forks_route
+):
+    release = threading.Event()
+    calls = []
+
+    def slow(pins, cache_dir=None, offline=False, **kw):
+        calls.append(offline)
+        if offline:  # nothing saved for this road
+            raise OverpassError("no cached Overpass data for this corridor")
+        assert release.wait(10)
+        return forks_route
+
+    monkeypatch.setattr(router, "route_from_pins", slow)
+    env.srv.app.route_limit_s = 0.2
+    t0 = time.monotonic()
+    status, body = env.client.post("/api/route", {"pins": [PIN_A, PIN_B]})
+    assert time.monotonic() - t0 < 5.0
+    assert status == 504 and body["retry"] is True and body["slow"] is True
+    assert "didn't answer within 0 seconds" in body["error"] and "Try again" in body["error"]
+    assert calls == [False, True]
+    # Try again while the first download still runs: it joins it, no second download.
+    status, body = env.client.post("/api/route", {"pins": [PIN_A, PIN_B]})
+    assert status == 504 and calls == [False, True, True]
+    release.set()
+    end = time.monotonic() + 5
+    while env.srv.app._route_waits and time.monotonic() < end:
+        time.sleep(0.01)
+    # The answer came late: it was kept, so Try again has it at once.
+    status, body = env.client.post("/api/route", {"pins": [PIN_A, PIN_B]})
+    assert status == 200 and body["length_m"] > 0 and calls == [False, True, True]
+
+
+def test_slow_map_servers_fall_back_to_saved_roads(env, monkeypatch, forks_route):
+    release = threading.Event()
+
+    def slow(pins, cache_dir=None, offline=False, **kw):
+        if not offline:
+            release.wait(10)
+            raise OverpassError("all Overpass mirrors failed")
+        return forks_route
+
+    monkeypatch.setattr(router, "route_from_pins", slow)
+    env.srv.app.route_limit_s = 0.2
+    status, body = env.client.post("/api/route", {"pins": [PIN_A, PIN_B]})
+    release.set()
+    assert status == 200 and STALE_MAP_WARNING in body["warnings"]
+
+
+def test_road_tiles_answer_within_the_time_limit(env, overpass):
+    release = threading.Event()
+    real = env.srv.app.tiles.get
+
+    def slow(tiles, stats=None):
+        assert release.wait(10)
+        return real(tiles, stats=stats)
+
+    env.srv.app.tiles.get = slow
+    env.srv.app.route_limit_s = 0.2
+    t0 = time.monotonic()
+    status, body = env.client.post("/api/roads", {"tiles": [ROUTE_TILE]})
+    release.set()
+    assert time.monotonic() - t0 < 5.0
+    assert status == 200 and body["tiles"] == {ROUTE_TILE: "error"}
+    assert body["error"] == MAP_SERVERS_MESSAGE
+
+
+# ---------------------------------------------------------------------------------------------
+# A stopped or cut-off build can be continued; the time left is learned from finished builds
+# ---------------------------------------------------------------------------------------------
+
+
+def start_named_build(env, name="Maple Hollow Road"):
+    route = make_route(env.client)
+    body = {"route_id": route["route_id"], "name": name, "options": {"trees": False}}
+    status, started = env.client.post("/api/build", body)
+    assert status == 200, started
+    return started["job_id"]
+
+
+def test_a_stopped_build_is_offered_again_and_continues_with_the_same_options(env):
+    env.build.gate = threading.Event()
+    job_id = start_named_build(env)
+    end = time.monotonic() + 5
+    while not env.build.calls and time.monotonic() < end:
+        time.sleep(0.01)
+    status, builds = env.client.get("/api/builds")
+    assert status == 200 and builds["unfinished"] == []  # it is running: nothing to continue
+    assert builds["active"] == {
+        "job_id": job_id, "name": "Maple Hollow Road", "track_id": "dm_maple_hollow_road"
+    }  # fmt: skip
+    status, _ = env.client.post(f"/api/jobs/{job_id}/cancel", {})
+    assert status == 200
+    env.client.wait_job(job_id, states=("cancelled",))
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        status, builds = env.client.get("/api/builds")
+        if builds["unfinished"]:
+            break
+        time.sleep(0.02)
+    (item,) = builds["unfinished"]
+    assert builds["active"] is None
+    assert item["track_id"] == "dm_maple_hollow_road" and item["name"] == "Maple Hollow Road"
+    assert item["why"] == "stopped" and 0 <= item["percent"] < 100
+    assert "downloaded is kept" in item["restarts"] and "start" in item["restarts"]
+    assert "token" not in json.dumps(builds).lower() and "MLY" not in json.dumps(builds)
+
+    env.build.gate = None
+    status, again = env.client.post("/api/builds/dm_maple_hollow_road/continue", {})
+    assert status == 200 and again["name"] == "Maple Hollow Road"
+    job = env.client.wait_job(again["job_id"])
+    assert job["state"] == "done" and job["result"]["track_id"] == "dm_maple_hollow_road"
+    first, second = env.build.calls
+    assert second[0] is first[0] and second[2].trees is False  # same road, same options
+    status, builds = env.client.get("/api/builds")
+    assert builds == {"active": None, "unfinished": []}  # built: nothing left to continue
+    status, body = env.client.post("/api/builds/dm_maple_hollow_road/continue", {})
+    assert status == 404
+
+
+def test_a_build_cut_off_by_the_app_closing_continues_after_a_restart(env, tmp_path):
+    env.build.gate = threading.Event()
+    start_named_build(env, "Cedar Run")
+    end = time.monotonic() + 5
+    while not env.build.calls and time.monotonic() < end:
+        time.sleep(0.01)
+    # The app goes away under the build (window closed, crash): a new one on the same folder.
+    build2 = FakeBuild()
+    srv2 = AppServer(App(Settings(env.settings.data_dir, discover=lambda: env.ac),
+                         build_fn=build2), port=0).start()  # fmt: skip
+    try:
+        c = Client(srv2)
+        status, builds = c.get("/api/builds")
+        (item,) = builds["unfinished"]
+        assert item["why"] == "closed" and item["name"] == "Cedar Run"
+        status, again = c.post(f"/api/builds/{item['track_id']}/continue", {})
+        assert status == 200, again
+        job = c.wait_job(again["job_id"])
+        assert job["state"] == "done" and len(build2.calls) == 1
+        assert build2.calls[0][2].trees is False and build2.calls[0][0].length_m > 0
+        assert c.get("/api/builds")[1]["unfinished"] == []
+    finally:
+        env.build.gate.set()
+        srv2.stop()
+
+
+def test_a_failed_build_says_why_and_can_be_forgotten(env):
+    env.build.error = OverpassError("all mirrors failed")
+    job_id = start_named_build(env, "Birch Line")
+    env.client.wait_job(job_id)
+    end = time.monotonic() + 5
+    while time.monotonic() < end and not env.client.get("/api/builds")[1]["unfinished"]:
+        time.sleep(0.02)
+    (item,) = env.client.get("/api/builds")[1]["unfinished"]
+    assert item["why"] == "failed" and "internet" in item["error"]
+    status, body, _ = env.client.call("DELETE", "/api/builds/dm_birch_line")
+    assert status == 200 and body["unfinished"] == []
+    status, body, _ = env.client.call("DELETE", "/api/builds/..%2F..%2Fsettings")
+    assert status == 200  # not a track id: nothing is touched
+    assert (env.settings.data_dir / "unfinished").is_dir()
+
+
+def test_a_finished_build_teaches_the_time_left(env):
+    env.build.gate = threading.Event()
+    job_id = start_named_build(env, "First Map")
+    time.sleep(0.3)  # a build that takes a moment
+    env.build.gate.set()
+    env.client.wait_job(job_id)
+    times = json.loads((env.settings.data_dir / "build_times.json").read_text())
+    (rec,) = times["builds"]
+    assert rec["kind"] == "route" and rec["size"] > 0 and rec["total"] > 0
+    assert [m[2] for m in rec["marks"]][1] == "Getting elevation and shaping the road"
+    env.build.gate = threading.Event()
+    job_id = start_named_build(env, "Second Map")
+    try:
+        end = time.monotonic() + 5
+        while len(env.build.calls) < 2 and time.monotonic() < end:
+            time.sleep(0.01)
+        status, job = env.client.get(f"/api/jobs/{job_id}")
+        assert job["state"] == "running" and job["eta"]["left_s"] is not None
+        assert job["eta"]["text"].endswith("left")
+    finally:
+        env.build.gate.set()
+    env.client.wait_job(job_id)
+
+
+def test_closing_the_window_during_a_build_hands_over_and_the_copy_finishes_the_map(env):
+    from driftmaps.app import closeguard
+
+    env.build.gate = threading.Event()
+    start_named_build(env, "Cedar Run")
+    end = time.monotonic() + 5
+    while not env.build.calls and time.monotonic() < end:
+        time.sleep(0.01)
+    handed = []
+    assert closeguard.on_close(env.srv.app, spawn=lambda *a: handed.append(a) or True) is True
+    assert handed == [(env.settings.data_dir, env.srv.port)]
+    # The windowless copy: a new app on the same data folder, asked "keep building?" -> yes.
+    build2 = FakeBuild()
+    app2 = App(Settings(env.settings.data_dir, discover=lambda: env.ac), build_fn=build2)
+    asked, told, stopped = [], [], []
+    try:
+        closeguard.background(
+            app2, lambda: stopped.append(1), ask=lambda t: asked.append(t) or True,
+            tell=told.append, sleep=lambda s: time.sleep(0.01),
+        )  # fmt: skip
+        assert '"Cedar Run"' in asked[0] and len(build2.calls) == 1 and stopped == [1]
+        assert told == ['"Cedar Run" is ready. It is installed: look for it in Content Manager.']
+        assert (env.tracks / "dm_cedar_run" / MARKER_FILE).is_file()
+        assert app2.builds() == {"active": None, "unfinished": []}
+    finally:
+        env.build.gate.set()
+        app2.close()
