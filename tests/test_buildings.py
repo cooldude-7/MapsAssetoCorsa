@@ -15,6 +15,7 @@ import json
 import os
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -534,6 +535,18 @@ def test_lidar_height_of_the_real_fixture_house(tmp_path):
 # --------------------------------------------------------------------------------------------
 # Corridor exclusion, distance, cap, collision
 # --------------------------------------------------------------------------------------------
+
+
+def test_houses_stand_where_the_free_roam_tour_jumps_to_the_next_street():
+    """The streets of an area follow each other in one model; between them is no road."""
+    a, b = _straight_road(), _straight_road()
+    centre = np.concatenate([a.centre, b.centre + [0.0, 0.0, 200.0]])
+    model = SimpleNamespace(centre=centre, outer=np.full(len(centre), 4.0),
+                            half_width=np.full(len(centre), 3.0))  # fmt: skip
+    # The jump runs from (300, 0) to (-300, 200).
+    fps = [_fp("osm:w1", _rect(0, 100, 10, 8)), _fp("osm:w2", _rect(50, 200, 10, 8))]
+    bs = place_buildings(fps, PROJ, model, _flat())
+    assert [b.id for b in bs] == ["osm:w1"]  # the other one is on the second street
 
 
 def test_corridor_exclusion_distance_and_cap():
