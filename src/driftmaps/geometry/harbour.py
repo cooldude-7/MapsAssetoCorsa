@@ -71,8 +71,9 @@ LIMIT_S = 90.0  # for reading boats and docks from the photo; what is found by t
 SHARES = (0.25, 0.6, 1.0)  # ... with the boats afloat, the docks and the yard done by this
 DOWNLOAD_S = 120.0  # before that, for photos that are not in the cache yet
 
-CLOSED_BY = 3  # this many boats across a service lane: it is closed for the winter
-LANE_FREE_M = 1.9  # free on either side of the middle of the others
+LANE_FREE_M = 1.9  # free on either side of the middle of a service lane ...
+CLOSED_BY, CLOSED_M = 3, 25.0  # ... unless so many boats this close stand on it: then it is
+# closed for the winter
 
 FLOAT_WIDE_M = 3.3
 FLOAT_M, FIXED_M = 0.45, 1.5  # a deck above the water
@@ -428,18 +429,19 @@ def _slips(bars: list[Bar], lev: _Levels, zone, off, seed, taken: list,
 
 
 def _off_lanes(boats: list[SeenBoat], lanes, st: Counter) -> list[SeenBoat]:
-    """The yard's boats without those in the way on a lane. A lane with a row of boats across it
-    in the photo is a summer one: it is closed, and they stay."""
+    """The yard's boats without a lone one in the way on a lane. Where several stand on a lane
+    in the photo it is a summer one, closed until they are launched, and they stay."""
     if not lanes or not boats:
         return boats
     hulls = np.array([b.footprint(0.34) for b in boats])
+    at = np.array([[b.x, b.z] for b in boats])
     keep = np.ones(len(boats), bool)
     for lane in lanes:
-        on = shapely.intersects(hulls, lane)
-        if on.sum() >= CLOSED_BY:
-            st["lanes closed by boats"] += 1
-        else:
-            keep &= ~shapely.dwithin(hulls, lane, LANE_FREE_M)
+        on = np.flatnonzero(shapely.dwithin(hulls, lane, LANE_FREE_M))
+        near = np.linalg.norm(at[on, None] - at[None, on], axis=2) < CLOSED_M
+        closed = near.sum(axis=1) >= CLOSED_BY
+        st["lanes closed by boats"] += int(closed.any())
+        keep[on[~closed]] = False
     st["boats left out on lanes"] = int((~keep).sum())
     return [b for b, k in zip(boats, keep.tolist(), strict=True) if k]
 
