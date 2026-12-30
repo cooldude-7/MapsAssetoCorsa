@@ -568,3 +568,55 @@ def test_settings_panel_scrolls():
     css = (Path(driftmaps.app.__file__).parent / "static" / "style.css").read_text("utf-8")
     rule = css.split("\n.ac-panel {\n", 1)[1].split("}", 1)[0]
     assert "overflow-y: auto" in rule and "max-height" in rule
+
+
+BUILD_PROBE = r"""
+const now = 1_000_000_000;
+const at = (s) => now / 1000 - s;
+const out = {
+  busy: [busyText(0), busyText(5.9), busyText(12.4)],
+  elapsed: [formatElapsed(0), formatElapsed(59), formatElapsed(61), formatElapsed(600),
+            formatElapsed(NaN)],
+  ago: [timeAgo(at(10), now), timeAgo(at(300), now), timeAgo(at(4000), now), timeAgo(at(7200), now),
+        timeAgo(at(100000), now), timeAgo(at(400000), now), timeAgo(undefined, now)],
+  why: [
+    unfinishedReason({ why: "stopped", percent: 63, updated: at(300) }, now),
+    unfinishedReason(
+      { why: "failed", percent: 20, updated: at(10), error: "Your disk is full." }, now),
+    unfinishedReason({ why: "closed", percent: 41, updated: at(7200) }, now),
+    unfinishedReason({ why: "closed" }, now),
+  ],
+};
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@needs_node
+def test_build_helpers_under_node(tmp_path: Path):
+    """The wait for the road counts its seconds; an unfinished map says why and since when."""
+    script = tmp_path / "probe.js"
+    script.write_text(read("app.js") + "\n;" + BUILD_PROBE, encoding="utf-8")
+    proc = subprocess.run(
+        [NODE, str(script)], capture_output=True, text=True, encoding="utf-8", timeout=60
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["busy"][0] == out["busy"][1] == "Finding the road…"
+    assert out["busy"][2].startswith("Finding the road… 12 s.") and "40 s" in out["busy"][2]
+    assert out["elapsed"] == ["0 s so far", "59 s so far", "1 min so far", "10 min so far",
+                              "0 s so far"]  # fmt: skip
+    assert out["ago"] == ["a moment ago", "5 minutes ago", "an hour ago", "2 hours ago",
+                          "yesterday", "5 days ago", ""]  # fmt: skip
+    assert out["why"] == [
+        "You stopped it at 63%, 5 minutes ago.",
+        "It failed at 20%, a moment ago: Your disk is full.",
+        "The app was closed while it was being made (at 41%, 2 hours ago).",
+        "The app was closed while it was being made (at 0%).",
+    ]
+
+
+def test_page_has_the_time_left_try_again_and_continue_pieces():
+    html, js = read("index.html"), read("app.js")
+    for piece in ('id="job-eta"', 'id="btn-route-retry"', 'id="unfinished"', 'id="map-busy-text"'):
+        assert piece in html
+    assert '"/api/builds"' in js and "Continue this map" in js and "Try again" in html

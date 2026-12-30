@@ -1357,7 +1357,9 @@ class App:
                 continue
             body = note["body"]
             kind = "area" if body.get("area") is not None else "route"
-            typical = eta.typical_total_s(history, kind)
+            route = self.routes.get(body.get("route_id")) if kind == "route" else None
+            km = getattr(route, "length_m", 0.0) / 1000.0  # 0: size unknown, not scaled
+            typical = eta.typical_total_s(history, kind, km or None)
             state = note.get("state")
             out.append({
                 "track_id": note["track_id"],

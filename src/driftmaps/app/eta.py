@@ -290,7 +290,7 @@ class Eta:
             usual = expected.get(done_label, 0.0)
             if usual >= MIN_STEP_S:
                 ratios.append((end - t0) / usual)
-        scale = min(3.0, max(1.0 / 3.0, statistics.median(ratios)))
+        scale = min(5.0, max(0.2, statistics.median(ratios)))
         labels = [lb for lb, _p in order]
         if label in labels:
             after = labels[labels.index(label) + 1 :]
