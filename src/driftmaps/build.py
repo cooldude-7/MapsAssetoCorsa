@@ -231,6 +231,7 @@ from driftmaps.geo.roadside_osm import RoadsideOsm, fetch_roadside_osm
 from driftmaps.geo.router import Continuation, Route, route_continuations, route_text
 from driftmaps.geo.sidewalks import SIDEWALK_SOURCES, fetch_sidewalks
 from driftmaps.geo.street_features import StreetFeatures, fetch_street_features
+from driftmaps.geo.water import OsmWater, WaterUnavailable, fetch_water
 from driftmaps.geometry import parked_cars  # hook: parked cars
 from driftmaps.geometry.aerial_ground import (
     DETAIL_M as AERIAL_DETAIL_M,
@@ -359,6 +360,7 @@ from driftmaps.geometry.roadside_plan import (
 )
 from driftmaps.geometry.roundabouts import pavers_texture
 from driftmaps.geometry.seams import step_faces
+from driftmaps.geometry.shores import WaterGround
 from driftmaps.geometry.storefronts import add_storefronts
 from driftmaps.geometry.street_items import POLE_UTILITY, StreetItem
 from driftmaps.geometry.street_plan import plan_street_objects, street_surface, streets_of
@@ -407,6 +409,8 @@ from driftmaps.geometry.warrants import (
     warrant_inputs,
     warrant_spans,
 )
+from driftmaps.geometry.water import WaterPlan, plan_water, water_photo_jobs
+from driftmaps.geometry.water_bridges import WaterDeck, open_ground, water_decks
 from driftmaps.graphics import csp
 from driftmaps.graphics.csp import summary as graphics_summary
 from driftmaps.parallel import on_threads
@@ -601,6 +605,7 @@ class BuildOptions:
     # OSM data (None: fetched from Overpass, failing soft).
     places: bool = True
     place_options: PlaceOptions = field(default_factory=PlaceOptions)
+    osm_water: OsmWater | None = None  # hook: the water map data (geo.water)
     osm_places: Places | None = None
     # Fences, long grass, wood edges, tree lines and boxes beside the road
     # (geometry.roadside). `roadside_osm`: the OSM data (None: fetched, failing soft).
@@ -1932,6 +1937,7 @@ class _Scenery:
     aerial: dict[str, object] = field(default_factory=dict)  # its stats
     lidar: dict[str, object] = field(default_factory=dict)  # lidar detail stats
     places: PlacesBuild | None = field(default=None, repr=False)  # recognized places
+    water: WaterPlan = field(default_factory=WaterPlan, repr=False)  # geometry.water
     look: SurfaceLook | None = field(default=None, repr=False)  # geometry.surface_look
     details: DetailScene | None = field(default=None, repr=False)  # detailed models
     wall_px: int = 1024  # the houses' texture (driftmaps.detail)
@@ -1939,12 +1945,17 @@ class _Scenery:
     roadside: RoadsideStage | None = field(default=None, repr=False)  # geometry.roadside
 
 
-def _ground_fn(terrain: Terrain, road_height: Callable[[np.ndarray], np.ndarray]):
-    """The visible terrain height under XZ points; the road height where there is none."""
+def _ground_fn(terrain: Terrain, road_height: Callable[[np.ndarray], np.ndarray],
+               decks: Sequence[WaterDeck] = ()):  # fmt: skip
+    """The visible terrain height under XZ points; the road height where there is none, and on
+    the streets' bridges over water (`decks`)."""
+    over = _union_all([d.polygon.buffer(0.5) for d in decks]) if decks else None
 
     def ground(xz: np.ndarray) -> np.ndarray:
         h = terrain.height_at(xz)
         bad = ~np.isfinite(h)
+        if over is not None:
+            bad |= shapely.intersects_xy(over, np.asarray(xz, np.float64).reshape(-1, 2))
         if bad.any():
             h[bad] = road_height(np.asarray(xz, np.float64).reshape(-1, 2)[bad])
         return h
@@ -1966,6 +1977,8 @@ def _route_lonlat(geo: TrackGeometry, step: int = 5, wide: bool = False) -> np.n
 # --------------------------------------------------------------------------------------------
 
 
+WATER_PHOTOS_S = 90.0  # longest wait for the photos of creeks and shores
+WATER_FINE_M = 600.0  # water levels this near the route are read from the fine elevation data
 NETWORK_MISSING_WARNING = (
     "No side roads, junctions, roundabouts or cul-de-sacs: the road data around the route "
     "could not be downloaded ({reason}). Check the internet connection (or download the "
@@ -3099,6 +3112,50 @@ def _places_osm(geo: TrackGeometry, options: BuildOptions) -> Places | None:
         return None
 
 
+def _water_plan(geo: TrackGeometry, options: BuildOptions, height_fn, aerial,
+                places: Places | None) -> WaterPlan:  # fmt: skip
+    """Where the water near the route is and how high it stands (`geometry.water`; failing
+    soft: without its own map data, the ponds and lakes among the places). `height_fn` is the
+    terrain's (`build_terrain`): the ground before the road is cut into it."""
+    if not (options.places and options.place_options.water):
+        return WaterPlan()
+    osm = options.osm_water
+    if osm is None and options.osm_places is None:
+        try:
+            osm = fetch_water(_route_lonlat(geo), cache_dir=options.cache_dir,
+                              offline=options.offline)  # fmt: skip
+        except (WaterUnavailable, *_DATA_ERRORS) as e:
+            warnings.warn(f"OSM rivers and shores unavailable ({_short(e)}); only ponds and lakes "
+                          "are built", stacklevel=2)  # fmt: skip
+    if osm is None:
+        osm = OsmWater(areas=tuple(a for a in (places.areas if places is not None else ())
+                                   if a.kind == "water"))  # fmt: skip
+    route = geo.near_model.centre[:, [0, 2]]
+    tree = cKDTree(route)
+
+    def height(xz: np.ndarray) -> np.ndarray:
+        out = np.full(len(xz), np.nan)
+        far = tree.query(xz)[0] > WATER_FINE_M
+        for sel in (~far, far):
+            if sel.any():
+                out[sel] = height_fn(xz[sel], bool(far[sel][0]))
+        return out
+
+    hold = aerial.src.hold if aerial is not None else None
+    if aerial is not None and aerial.prefetch_within(
+            water_photo_jobs(osm, geo.projection, route), WATER_PHOTOS_S):  # fmt: skip
+        aerial.src.hold = hold or "the aerial photo server is slow"  # go by the map and lidar
+    try:
+        water = plan_water(osm, geo.projection, height, route, aerial)
+        if len(water):
+            line = shapely.LineString(route).simplify(0.5)
+            water.ground = WaterGround(water, line, aerial)
+        return water
+    finally:
+        if aerial is not None:
+            aerial.src.hold = hold
+
+
 def _places(
     geo, terrain, ground, osm: Places, aerial, walks, lot_ids, options, sc, tick=None
 ) -> PlacesBuild:
@@ -3114,7 +3171,7 @@ def _places(
         projection=geo.projection, terrain=terrain, ground=ground,
         route_xz=geo.near_model.centre[:, [0, 2]],
         paved=paved, surface=surface, aerial=aerial, buildings=[b.ring for b in sc.buildings],
-        walks=walks, reachable=lot_ids,
+        walks=walks, reachable=lot_ids, water=sc.water,
     )  # fmt: skip
     if aerial is None:
         return plan_places(osm, ctx, options.place_options)
@@ -3540,6 +3597,8 @@ def _tree_exclusion(geo: TrackGeometry, sc: _Scenery) -> shapely.Geometry | None
         polys.append(
             sc.network.paved.buffer(float(verge) + TREE_WALL_MARGIN_M - TREE_BUILDING_BUFFER_M)
         )
+    if sc.water.ground is not None:  # the water that is drawn
+        polys.append(sc.water.near)
     if sc.details is not None:  # detailed models
         polys.append(sc.details.porches)
     if sc.network is not None:  # no tree on a driveway (2 m clear, like buildings)
@@ -3996,7 +4055,14 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         )
         if area is not None:
             ground_args = area.terrain(net, roads.left_outer, roads.right_outer, terrain_fn)
-        terrain = build_terrain(*ground_args)
+        # Hook: water (geometry.water): where it is and how high, before anything is placed.
+        places_osm = _places_osm(geo, options)
+        water = _water_plan(geo, options, terrain_fn, aerial, places_osm)
+        over_water: list[WaterDeck] = []
+        if area is not None and len(water):  # free roam: bridges open underneath
+            over_water = water_decks(net, water, area.network.low_bridges)
+            ground_args = open_ground(ground_args, over_water)
+        terrain = build_terrain(*ground_args, water=water.ground)
         corridor = corridor_polygon(m, m.outer + options.verge_m)
         fine_zone = None
         if net is not None and not net.paved.is_empty:
@@ -4004,7 +4070,6 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             corridor = shapely.union(corridor, net.corridor(options.verge_m))
         # Recognized places: their OSM data; the parking lots touching the drivable corridor
         # join the hidden walls' corridor (geometry.places.drivable_corridor).
-        places_osm = _places_osm(geo, options)
         wall_corridor, lot_ids = corridor, frozenset()
         if places_osm is not None and options.place_options.drivable_lots:
             wall_corridor, lot_ids = drivable_corridor(
@@ -4030,10 +4095,12 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         # Scenery (scenery.md §7): bridges first (they may lower the terrain under a deck).
         progress("Adding bridges, walls and guardrails", 0.45)
         sc = _Scenery()
+        sc.water = water
         sc.attributions += walk_credits
         terrain = _bridges(geo, terrain, options, road_height, sc,
-                           net.decks if net is not None else ())  # fmt: skip
-        ground = _ground_fn(terrain, road_height)
+                           [*(net.decks if net is not None else ()),
+                            *(d for d in over_water if not d.spine)])  # fmt: skip
+        ground = _ground_fn(terrain, road_height, over_water)
         sc.ground = ground
         if aerial is not None:
             progress("Draping the aerial photo", 0.5)
@@ -4121,11 +4188,11 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if options.furniture:
             progress("Adding signs, poles and lights", 0.62)
             _furniture(geo, item_ground, options, sc, street_items, feats, lidar, objects, mly)
-        if places_osm is not None:  # recognized places (geometry.places)
+        if places_osm is not None or len(water):  # recognized places (geometry.places)
             step = "Adding fields, tracks, parking lots, bus stops and ponds"
             progress(step, 0.66)
             sc.places = _places(
-                geo, terrain, ground, places_osm, aerial, walks, lot_ids, options, sc,
+                geo, terrain, ground, places_osm or Places(), aerial, walks, lot_ids, options, sc,
                 lambda n, of: progress(f"{step} (photo {n + 1} of {of})", 0.66 + 0.01 * n / of),
             )  # fmt: skip
         if options.parked_cars and net is not None:  # hook: geometry.parked_cars
