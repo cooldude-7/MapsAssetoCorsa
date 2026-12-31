@@ -32,6 +32,7 @@ from scipy.ndimage import (
     gaussian_filter1d,
     grey_opening,
     label,
+    maximum_filter1d,
     median_filter,
     minimum_filter1d,
     percentile_filter,
@@ -797,8 +798,11 @@ def fit_road(
     for t in tracks:
         t.offset[t.rows] = _straight(t.offset[t.rows])
     fit.use = pick(use.astype(float)) > 0.5
+    if mostly_curbed:
+        _no_curbs(tracks, r, (f_l + f_r) / 2, (f_l - f_r) / 2)
     fit.lines = [p for t in tracks for p in _paint(t, r, s, fit, one, mostly_curbed)]
-    fit.lines = _no_stubs(_beside_yellow(fit.lines), s)
+    fit.lines = _no_arrows(_beside_yellow(fit.lines), fit, pick(one.astype(float)) > 0.5)
+    fit.lines = _no_stubs(fit.lines, s)
     fit.lines = _beside_green(fit.lines, _green(read, s, fit))
     _travelled(fit, tracks, r, s, oneway)
     return fit
@@ -1422,6 +1426,51 @@ def _beside_yellow(lines: list[PaintLine]) -> list[PaintLine]:
             for y in yellow:
                 close = np.abs(np.asarray(p.offset) - y.offset) < 0.5 * (p.width + y.width) + 0.25
                 keep = keep & ~(y.keep & (close[:-1] | close[1:]))
+        out.append(PaintLine(p.colour, p.offset, p.width, keep, p.role))
+    return [p for p in out if p.keep.any()]
+
+
+CURB_LINE_M = 0.9  # a white line may be the curb's pale edge this close to it ...
+CURB_OUT = 0.25  # ... if so much of it runs off the pavement
+
+
+def _no_curbs(tracks: list[Track], r: np.ndarray, half: np.ndarray, shift: np.ndarray) -> None:
+    """A white "line" that runs off the pavement farther along is the edge of the curb or of
+    the sidewalk: no paint where it comes close to the curb on the inside."""
+    for t in tracks:
+        if t.colour != "white":
+            continue
+        with np.errstate(invalid="ignore"):
+            room = half - np.abs(t.offset - shift)
+            seen = np.isfinite(room)
+            if np.mean(room[seen] < -0.3) > CURB_OUT:
+                t.style[seen & (room < CURB_LINE_M)] = 0
+
+
+HALF_LANE_M = (0.9, 2.3)  # from its neighbours: a line down the middle of a turn lane
+SPLIT_LANE_M = (2.9, 4.4)  # ... that wide
+
+
+def _no_arrows(lines: list[PaintLine], fit: RoadFit, one: np.ndarray) -> list[PaintLine]:
+    """Without the white "line" down the middle of the lane along a median: its turn arrows,
+    one behind the other. (Along the other curb it may be a bike lane's.)"""
+    half = np.asarray(fit.half, float)[:-1]
+    at = [np.where(maximum_filter1d(p.keep.astype(np.uint8), 25) > 0,
+                   np.asarray(p.offset, float)[:-1], np.nan) for p in lines]  # fmt: skip
+    out = []
+    for j, p in enumerate(lines):
+        o = np.asarray(p.offset, float)[:-1]
+        left, right = half - o, np.full(len(o), np.inf)
+        alone = np.ones(len(o), bool)
+        for k, q in enumerate(at):
+            if k != j:
+                with np.errstate(invalid="ignore"):
+                    alone &= ~((q > o - HALF_LANE_M[0]) & (q < o + 6.0))
+                    right = np.where(q <= o - HALF_LANE_M[0], np.fmin(right, o - q), right)
+        a, b = HALF_LANE_M
+        mid = one[:-1] & alone & (left > a) & (left < b) & (right < b)
+        mid &= (left + right > SPLIT_LANE_M[0]) & (left + right < SPLIT_LANE_M[1])
+        keep = p.keep if p.colour != "white" else p.keep & ~mid
         out.append(PaintLine(p.colour, p.offset, p.width, keep, p.role))
     return [p for p in out if p.keep.any()]
 

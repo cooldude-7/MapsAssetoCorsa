@@ -23,6 +23,8 @@ from driftmaps.geometry.road_fit import (
     _hold,
     _inherit,
     _lane_beside,
+    _no_arrows,
+    _no_curbs,
     _no_stubs,
     _open_out,
     _painted,
@@ -643,3 +645,25 @@ def test_lanes_go_on_past_the_buffer_of_a_turn_lane():
     lines = [(3.4, 1), (4.8, 1), (8.3, 2), (11.8, 2), (15.3, 1)]
     assert _zones(0.0, lines, 17.0) == (4, 15.3)
     assert _zones(0.0, [(3.4, 1), (4.8, 1)], 6.4) == (1, 3.4)  # a buffered bike lane
+
+
+def test_the_pale_edge_of_a_curb_is_no_white_line():
+    r = np.arange(ROWS) * ROW_M
+    # 120 m along the edge of the sidewalk, the rest just inside the curb.
+    edge, lane = line(np.where(r < 120.0, 6.5, 4.5)), line(-4.3)  # (a real edge line)
+    _no_curbs([edge, lane], r, np.full(ROWS, 5.0), np.zeros(ROWS))
+    assert not edge.style[r > 120.0].any()
+    assert (lane.style == 1).all()
+
+
+def test_turn_arrows_one_behind_the_other_are_no_line():
+    n = 101
+    fit = RoadFit(np.full(n, 5.0), np.zeros(n), np.ones(n, bool), np.ones(n, bool), [])
+
+    def left(offs, one):
+        lines = [PaintLine("white", np.full(n, o), 0.1, np.ones(n - 1, bool), "lane") for o in offs]
+        return [float(p.offset[0]) for p in _no_arrows(lines, fit, np.full(n, one))]
+
+    assert left([3.4, 1.7, -1.7], True) == [1.7, -1.7]  # down the middle of the left lane
+    assert left([3.4, 1.7, -1.7], False) == [3.4, 1.7, -1.7]  # two ways: may be a bike lane
+    assert left([1.7, -1.7, -3.4], True) == [1.7, -1.7, -3.4]  # beside the other curb too
