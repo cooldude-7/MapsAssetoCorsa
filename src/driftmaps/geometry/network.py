@@ -2633,6 +2633,7 @@ def _clean(g: shapely.Geometry) -> shapely.Geometry:
     return _union(_polygons(shapely.set_precision(shapely.make_valid(g), 0.001), 0.05))
 
 
+LEAST_MOVE_M = 0.05  # a strip of road this narrow is rounding; dropping wider ones leaves steps
 SLIT_M = 0.2  # a gap this narrow between two pieces of an intersection's road is none
 SLIT_NEAR_M = 45.0
 
@@ -2680,7 +2681,7 @@ def _along_walk(mesh: MeshData | None, start, along, across, wide: float) -> Mes
     return compute_tangents(dataclasses.replace(mesh, uvs=uv.astype(np.float32)))
 
 
-ROUTE_CUT_LEAST_M = 0.3  # the route's edge is left where it is this little too far out
+ROUTE_CUT_LEAST_M = 0.08  # the route's edge is left where it is this little too far out
 ROUTE_CUT_LIFT_M = 0.012  # the gutter over the route's asphalt
 CURB_BACK_M = 0.55  # gutter and curb, between the asphalt and what the photo shows as the edge
 PHOTO_CORNER_M2 = 1.5  # smaller fills are seams, not corners
@@ -2802,7 +2803,7 @@ def _photo_outline(
         if not edges and scan is None:
             continue
         again = partial(op.read_edges, pixels, centre=x.centre, behind_m=CURB_BACK_M,
-                        full_m=full, none_m=none, scan=scan)  # fmt: skip
+                        full_m=full, none_m=none, scan=scan, first=whole)  # fmt: skip
         times = op.TIMES if scan is not None else 1
         more, less = _until_it_fits(whole, edges, disc, again, times, medians)
         if scan is not None:
@@ -2827,7 +2828,7 @@ def _photo_outline(
                         lg.poly = _clean(lg.poly.difference(less))
             thin = 0.5 * ROUTE_CUT_LEAST_M
             wide = _clean(_union(list(quads))).intersection(less).buffer(-thin).buffer(thin)
-            over += [p for p in _polygons(wide, 0.0) if p.area > 1.0]
+            over += [p for p in _polygons(wide, 0.0) if p.area > 0.3]
         for p in _polygons(more, 0.05):
             j = min(mine, key=lambda j: p.distance(shapely.Point(j.xz)))
             j.fillets = _clean(_union([j.fillets, p]).buffer(0.02).buffer(-0.02))
@@ -2861,7 +2862,7 @@ def _until_it_fits(
             more, less = _clean(more.difference(_union(spurs))), _clean(_union([less, *spurs]))
         return more, less
     now = _clean(_union([now, *dents]).difference(_union(spurs)))
-    hair = 0.5 * op.HAIR_M
+    hair = LEAST_MOVE_M / 2.0
     return tuple(_clean(a.difference(b).buffer(-hair).buffer(1.2 * hair))
                  for a, b in ((now, whole), (whole, now)))  # fmt: skip
 

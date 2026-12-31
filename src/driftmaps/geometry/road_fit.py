@@ -48,6 +48,7 @@ from scipy.spatial import cKDTree
 from driftmaps.geo.aerial import AerialError
 from driftmaps.geometry import lanes as lanes_mod
 from driftmaps.geometry import median_photo, street_curbs
+from driftmaps.geometry.curb_line import street_sides
 from driftmaps.geometry.curb_scan import CurbScan
 from driftmaps.geometry.lanes import LANE_LINE_WIDTH_M, PaintLine, RoadLanes
 from driftmaps.geometry.photo_road import (
@@ -67,6 +68,7 @@ __all__ = ["FIT_CLASSES", "PhotoRoads", "RoadFit", "apply_layout", "fit_road", "
            "merge_lines"]  # fmt: skip
 
 FIT_CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassified"})
+SIDES_END_M = 3.0  # a street's ends stay where the next one goes on
 SURE_EASE_M = 16.0  # from what stays as it is (a bridge) to the curbs of the laser scan
 # By the laser scan's curbs alone:
 SMALL_CLASSES = frozenset({"residential", "living_street", "service"})
@@ -1911,6 +1913,10 @@ class PhotoRoads:
         fit.measured &= w > 0.5
         shift = shift + level
         shift = shift + free * straighten(m.centre[:, [0, 2]] + left * shift[:, None], left)
+        far = np.minimum(s - s[0], s[-1] - s) < SIDES_END_M
+        half, side = street_sides(m.centre[:, [0, 2]] + left * shift[:, None], left, s, half,
+                                  far | np.asarray(m.bridge, bool) | (keep_out <= 5.0))  # fmt: skip
+        shift = shift + side
         fit.shift = shift
         geo.model = dataclasses.replace(
             m, half_width=half, centre=m.centre + m.left * shift[:, None]
@@ -2222,6 +2228,11 @@ class PhotoRoads:
                 if not any(r.get("deck", (False, False))):
                     now = now + left * straighten(now, left)[:, None]
                 r["xz"] = now
+            if f is not None and not any(r.get("deck", (False, False))):
+                near = np.minimum(s - s[0], s[-1] - s) < SIDES_END_M
+                f.half, side = street_sides(r["xz"], left, s, f.half, near)
+                r["xz"] = r["xz"] + left * side[:, None]
+                off = off + left * side[:, None]
             if f is not None:  # its lines went with it: they run along its edges
                 f.shift = np.einsum("ij,ij->i", off, left)
 

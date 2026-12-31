@@ -20,6 +20,8 @@ SPAN_M = 3.0  # directions are compared over this length
 BACK_DEG = 15.0  # the edge bends the wrong way by this much
 SHARP_DEG = 60.0  # ... or the right way, tighter than a radius of 2.9 m
 SAME_M = 2.0
+SWING_DEG = (4.0, 25.0)  # an edge that turns this way and that by so much, ...
+SWINGS, SWINGS_M = 4, 32.0  # ... so many times over this length, wobbles
 
 
 def bends(outline: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -32,6 +34,40 @@ def bends(outline: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     a, b = p - np.roll(p, k, axis=0), np.roll(p, -k, axis=0) - p
     cross, dot = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(axis=1)
     return p, np.degrees(np.arctan2(cross, dot))
+
+
+def wobbles(outline: np.ndarray) -> list[np.ndarray]:
+    """Places along a closed outline (K, 2) where it swings to and fro: no curb is laid so. A
+    corner is one turn, a bay or a bulge has three."""
+    line = shapely.LineString(outline)
+    n = int(line.length / STEP_M)
+    if n < 4 * SWINGS_M:
+        return []
+    p = shapely.get_coordinates(shapely.line_interpolate_point(line, np.arange(n) * STEP_M))
+    k = int(SPAN_M / STEP_M / 2)
+    d = np.roll(p, -k, axis=0) - np.roll(p, k, axis=0)
+    way = np.degrees(np.unwrap(np.arctan2(d[:, 1], d[:, 0])))
+    # The turning points of the direction, by swings of at least the least size.
+    turns, low, high = [], 0, 0
+    up = None
+    for i in range(1, n):
+        low, high = (i if way[i] < way[low] else low), (i if way[i] > way[high] else high)
+        if up is not False and way[high] - way[i] >= SWING_DEG[0]:
+            turns.append(high)
+            up, low, high = False, i, i
+        elif up is not True and way[i] - way[low] >= SWING_DEG[0]:
+            turns.append(low)
+            up, low, high = True, i, i
+    out: list[np.ndarray] = []
+    turns = np.array(turns, int)
+    for j in range(len(turns) - SWINGS):
+        t = turns[j : j + SWINGS + 1]
+        if (t[-1] - t[0]) * STEP_M > SWINGS_M or np.abs(np.diff(way[t])).max() > SWING_DEG[1]:
+            continue
+        at = p[t[len(t) // 2]]
+        if all(np.hypot(*(at - q)) > SWINGS_M for q in out):
+            out.append(at)
+    return out
 
 
 def odd_corners(pavement: shapely.Geometry, centre) -> list[tuple[np.ndarray, float]]:
@@ -69,6 +105,7 @@ def edges(ctx: Ctx) -> dict[str, list[dict]]:
     quads = shapely.make_valid(quads[~net.masks.hidden])
     solid = [net.polygons["asphalt"], net.polygons["islands"]]
     hits, curbs = [], getattr(net, "curbs", None)
+    swings: list[dict] = []
     for x in net.intersections:
         if not any(a.public for a in x.arms):
             continue  # (parking lots)
@@ -78,11 +115,18 @@ def edges(ctx: Ctx) -> dict[str, list[dict]]:
         whole = whole.buffer(0.15).buffer(-0.15)
         # Real curbs have all kinds of bends: where the laser scan shows them `photo_edge` knows
         # whether they are right. But no road has a notch.
-        spurs, dents = notches(_solid(whole))
+        solid_whole = _solid(whole)
+        spurs, dents = notches(solid_whole)
+        for poly in shapely.get_parts(solid_whole):
+            for at in wobbles(np.asarray(poly.exterior.coords)):
+                known = any(np.hypot(at[0] - h["x"], at[1] - h["z"]) < SWINGS_M for h in swings)
+                if np.hypot(*(at - x.centre)) < NEAR_M and not known:
+                    swings.append({**ctx.where(at), "node": x.nodes[0]})
         odd = [(shapely.get_coordinates(p.centroid)[0], 0.0) for p in spurs + dents]
         odd = [q for q in odd if np.hypot(*(q[0] - x.centre)) < NEAR_M]
         if curbs is None or curbs.patch(x.centre, 10.0) is None:
             odd += odd_corners(whole, x.centre)
         for at, deg in odd:
             hits.append({**ctx.where(at), "degrees": round(deg), "node": x.nodes[0]})
-    return {"curb_kink": hits} if hits else {}
+    found = {"curb_kink": hits, "curb_wobble": swings}
+    return {k: v for k, v in found.items() if v}

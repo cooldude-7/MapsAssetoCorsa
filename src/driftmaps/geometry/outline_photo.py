@@ -14,11 +14,10 @@ from dataclasses import dataclass
 import numpy as np
 import shapely
 from scipy.ndimage import maximum_filter1d, uniform_filter1d
-from scipy.sparse import csc_matrix, diags
-from scipy.sparse.linalg import spsolve
 
 from driftmaps.geometry.clip import only_areas
 from driftmaps.geometry.corner_photo import like_road_here
+from driftmaps.geometry.curb_line import as_laid
 from driftmaps.geometry.curb_scan import Patch, curbness, steps
 
 ALONG_M = 0.5
@@ -46,8 +45,8 @@ CURB_TOP_M = 0.22  # the step is the curb's face, its top is behind it
 SCAN_REACH_M = 5.5
 SHIFT_COST = 0.15  # per step of `ACROSS_M` sideways within `ALONG_M`
 HOME_COST = 0.015  # per metre from the edge as built
-STIFF = 60.0  # smoothing: against changes of the curb's curvature
-HOLD = 0.02  # ... and against moving without a reason
+HOLD = 0.02  # against moving a curb without a reason
+HOLD_END = 30.0  # ... and where the intersection ends
 OPEN_M = 9.0  # an edge with more road this close behind it is a median's
 
 
@@ -69,27 +68,16 @@ def _normals(p: np.ndarray, poly: shapely.Polygon) -> np.ndarray:
     return -n if inside else n
 
 
-def smooth_moves(
-    seen: np.ndarray, weight: np.ndarray, ring: np.ndarray, normal: np.ndarray
-) -> np.ndarray:
-    """The moves (N,) of a closed `ring` along its `normal`s that bring it to `seen` (NaN:
-    nothing known) as a curb is laid: straights and arcs, so its curvature changes slowly. It is
-    the curve that comes out which is smooth, also where the ring had a kink."""
-    n = len(seen)
-    have = np.isfinite(seen)
-    y = np.where(have, seen, 0.0)
-    w = np.where(have, weight, 0.0)
-    eye = np.arange(n)
-    d3 = sum(
-        csc_matrix((np.full(n, c), (eye, (eye + k) % n)), shape=(n, n))
-        for k, c in ((-1, -1.0), (0, 3.0), (1, -3.0), (2, 1.0))
-    )
-    bend, pull = csc_matrix((n, n)), np.zeros(n)
-    for k in (0, 1):
-        part = d3 @ diags(normal[:, k])
-        bend = bend + STIFF * (part.T @ part)
-        pull -= STIFF * (part.T @ (d3 @ ring[:, k]))
-    return spsolve((diags(w + HOLD) + bend).tocsc(), w * y + pull)
+def _back_home(p: np.ndarray, normal: np.ndarray, first: shapely.Geometry, reach: float):
+    """(N,) how far from `p` along `normal` the outline `first` runs; NaN where it does not."""
+    ray = shapely.linestrings(np.stack([p - reach * normal, p + reach * normal], axis=1))
+    cut = shapely.intersection(ray, first.boundary)
+    at, k = shapely.get_coordinates(cut, return_index=True)
+    out = np.full(len(p), np.nan)
+    d = ((at - p[k]) * normal[k]).sum(axis=1)
+    for i in np.argsort(-np.abs(d)):  # (the nearest comes last)
+        out[k[i]] = d[i]
+    return out
 
 
 def best_path(score: np.ndarray) -> np.ndarray:
@@ -119,10 +107,12 @@ def best_path(score: np.ndarray) -> np.ndarray:
 def read_edges(
     sample: Callable[[np.ndarray], np.ndarray] | None, asphalt: shapely.Geometry, centre,
     behind_m: float, full_m: float = FULL_M, none_m: float = NONE_M, scan: Patch | None = None,
+    first: shapely.Geometry | None = None,
 ) -> list[Edge]:  # fmt: skip
     """The outer edges of the `asphalt` round `centre` and how far each has to move.
     `behind_m`: gutter and curb, which the photo's edge includes and the asphalt does not.
     Up to `full_m` from the centre an edge moves all the way, from `none_m` on not at all.
+    `first`: the asphalt before it was moved at all; where nothing is seen its edge counts.
     `scan`: the laser's ground there; its curbs count, the photo helps where it has none."""
     centre = np.asarray(centre, float)
     alike = _alike_grid(sample, asphalt, centre, full_m, none_m) if sample is not None else None
@@ -171,9 +161,12 @@ def read_edges(
             want = np.where(there, step, want)
             sure = np.where(_wider(hole.any(axis=1)), 0.0, 0.3 * sure)
             seen, sure = np.where(there, step, np.nan), np.where(there, 1.0, sure)
-        move = smooth_moves(want, 0.05 + 0.95 * sure, p, normal)
+        home = np.zeros(n) if first is None else _back_home(p, normal, first, 2 * reach)
         near = np.clip((none_m - far) / (none_m - full_m), 0.0, 1.0)
-        move *= near * near * (3.0 - 2.0 * near)
+        hold = np.where(np.isfinite(home), HOLD, 0.0) + HOLD_END * (1.0 - near) ** 5
+        move = as_laid(want, np.minimum(2.0 * near, 1.0) * sure, p, normal, ring.length / n,
+                       home=np.nan_to_num(home), hold=hold)  # fmt: skip
+        move[far > none_m] = 0.0
         out.append(Edge(p, normal, seen, np.clip(move, -reach, reach)))
     return out
 

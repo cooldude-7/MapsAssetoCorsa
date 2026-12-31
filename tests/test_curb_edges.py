@@ -12,7 +12,7 @@ import shapely.affinity
 
 from driftmaps.geometry.intersections import through_sides
 from driftmaps.geometry.network import _slits
-from driftmaps.mapcheck.edges import odd_corners
+from driftmaps.mapcheck.edges import odd_corners, wobbles
 
 
 def tee(step=0.0, radius=9.0):
@@ -98,3 +98,13 @@ def test_an_outline_is_moved_until_it_fits():
     assert less.area < 0.1
     top = more.bounds[3]
     assert 5.7 < top <= 6.01
+
+
+def test_a_curb_that_swings_to_and_fro_is_found_and_corners_and_bays_are_not():
+    assert wobbles(np.asarray(tee().exterior.coords)) == []
+    bay = tee().union(shapely.Polygon([(20, 4), (32, 7.5), (45, 7.5), (57, 4)]))
+    assert wobbles(np.asarray(bay.exterior.coords)) == []
+    x = np.arange(-80.0, 80.0, 0.5)
+    far = np.stack([x, -5 + 0.35 * np.sin(2 * np.pi * x / 12.0)], axis=1)
+    wavy = shapely.Polygon([*far, (80, 5), (-80, 5)])
+    assert wobbles(np.asarray(wavy.exterior.coords))
