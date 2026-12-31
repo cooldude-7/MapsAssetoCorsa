@@ -933,6 +933,18 @@ def _ways_on(x: Intersection, lg: Leg) -> dict[str, list[Leg]]:
     return out
 
 
+def turn_mids(turns: Sequence[str], near: Sequence[float], there: Sequence[float]) -> list[float]:
+    """Where the outer lanes with these `turns` (at `near`) lie farther back, where the road has
+    the lanes `there`, maybe one less: NaN for a lane that is not in its place there."""
+    out = [math.nan] * len(turns)
+    if len(there) == len(turns):
+        return list(there)
+    for k in (0, -1):
+        if turns[k] and len(there) and abs(there[k] - near[k]) < 1.5:
+            out[k] = there[k]
+    return out
+
+
 def seen_turns(x: Intersection, lg: Leg, end: float) -> tuple[tuple[str, ...], float]:
     """`turn:lanes` of the lanes arriving on `lg` at its stop line (station `end`) where the
     map has none: an outer lane is for turning only if its line is solid in the photo, a road

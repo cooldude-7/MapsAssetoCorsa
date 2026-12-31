@@ -95,6 +95,7 @@ from driftmaps.geometry.intersections import (
     ARROW_SETBACK_M,
     arrow_pieces,
     seen_turns,
+    turn_mids,
 )
 from driftmaps.geometry.junction_rules import arm_rules
 from driftmaps.geometry.pole_lines import line_directions, pair_wires
@@ -627,10 +628,11 @@ class _Planner:
         if not self.frame.s0 <= base <= self.frame.s1:
             return
         i = self.m.index_at(base)
-        centres = self.lanes.lane_middles(i, forward)
+        near, centres = centres, self.lanes.lane_middles(i, forward)
         if not tagged:
-            if back < abs(base - s_bar) + 3.0 or len(centres) != len(turns):
+            if back < abs(base - s_bar) + 3.0:
                 return
+            centres = turn_mids(turns, near, centres)
         elif turns != (self.lanes.turn_fwd[i] if forward else self.lanes.turn_bwd[i]):
             return
         for t, c in zip(turns, centres, strict=True):

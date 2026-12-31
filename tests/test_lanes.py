@@ -16,6 +16,7 @@ from driftmaps.geometry.intersections import (
     arrow_pieces,
     arrow_polygons,
     seen_turns,
+    turn_mids,
 )
 from driftmaps.geometry.lanes import (
     BROKEN_GAP_M,
@@ -230,3 +231,11 @@ def test_of_two_lanes_the_road_that_leads_off_says_which_one_turns():
     assert _approach(2, (50,), ("right",), 1) == ("", "right")
     assert _approach(2, (50,), ("left", "right"), 1) == ()  # it may be either
     assert _approach(2, (50,), ("left", "right"), 0) == ("left", "")  # the stem of a T
+
+
+def test_a_turn_lane_is_found_again_where_the_road_has_a_lane_less():
+    turns, near = ("left", "", "", ""), [5.4, 1.8, -1.8, -5.4]
+    out = turn_mids(turns, near, [5.0, 1.6, -2.0])
+    assert out[0] == 5.0 and np.isnan(out[1:]).all()
+    assert np.isnan(turn_mids(turns, near, [3.6, 0.0, -3.6])).all()  # not there yet
+    assert turn_mids(turns, near, near) == near

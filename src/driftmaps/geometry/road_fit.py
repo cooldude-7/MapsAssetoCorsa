@@ -1533,11 +1533,13 @@ def _no_arrows(lines: list[PaintLine], fit: RoadFit, one: np.ndarray) -> list[Pa
         mid = one[:-1] & alone & (left > a) & (left < b) & (right < b)
         mid &= (left + right > SPLIT_LANE_M[0]) & (left + right < SPLIT_LANE_M[1])
         keep = p.keep.copy()
-        if p.colour == "white":  # (the piece of line as a whole, or none of it)
+        if p.colour == "white" and mid[keep].any():
             i = np.flatnonzero(keep)
             for g in np.split(i, np.flatnonzero(np.diff(i) > 12) + 1):
-                if len(g) and mid[g].mean() > 0.5:
-                    keep[g] = False
+                whole = mid[g].mean() > 0.5
+                for h in np.split(g, np.flatnonzero(np.diff(mid[g].astype(int))) + 1):
+                    if whole or mid[h[0]] or (len(h) < 20 and mid[g].any()):  # a stub of it
+                        keep[h] = False
         out.append(PaintLine(p.colour, p.offset, p.width, keep, p.role))
     return [p for p in out if p.keep.any()]
 
