@@ -800,6 +800,7 @@ def fit_road(
     fit.use = pick(use.astype(float)) > 0.5
     if mostly_curbed:
         _no_curbs(tracks, r, (f_l + f_r) / 2, (f_l - f_r) / 2)
+        tracks = _one_centre(tracks, f_l, f_r, one)
     fit.lines = [p for t in tracks for p in _paint(t, r, s, fit, one, mostly_curbed)]
     fit.lines = _no_arrows(_beside_yellow(fit.lines), fit, pick(one.astype(float)) > 0.5)
     fit.lines = _no_stubs(fit.lines, s)
@@ -1446,6 +1447,66 @@ def _no_curbs(tracks: list[Track], r: np.ndarray, half: np.ndarray, shift: np.nd
             seen = np.isfinite(room)
             if np.mean(room[seen] < -0.3) > CURB_OUT:
                 t.style[seen & (room < CURB_LINE_M)] = 0
+
+
+CENTRE_CURB_M = 1.5  # a yellow line this close to the curb has no lane beside it
+SAME_LINE_M = 0.6  # two readings of one line
+
+
+def _one_centre(
+    tracks: list[Track], left: np.ndarray, right: np.ndarray, one: np.ndarray
+) -> list[Track]:
+    """A two-way street has one yellow line, or the two of a turn lane or a painted median (OTM
+    Book 11). Of several the long, strong one near the middle is it, all along; another a lane
+    away is a white one that looks warm in the photo, one at the curb no paint at all."""
+    two = ~one
+    half, mid = (left + right) / 2, (left - right) / 2
+    live = lambda t: two & np.isfinite(t.offset) & (t.style > 0)  # noqa: E731
+    for t in tracks:
+        if t.colour == "yellow":
+            with np.errstate(invalid="ignore"):
+                t.style[two & (half - np.abs(t.offset - mid) < CENTRE_CURB_M)] = 0
+
+    def score(t: Track) -> float:
+        k = live(t)
+        near = np.clip(1.0 - np.abs(t.offset[k] - mid[k]) / np.maximum(half[k], 1.0), 0.0, 1.0)
+        return float(near.sum()) * min(t.height, DOUBLE_HEIGHT)
+
+    yellow = sorted((t for t in tracks if t.colour == "yellow" and live(t).any()),
+                    key=score, reverse=True)  # fmt: skip
+    white = [t for t in tracks if t.colour == "white"]
+    out = list(tracks)
+    line = np.full(len(half), np.nan)  # the centre line
+    pair = np.zeros(len(half), bool)  # ... that already has its second one
+    for t in yellow:
+        k = live(t)
+        d = t.offset - line
+        beside = k & np.isfinite(d)
+        if beside.any():
+            e = d[beside]
+            solid = (t.style[beside] == 1).mean() > 0.5 and len(e) * 0.5 >= SHORT_LINE_M
+            apart = np.abs(e) > SAME_LINE_M
+            crosses = min((e > SAME_LINE_M).sum(), (e < -SAME_LINE_M).sum()) > 6
+            wide = (np.abs(e) >= ONE_LANE_M).mean() > 0.5
+            if apart.mean() < 0.3:
+                pass  # the same line, or its double
+            elif solid and not crosses and not wide and not pair[beside].any():
+                pair |= beside
+            else:
+                room = half - np.abs(t.offset - mid)
+                lane = beside & (np.abs(d) >= LANE_MIN_M) & (room >= LANE_MIN_M - 0.3)
+                for w in white:
+                    with np.errstate(invalid="ignore"):
+                        lane &= ~(np.abs(w.offset - t.offset) < LANE_MIN_M - 0.3)
+                if lane.sum() * 0.5 >= SHORT_LINE_M and lane.sum() > 0.6 * beside.sum():
+                    w = Track("white", np.where(lane, t.offset, np.nan), t.paint & lane,
+                              np.where(lane, t.style, 0), t.height, t.width_m, t.dash)  # fmt: skip
+                    white.append(w)
+                    out.append(w)
+                t.style[beside] = 0
+                k = k & ~beside
+        line = np.where(np.isnan(line) & k, t.offset, line)
+    return [t for t in out if len(t.rows) and (t.style > 0).any()]
 
 
 HALF_LANE_M = (0.9, 2.3)  # from its neighbours: a line down the middle of a turn lane

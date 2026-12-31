@@ -27,6 +27,7 @@ from driftmaps.geometry.road_fit import (
     _no_arrows,
     _no_curbs,
     _no_stubs,
+    _one_centre,
     _open_out,
     _painted,
     _together,
@@ -686,3 +687,33 @@ def test_a_middle_turn_lane_goes_on_past_a_side_street():
     assert not seen(-1.6, 1.6)  # a crossing with a turn lane from either side
     assert not seen(-1.6, -1.4, half=6.0)  # wide enough for something else
     assert not seen(0.0, 0.0)  # two lanes
+
+
+def test_a_two_way_street_has_one_yellow_line():
+    half, two = np.full(ROWS, 8.0), np.zeros(ROWS, bool)
+    centre = lambda **k: line(0.2, colour="yellow", height=0.08, **k)  # noqa: E731
+
+    def left(*tracks, one=two):
+        out = _one_centre(list(tracks), half, half, one)
+        return sorted((t.colour, round(float(np.nanmedian(t.offset[t.style > 0])), 1),
+                       int((t.style > 0).sum())) for t in out)  # fmt: skip
+
+    whole = ("yellow", 0.2, ROWS)
+    curb = line(-7.0, 40, 100, colour="yellow", height=0.05)
+    assert left(centre(), curb) == [whole]
+    assert left(line(-7.0, 40, 100, colour="yellow", height=0.05), one=~two)  # one way: it stays
+    lane = lambda: line(-3.9, 50, 100, colour="yellow", style=2, height=0.05)  # noqa: E731
+    assert left(centre(), lane()) == [("white", -3.9, 50), whole]
+    assert left(centre(), lane(), line(-3.6, height=0.1)) == [("white", -3.6, ROWS), whole]
+    turn = line(3.5, 100, 300, colour="yellow", height=0.03)  # a middle turn lane, a median
+    assert left(centre(), turn) == [whole, ("yellow", 3.5, 200)]
+    ramp = 0.2 + np.clip((np.arange(ROWS) - 200) / 30.0, -1, 1) * 1.5
+    assert left(centre(), line(ramp, 90, 200 + 110, colour="yellow", height=0.05)) == [whole]
+
+
+def test_the_yellow_line_goes_on_where_the_strong_one_ends():
+    half, two = np.full(ROWS, 6.0), np.zeros(ROWS, bool)
+    a = line(0.0, 0, 250, colour="yellow", height=0.08)
+    b = line(0.4, 250, ROWS, colour="yellow", height=0.03)
+    out = _one_centre([a, b], half, half, two)
+    assert sum(int((t.style > 0).sum()) for t in out) == ROWS
