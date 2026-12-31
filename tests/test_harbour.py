@@ -282,6 +282,13 @@ def test_no_water_no_harbour():
     assert not hb
 
 
+def test_a_pond_too_small_for_docks():
+    pond = WaterPlan([WaterBody(1, "pond", shapely.box(-3, 20, 3, 26), LEVEL)])
+    hb = H.plan_harbour([], pond, PROJ, lambda q: np.zeros(len(q)), route_xz=ROUTE,
+                        aerial=Photo())  # fmt: skip
+    assert not hb.docks and not hb.boats
+
+
 def test_inside_a_shape_pixel_by_pixel():
     zone = shapely.MultiPolygon([
         shapely.Point(20, 18).buffer(14).difference(shapely.box(15, 10, 22.3, 30)),
