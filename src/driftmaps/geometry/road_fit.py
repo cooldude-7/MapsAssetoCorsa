@@ -151,6 +151,7 @@ LINE_SMOOTH = 37  # rows of 0.5 m
 HOLD_M = 65.0  # an edge goes on as it was behind this much (cars queued at a signal)
 INHERIT_M = 90.0  # a piece of street this short between junctions is like its neighbours
 CLOSE_M = 1.15
+CLEARER = 1.35  # so much stronger than a longer one beside it, a short line is the real one
 TRUST_SHARE = 0.45
 TRUST_WINDOW_M = 300.0
 WIGGLE_WINDOWS = (31, 81)  # stations of about 1 m
@@ -639,12 +640,14 @@ def _third(t: Track, others: list[Track]) -> bool:
 
 def _apart(tracks: list[Track]) -> list[Track]:
     """Without the weaker of two white lines closer than a lane's buffer: only two solid lines
-    side by side (a buffered bike lane) are both real."""
+    side by side (a buffered bike lane) are both real. A long faint one (a crack that runs on
+    through a turn lane's arrows) gives way where a clear line runs beside it."""
     out: list[Track] = []
     for t in sorted(tracks, key=lambda t: -len(t.rows) * min(t.height, 0.12)):
         if t.colour == "white":
             i = t.rows
             drop = _third(t, out)
+            faint: list[Track] = []
             for o in out:
                 d = np.abs(o.offset[i] - t.offset[i])
                 close = np.isfinite(d) & (d < CLOSE_M)
@@ -652,9 +655,19 @@ def _apart(tracks: list[Track]) -> list[Track]:
                     continue
                 pair = close & (d > 0.4) & (o.style[i] == 1) & (t.style[i] == 1)
                 if pair.sum() < 0.55 * close.sum() or pair.sum() < 40:
-                    drop = True
+                    if t.height > CLEARER * o.height and len(i) * 0.5 >= 2 * SHORT_LINE_M:
+                        faint.append(o)
+                    else:
+                        drop = True
             if drop:
                 continue
+            for o in faint:
+                away = np.ones(len(o.offset), bool)
+                away[i[0] : i[-1] + 1] = False
+                rest = _only(o, away)
+                out = [u for u in out if u is not o]
+                if rest is not None and len(rest.rows) * 0.5 >= SHORT_LINE_M:
+                    out.append(rest)
         out.append(t)
     return out
 

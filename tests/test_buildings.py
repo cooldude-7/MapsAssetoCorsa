@@ -859,6 +859,13 @@ def test_a_gatehouse_on_the_grass_beside_its_lane_stays():
     assert "gate" in {b.id for b in place_buildings(
         [*town, near], PROJ, model, ground, lanes=road,
         **{**how, "paved": road.buffer(6.0)})}  # fmt: skip
+    # ... and where that road's own strip reaches into it, but the asphalt as built does not.
+    over = _fp("gate", _rect(0, 4.0 - 0.2, 6, 6))
+    for z, stays in ((3.0, True), (4.5, False)):
+        built = shapely.box(-300, -4, 300, z)
+        got = {b.id for b in place_buildings([*town, over], PROJ, model, ground, lanes=built,
+                                             **{**how, "paved": road.buffer(6.0)})}  # fmt: skip
+        assert ("gate" in got) == stays
     on = shapely.box(-6, 20, 5, 80)  # the asphalt runs through it
     assert "gate" not in {b.id for b in place_buildings(
         [*town, gate], PROJ, model, ground, lanes=on, **how)}  # fmt: skip

@@ -66,6 +66,7 @@ VERGE_WIDE_M, VERGE_LIGHT = (1.0, 1.9), 1.15
 STEEP, STEEP_COST = (2, 4), 0.06
 MISSED = 0.4
 FREE_LONG_M = 5.0
+RAMP_LONG_M, RAMP_FROM_M = 8.0, 0.8  # a lowered curb, and how far behind it the grass is
 LOST_M, GRASS_AHEAD_M = 3.0, 0.9
 WALK_LIGHT, WALK_SEEN, WALK_WIDE_M = 1.3, 1.2, 0.75
 LANE_HALF_M, LANE_IN_M, LANE_LONG_M = (4.0, 5.0), (1.3, 3.5), 12.0
@@ -256,6 +257,10 @@ def read_edges(
                                                                 (1.0, sure)))  # fmt: skip
         want, seen = np.where(known, 0.0, want), np.where(known, verge, seen)
         sure = np.where(known, 1.0, sure)
+        ramp = _behind_a_ramp(np.where(soft & ~known, seen, np.nan), seen)
+        want, seen, sure = (np.where(ramp, a, v) for a, v in ((0.0, want), (np.nan, seen),
+                                                              (UNSURE, sure)))  # fmt: skip
+        soft &= ~ramp
         lost = grassy & np.isnan(seen) & ~shut
         if scan is None or sample is None or lost.sum() * ALONG_M < LOST_M:
             lost[:] = False
@@ -288,6 +293,20 @@ def read_edges(
         out.append(Edge(p, normal, seen, np.clip(move, -reach, reach), soft & ~known, grassy,
                         missed, np.minimum(2.0 * near, 1.0)))  # fmt: skip
     return out
+
+
+def _behind_a_ramp(grass: np.ndarray, seen: np.ndarray) -> np.ndarray:
+    """(N,) where the `grass` seen (NaN: none) lies behind a lowered curb and the sidewalk that
+    comes down to it: for a few metres, while to both sides the curb is where the outline is."""
+    n, reach = len(grass), int(RAMP_LONG_M / ALONG_M)
+    fits = np.abs(seen) < SAME_M
+    out = grass > RAMP_FROM_M
+    if not out.any() or not fits.any():
+        return np.zeros(n, bool)
+    at = np.flatnonzero(fits)
+    k = np.searchsorted(at, np.arange(n))
+    before, after = at[k - 1], at[k % len(at)]
+    return out & ((after - before) % n <= reach)
 
 
 def _grassy(scan, sample, asphalt, p, normal) -> np.ndarray:

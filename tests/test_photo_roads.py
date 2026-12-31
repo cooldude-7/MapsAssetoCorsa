@@ -826,3 +826,21 @@ def test_a_curb_beyond_a_parking_lane_is_the_edge_but_a_ditch_is_not():
     assert _steady_beyond(np.where(bare, wide, np.nan), bare, s)[bare].all()
     some = np.where(bare & (s % 20 < 8), 0.2, np.nan)  # (here and there: a flower bed)
     assert not _steady_beyond(some, bare, s).any()
+
+
+def test_a_long_crack_does_not_replace_the_clear_line_beside_it():
+    """A turn lane's dashed line, 41 m; a crack twice as faint, thrice as long, runs through the
+    arrows a metre beside it. The line stays, the crack gives way there, and only there."""
+    from driftmaps.geometry.photo_road import Track
+    from driftmaps.geometry.road_fit import _apart
+
+    def track(a, b, at, height, style):
+        on = (np.arange(600) >= a) & (np.arange(600) < b)
+        return Track("white", np.where(on, at, np.nan), on, (on * style).astype(np.int8), height)
+
+    crack, line = track(180, 470, -0.2, 0.049, 1), track(380, 463, -1.2, 0.071, 2)
+    got = _apart([crack, line])
+    assert any(t.height == 0.071 and len(t.rows) == 83 for t in got)
+    assert all(t.rows[-1] < 380 for t in got if t.height == 0.049)
+    weak = track(380, 463, -1.2, 0.055, 2)  # no clearer than the long one: a second reading
+    assert [len(t.rows) for t in _apart([crack, weak])] == [290]

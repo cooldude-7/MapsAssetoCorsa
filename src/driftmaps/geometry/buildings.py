@@ -1899,8 +1899,13 @@ def place_buildings(
             if cut is not None:
                 poly = cut
                 d_centre, d_edge = edge_distance(poly)
-        # (a gatehouse right beside its lane)
-        beside = _BESIDE_LANE_M <= d_edge and poly.area < o.trim_min_m2 and (
+        # A gatehouse right beside its lane: the lane as built, not the strip its line stands for.
+        small = poly.area < o.trim_min_m2
+        if d_edge < _BESIDE_LANE_M and small and lanes is not None and paved_near is not None:
+            at = shapely.get_coordinates(shapely.shortest_line(poly, line))[1]
+            if shapely.intersects_xy(paved_near, *at):
+                d_edge = max(d_edge, float(poly.distance(lanes)))
+        beside = _BESIDE_LANE_M <= d_edge and small and (
             paved_near is not None and not poly.intersects(paved_near))  # fmt: skip
         if d_edge < min(o.clearance_m, o.town_clearance_m) - 1e-6 and not beside:
             rep["road"] += 1

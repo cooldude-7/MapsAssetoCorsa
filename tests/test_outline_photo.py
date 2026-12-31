@@ -175,3 +175,19 @@ def test_an_island_of_red_pavers_is_no_lawn():
     got = {k: bricked(island, lanes, photo(v)) for k, v in tops.items()}
     assert got == {"pavers": True, "lawn": False, "winter": False, "concrete": False,
                    "soil": False}  # fmt: skip
+
+
+def test_grass_behind_a_lowered_curb_is_not_the_edge_of_the_road():
+    """A sidewalk comes down to a corner: no curb for 4 m, and the grass is 2 m behind. With the
+    curb right to both sides, the outline is right there too. A longer gap is a real miss."""
+    from driftmaps.geometry.outline_photo import ALONG_M, _behind_a_ramp
+
+    n = int(100 / ALONG_M)
+    for long, ramp in ((4.0, True), (12.0, False)):
+        here = np.arange(n) * ALONG_M < long  # (it wraps round the ring's start)
+        here = np.roll(here, -4)
+        seen = np.where(here, 2.0, 0.05)
+        seen[np.roll(here, 6) & ~here] = np.nan
+        assert (_behind_a_ramp(np.where(here, seen, np.nan), seen) == (here & ramp)).all()
+    off = np.where(here, 2.0, 1.4)  # the curb beside it is off as well
+    assert not _behind_a_ramp(np.where(here, off, np.nan), off).any()
