@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import shapely
 
-from driftmaps.ac.landmark_textures import ATLAS, LATTICE, TRACK, landmark_texture
+from driftmaps.ac.landmark_textures import ATLAS, LATTICE, TRACK, landmark_texture, swatch_uv
 from driftmaps.geo import landmarks as osm_mod
 from driftmaps.geo.landmarks import Landmark, Landmarks, kind_of
 from driftmaps.geo.project import LocalProjection
@@ -112,6 +112,38 @@ def test_a_track_crosses_the_road_flush_and_gets_its_signs():
     boards = boards[boards[:, 1] > 3.0]
     assert np.sign(boards[boards[:, 0] < -3, 2]).min() > 0 > np.sign(
         boards[boards[:, 0] > 3, 2]).max()  # fmt: skip
+
+
+def test_the_rails_stay_on_top_of_curb_and_sidewalk():
+    """They ran on at the road's height, under a sidewalk a curb higher."""
+
+    def cover(xz):  # a curb slanting across the tracks, a sidewalk with a crossfall behind it
+        z = np.abs(xz[:, 1]) - 4.0 - 0.4 * xz[:, 0]
+        y = np.where(z < 0.0, 0.0, 0.24 + 0.02 * z)
+        return np.where(shapely.contains_xy(hard, xz[:, 0], xz[:, 1]), y, np.nan)
+
+    paved, walks = shapely.box(-200, -4.8, 200, 4.8), shapely.box(-200, -9, 200, 9)
+    hard = shapely.union(paved, walks)
+    b = plan_landmarks(
+        Landmarks([mark(1, "rail", [(0.0, -80.0), (0.0, 80.0)], {}, (1, 2)),
+                   mark(5, "level_crossing", (0.0, 0.0))]), PROJ,
+        ground=lambda xz: np.full(len(xz), 0.1), road_y=flat, paved=paved,
+        walks=walks.difference(paved), centres=CENTRES, cover=cover,
+    )  # fmt: skip
+    u = np.array(swatch_uv("rail"))
+    tops = []
+    for m in b.meshes:
+        t = np.asarray(m.mesh.triangles)
+        rail = np.abs(np.asarray(m.mesh.uvs)[t] - u).max(axis=(1, 2)) < 1e-6
+        tops.append(np.asarray(m.mesh.positions)[t[rail]])
+    p = np.concatenate(tops)
+    w = np.array([[1, 1, 1], [4, 1, 1], [1, 4, 1], [1, 1, 4]])
+    p = np.einsum("kj,tjc->ktc", w / w.sum(axis=1, keepdims=True), p).reshape(-1, 3)
+    over = p[:, 1] - cover(p[:, [0, 2]])
+    on = np.isfinite(over)
+    assert on.sum() > 100 and over[on].min() > 0.005  # nowhere under it
+    assert np.median(over[on]) < 0.03  # and flush with it
+    assert np.ptp(p[np.abs(p[:, 2]) < 9.0, 2]) > 17.5  # all the way across
 
 
 def test_an_untagged_crossing_has_boards_only_on_a_narrow_road():

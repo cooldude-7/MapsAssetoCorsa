@@ -1,7 +1,8 @@
 """Railways: the tracks on their ballast, level crossings, and bridges over the road.
 
 A track's height follows the ground along it, smoothed; at a level crossing it meets the road's
-own height, and the rails run across the unchanged road, flush with it. A `bridge=yes` track runs
+own height, and the rails run across the unchanged road, curb, grass strip and sidewalk, flush
+with each (laid on their finished meshes). A `bridge=yes` track runs
 straight between the bridge's ends, on steel girders, `CLEAR_M` or more above the road. A track
 under a road bridge just follows the ground there.
 
@@ -32,6 +33,9 @@ SMOOTH_M = 40.0  # the profile's smoothing
 BALLAST_M = 0.35  # sleepers' top above the ground
 RAIL_H, RAIL_W = 0.16, 0.075
 KERB_M = 0.19  # sidewalk and boulevard above the road beside them
+FLUSH_M = 0.02  # the rails' top above the pavement they cross
+SINK_M = 4.0  # over the last metres before it they come down to that
+CROSS_STEP_M = 0.25  # stations on a crossing: a curb is a step
 CORNER_M = 9.0  # no tree this close to a crossing (beyond the tracks)
 CLEAR_M = 4.6  # least room under a railway bridge
 LEVEL_M = 1.2  # a track closer to the road's height than this crosses it at grade
@@ -91,6 +95,22 @@ def _ground_across(xz: np.ndarray, ground: Heights) -> tuple[np.ndarray, np.ndar
     return np.nanmean(g[0], axis=1), np.nanmax(g, axis=(0, 2))
 
 
+def _highest_across(xz: np.ndarray, ground: Heights) -> np.ndarray:
+    d = np.gradient(xz, axis=0)
+    n = np.stack([-d[:, 1], d[:, 0]], 1) / np.maximum(np.hypot(*d.T), 1e-9)[:, None]
+    return np.max([np.nan_to_num(ground(xz + n * o), nan=-1e9) for o in (-1.2, 0.0, 1.2)], axis=0)
+
+
+def _on_top(xz: np.ndarray, y: np.ndarray, cover: Heights) -> np.ndarray:
+    """The highest pavement within reach of each point (the next points are `CROSS_STEP_M` away,
+    and a curb may rise between two of them), `y` where there is none."""
+    turn = np.arange(8) * math.pi / 4
+    ring = np.vstack([[0.0, 0.0], 1.05 * CROSS_STEP_M * np.stack([np.cos(turn), np.sin(turn)], 1)])
+    h = np.asarray(cover((xz[:, None] + ring[None]).reshape(-1, 2)), float).reshape(-1, len(ring))
+    top = np.where(np.isfinite(h), h, -np.inf).max(axis=1)
+    return np.where(np.isfinite(top), top, y)
+
+
 def join_ways(ways: Sequence[tuple[np.ndarray, bool, tuple[int, ...]]]) -> list[tuple]:
     """Ways that share an end node become one line: [(xz, bridge flag per segment)]. At a switch
     the straightest pair joins."""
@@ -132,9 +152,11 @@ def join_ways(ways: Sequence[tuple[np.ndarray, bool, tuple[int, ...]]]) -> list[
 
 
 def lay_track(xz: np.ndarray, bridge: np.ndarray, ground: Heights, road_y: Heights,
-              hard: shapely.Geometry, nodes: cKDTree | None, paved=None) -> Track:  # fmt: skip
+              hard: shapely.Geometry, nodes: cKDTree | None, paved=None,
+              cover: Heights | None = None) -> Track:  # fmt: skip
     """The stations and heights of one track. `bridge` flags its segments, `hard` is the paved
-    ground (road and sidewalk), `nodes` the mapped level crossings, `paved` the road alone."""
+    ground (road and sidewalk), `nodes` the mapped level crossings, `paved` the road alone,
+    `cover` the height of the finished pavement (NaN beside it)."""
     line = shapely.LineString(xz)
     cum = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xz, axis=0).T))])
     n = max(2, int(round(line.length / STEP_M)) + 1)
@@ -147,6 +169,8 @@ def lay_track(xz: np.ndarray, bridge: np.ndarray, ground: Heights, road_y: Heigh
             bounds.append((a, b))
             at += [max(a - 0.05, 0), a + 0.05, 0.5 * (a + b), b - 0.05, min(b + 0.05, line.length)]
             at += [max(a - 2.1, 0), min(b + 2.1, line.length)]
+            if cover is not None:
+                at += list(np.arange(max(a - 4.0, 0), min(b + 4.0, line.length), CROSS_STEP_M))
     s = np.unique(np.round(at, 3))
     s = s[np.concatenate([[True], np.diff(s) > 0.04])]
     p = np.stack([np.interp(s, cum, xz[:, k]) for k in (0, 1)], 1)
@@ -171,6 +195,12 @@ def lay_track(xz: np.ndarray, bridge: np.ndarray, ground: Heights, road_y: Heigh
     for i, j in _runs(~road):  # the strip of grass between curb and sidewalk
         if i > 0 and j < len(s) and s[j] - s[i - 1] < 4.0 and not deck[i:j].any():
             road[i:j] = True
+    if cover is not None:  # the panels reach a hand's width past the pavement's edge
+        gap = np.diff(s) < 1.1 * CROSS_STEP_M
+        lip = np.zeros(len(s), bool)
+        lip[1:] |= road[:-1] & gap
+        lip[:-1] |= road[1:] & gap
+        road |= lip & ok
     y = np.where(ok & ~road, np.maximum(y, top + 0.06), y)
     if road.any():  # it comes down (or up) to the road over the last metres
         h = road_y(p[road])
@@ -185,6 +215,10 @@ def lay_track(xz: np.ndarray, bridge: np.ndarray, ground: Heights, road_y: Heigh
         y = np.where(road, 0.0, w * y + (1 - w) * h[k[1]])
         y = np.where(ok & ~road & (k[0] > 2.0), np.maximum(y, top + 0.06), y)
         y[road] = h
+        if cover is not None:
+            y[road] = _on_top(p[road], h, cover)
+        close = ok & ~road & (k[0] <= 2.0)  # the bank beside it does not cover the sleepers
+        y[close] = np.maximum(y[close], _highest_across(p, ground)[close] + 0.02)
     for i, j in _runs(deck):
         a, b = max(i - 1, 0), min(j, len(s) - 1)
         y[i:j] = np.interp(s[i:j], [s[a], s[b]], [y[a], y[b]])
@@ -206,11 +240,19 @@ def _strip(p: np.ndarray, n: np.ndarray, y: np.ndarray, o0: float, o1: float, y0
     return grid(rows, np.zeros((len(p), 2, 2)) if uv is None else uv)
 
 
-def _draw(kit: Kit, t: Track, ground: Heights) -> None:
+def _draw(kit: Kit, t: Track, ground: Heights, cover: Heights | None = None) -> None:
     d = np.gradient(t.xz, axis=0)
     n = np.stack([-d[:, 1], d[:, 0]], 1) / np.maximum(np.hypot(*d.T), 1e-9)[:, None]
     good = np.isfinite(t.y)
     half = TRACK_TOP_M / 2
+    rail_h = np.full(len(t.s), RAIL_H)
+    if t.road.any():
+        near = cKDTree(t.s[t.road][:, None]).query(t.s[:, None])[0] / SINK_M
+        rail_h = FLUSH_M + (RAIL_H - FLUSH_M) * np.clip(near, 0.0, 1.0)
+    c = GAUGE_M / 2 + RAIL_W / 2
+    # The offsets of the crossing's panel: its edges, the rails' edges and the middle.
+    lanes = np.array([-1.45, -c - RAIL_W / 2, -c + RAIL_W / 2, 0.0, c - RAIL_W / 2, c + RAIL_W / 2,
+                      1.45])  # fmt: skip
     pieces = [(i, j, r) for mask, r in ((t.road & good, True), (~t.road & good, False))
               for i, j in _runs(mask)]  # fmt: skip
     for i, j, on_road in pieces:
@@ -241,15 +283,24 @@ def _draw(kit: Kit, t: Track, ground: Heights) -> None:
                     uv = np.stack(np.broadcast_arrays(edge[None], v[:, None]), 2)  # bare ballast
                     kit.put(grid(rows, uv), "track")
             else:  # rubber panels between and beside the rails
-                kit.flat(_strip(p, m, y, -1.45, 1.45, 0.012, 0.012), "rubber")
+                at = p[:, None] + m[:, None] * lanes[None, :, None]
+                lie = np.repeat(y[:, None], len(lanes), axis=1)
+                if cover is not None:
+                    lie = _on_top(at.reshape(-1, 2), lie.ravel(), cover).reshape(lie.shape)
+                rows = np.stack([at[..., 0], lie + 0.012, at[..., 1]], 2)
+                kit.flat(grid(rows, np.zeros((*lie.shape, 2))), "rubber")
+                kit.lod = 350.0
+                rows[..., 1] = lie + FLUSH_M
+                for k in (1, 4):
+                    kit.flat(grid(rows[:, k : k + 2], np.zeros((len(p), 2, 2))), "rail")
+                continue
             kit.lod = 350.0
-            h = 0.02 if on_road else RAIL_H
+            h = rail_h[q]
             for side in (-1.0, 1.0):
                 c = side * (GAUGE_M / 2 + RAIL_W / 2)
                 kit.flat(_strip(p, m, y, c - RAIL_W / 2, c + RAIL_W / 2, h, h), "rail")
-                if not on_road:
-                    kit.flat(_strip(p, m, y, c - RAIL_W / 2, c - RAIL_W / 2, 0.0, h), "rust")
-                    kit.flat(_strip(p, m, y, c + RAIL_W / 2, c + RAIL_W / 2, h, 0.0), "rust")
+                kit.flat(_strip(p, m, y, c - RAIL_W / 2, c - RAIL_W / 2, 0.0, h), "rust")
+                kit.flat(_strip(p, m, y, c + RAIL_W / 2, c + RAIL_W / 2, h, 0.0), "rust")
 
 
 def v3s(xz: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -480,9 +531,10 @@ def build_railways(
     kit: Kit, ways: Sequence[tuple[np.ndarray, bool, tuple[int, ...]]],
     nodes: Sequence[tuple[np.ndarray, dict]], *, ground: Heights, road_y: Heights,
     paved: shapely.Geometry, walks: shapely.Geometry, centres: np.ndarray, reach_m: float = 300.0,
+    cover: Heights | None = None,
 ) -> Rails:  # fmt: skip
     """Tracks (XZ line, on a bridge?, node ids) and level crossings (XZ, tags) within `reach_m`
-    of the road's centre points `centres`."""
+    of the road's centre points `centres`; `cover`: the finished pavement's height."""
     out = Rails()
     tree = cKDTree(centres)
     hard = shapely.union(paved, walks)
@@ -501,11 +553,11 @@ def build_railways(
             if j - i < 2:
                 continue
             t = lay_track(p[i:j], flag[i : j - 1], ground, road_y, hard, node_tree,
-                          paved)
+                          paved, cover)
             if not np.isfinite(t.y).any():
                 continue
             out.tracks.append(t)
-            _draw(kit, t, ground)
+            _draw(kit, t, ground, cover)
             for a, b in _runs(t.deck):
                 _bridge(kit, t, a, b, ground, hard)
                 out.count["rail_bridge"] += 1

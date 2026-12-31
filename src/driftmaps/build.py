@@ -258,7 +258,7 @@ from driftmaps.geometry.aerial_ground import (
     tile_uvs,
 )
 from driftmaps.geometry.ai_ground import rest_on_ground
-from driftmaps.geometry.area import AreaBuild, edge_barriers  # free roam
+from driftmaps.geometry.area import STREET_MESHES, AreaBuild, edge_barriers  # free roam
 from driftmaps.geometry.barriers import (
     ScenePiece,
     barrier_pieces,
@@ -368,7 +368,7 @@ from driftmaps.geometry.places import (  # recognized places
     photo_jobs,
     plan_places,
 )
-from driftmaps.geometry.primitives import MeshData, split, to_kn5_mesh
+from driftmaps.geometry.primitives import MeshData, merge, split, to_kn5_mesh
 from driftmaps.geometry.road import (
     RoadMeshes,
     RoadModel,
@@ -407,6 +407,7 @@ from driftmaps.geometry.streetscape import (
     walk_area,
     walk_sides,
 )
+from driftmaps.geometry.surface_check import TriangleField
 from driftmaps.geometry.surface_look import (
     LawnDrape,
     Street,
@@ -3343,7 +3344,8 @@ def _landmarks_osm(geo: TrackGeometry, options: BuildOptions) -> Landmarks | Non
 _STAND_LATER = {"bench", "bin", "picnic_table"}  # on the finished pavement: `_on_the_pavement`
 
 
-def _landmarks(geo, terrain, ground, item_ground, centres, canopy, aerial, places, sc) -> None:
+def _landmarks(geo, terrain, ground, item_ground, centres, canopy, aerial, places, roads,
+               sc) -> None:  # fmt: skip
     """Hook: build them (`geometry.landmarks`), after the buildings, before the trees."""
     net = sc.network
     paved = corridor_polygon(geo.model, geo.model.outer)
@@ -3365,6 +3367,18 @@ def _landmarks(geo, terrain, ground, item_ground, centres, canopy, aerial, place
             h[on] = net.height(xz[on])
         return h
 
+    streets = [p.mesh for p in sc.pieces if p.name.startswith(STREET_MESHES)]
+    streets += [m for ms in (roads.road, roads.gravel, *roads.urban.values()) for m in ms
+                if m is not None]  # fmt: skip
+    whole = merge(streets) if streets else None
+    pavement = TriangleField(whole.positions, whole.triangles) if whole is not None else None
+
+    def cover(xz: np.ndarray) -> np.ndarray:
+        """The finished road, curb, boulevard or sidewalk; NaN beside them."""
+        if pavement is None:
+            return np.full(len(xz), np.nan)
+        return pavement.heights(xz, road_y(xz), 0.6, 0.6)
+
     lots = [d.polygon for d in net.driveways] if net is not None else []
     for a in places.areas if places is not None else ():
         if a.kind == "parking" and len(a.outer) >= 4:
@@ -3372,7 +3386,7 @@ def _landmarks(geo, terrain, ground, item_ground, centres, canopy, aerial, place
     sc.landmarks = plan_landmarks(
         marks, geo.projection, ground=ground, road_y=road_y, paved=paved, walks=walks,
         centres=centres, buildings=[b.polygon for b in sc.buildings], lots=lots, canopy=canopy,
-        photo=aerial.sample if aerial is not None else None,
+        photo=aerial.sample if aerial is not None else None, cover=cover,
     )  # fmt: skip
 
 
@@ -4678,7 +4692,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             progress("Laying railway tracks, raising towers and steeples", 0.67)
             with _extra("railways and landmarks"):
                 _landmarks(geo, terrain, ground, item_ground, centres[:, [0, 2]], canopy, aerial,
-                           places_osm, sc)  # fmt: skip
+                           places_osm, roads, sc)  # fmt: skip
         progress("Mooring boats", 0.671)  # hook: geometry.harbour
         with _extra("docks and boats"):
             sc.harbour = _harbour(geo, sc, ground, aerial, wall_corridor, options, track_id)
