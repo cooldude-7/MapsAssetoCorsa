@@ -1899,7 +1899,10 @@ def place_buildings(
             if cut is not None:
                 poly = cut
                 d_centre, d_edge = edge_distance(poly)
-        if d_edge < min(o.clearance_m, o.town_clearance_m) - 1e-6:
+        # (a gatehouse right beside its lane)
+        beside = _BESIDE_LANE_M <= d_edge and poly.area < o.trim_min_m2 and (
+            paved_near is not None and not poly.intersects(paved_near))  # fmt: skip
+        if d_edge < min(o.clearance_m, o.town_clearance_m) - 1e-6 and not beside:
             rep["road"] += 1
             continue
         pre.append((d_edge, fp, poly, len(every) - 1, lm))
@@ -1910,7 +1913,8 @@ def place_buildings(
         if fp.kind == "roof" and d_edge >= o.town_clearance_m:
             cand.append((d_edge, fp, poly, int(ctx), lm))  # lanes run under a canopy
             continue
-        if d_edge >= o.town_clearance_m and paved_out is not None and poly.intersects(
+        clear = _BESIDE_LANE_M if poly.area < o.trim_min_m2 else o.town_clearance_m
+        if d_edge >= clear and paved_out is not None and poly.intersects(
                 paved_out) and not poly.intersects(paved_near):  # fmt: skip
             cand.append((d_edge, fp, poly, int(ctx), lm))  # a gatehouse right beside its lane
             continue

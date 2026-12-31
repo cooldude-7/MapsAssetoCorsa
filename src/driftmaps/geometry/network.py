@@ -1795,8 +1795,14 @@ def build_network(
         whole = _union([*(p for p, _ in medians), *loop_islands, *(p.pavement for p in rb_parts)])
         medians += [(q, kind) for p, kind in corners for q in _polygons(p.difference(whole), 0.05)
                     if q.area >= REFUGE_LEAST_M2]  # fmt: skip
+    if curbs is not None:
+        stand += _along_medians([p for p, k in medians if k != "grass"], stand, carriage,
+                                junctions, asphalt_q[~hidden_seg], curbs)  # fmt: skip
+    old_medians = shapely.Polygon()
     if stand:
         own = _union([*loop_islands, *(p.pavement for p in rb_parts)])
+        old_medians = _union([p for p, k in medians if k != "grass"])
+        old_medians = old_medians.intersection(_union([disc for disc, _ in stand]))
         medians = _islands_as_scanned(
             medians, stand, own, _union([*carriage, *asphalt_q[~hidden_seg]]),
             photo_roads.ground if photo_roads is not None else None)  # fmt: skip
@@ -1820,7 +1826,9 @@ def build_network(
     islands_all = _union(islands)
     # The middle of a divided road's junction box, between its connectors: asphalt too.
     box_fill = _box_fill(sides, carriage, junctions, connectors, asphalt_q[~hidden_seg])
-    box_fill = _union([box_fill, nose_fill, painted])
+    # (what a median had too much of is road)
+    old_medians = old_medians.difference(_union([islands_all, *(p for p, _ in medians)]))
+    box_fill = _union([box_fill, nose_fill, painted, old_medians.buffer(0.06)])
     paved_raw = _union(
         [*carriage, *(j.fillets for j in junctions), *(p.pavement for p in rb_parts), box_fill]
     )
@@ -2691,6 +2699,7 @@ CURB_BACK_M = 0.55  # gutter and curb, between the asphalt and what the photo sh
 PHOTO_CORNER_M2 = 1.5  # smaller fills are seams, not corners
 ISLAND_MOST_M2 = 900.0  # a bigger hole in the pavement is a block, not an island
 JOG_M, JOG_MOST_M2 = 6.0, 4.0
+MEDIAN_DISC_M, MEDIAN_DISCS_MOST = 22.0, 2000  # medians between intersections, as scanned
 SCAN_BEYOND_M = 12.0
 SCAN_ISLAND_LEAST_M2 = 2.0
 PHOTO_CORNER_KINDS = ("signal", "all_way", "stop", "yield")
@@ -2902,6 +2911,35 @@ def _road_and_islands(road, medians, disc) -> shapely.Geometry:
                                      if shapely.Polygon(r).area > ISLAND_MOST_M2])
         for p in _polygons(whole, 0.0)
     ])  # fmt: skip
+
+
+def _along_medians(
+    medians: Sequence[shapely.Polygon], stand, carriage, junctions, route_quads, curbs: CurbScan
+) -> list[tuple[shapely.Geometry, list[shapely.Polygon]]]:
+    """More discs like those of `stand` (`_photo_outline`), one after the other along the raised
+    `medians` between the intersections. Without them a median there is what two carriageways
+    of a steady width leave between them: up to a metre too wide, or with a gap."""
+    left = _union(list(medians))
+    left = left.difference(_union([disc.buffer(-1.0) for disc, _ in stand]))
+    out, places = [], []
+    while (parts := _polygons(left, 1.0)) and len(places) < MEDIAN_DISCS_MOST:
+        p = max(parts, key=lambda p: p.area)
+        at = np.asarray(p.exterior.coords[0])
+        places.append(at)
+        left = _union([q for q in parts if q is not p]
+                      + [p.difference(shapely.Point(at).buffer(MEDIAN_DISC_M - 1.0))])  # fmt: skip
+    roads = [*carriage, *route_quads, *(j.fillets for j in junctions if j.fillets is not None)]
+    tree = shapely.STRtree(roads)
+    half = MEDIAN_DISC_M + 8.0
+    for at, scan in zip(places, curbs.patches([(q, half + 2.0) for q in places]), strict=True):
+        if scan is None:
+            continue
+        area = shapely.Point(at).buffer(half)
+        near = [roads[k].intersection(area) for k in tree.query(area, predicate="intersects")]
+        road = _road_and_islands(_union(near).buffer(0.1).buffer(-0.1), medians, area)
+        found, _ = curb_scan.standing(scan, road, area)
+        out.append((shapely.Point(at).buffer(MEDIAN_DISC_M), found))
+    return out
 
 
 def _without_jog(p: shapely.Polygon, disc: shapely.Geometry) -> shapely.Polygon:

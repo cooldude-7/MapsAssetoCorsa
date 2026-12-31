@@ -853,6 +853,12 @@ def test_a_gatehouse_on_the_grass_beside_its_lane_stays():
     how = dict(landcover=lambda xz: np.full(len(xz), 17), paved=paved)  # (built-up)
     assert "gate" in {b.id for b in place_buildings(
         [*town, gate], PROJ, model, ground, lanes=lane, **how)}  # fmt: skip
+    # ... also when its lane is the driven road, 0.7 m from it.
+    near = _fp("gate", _rect(0, 4.0 + 0.7, 6, 6))
+    road = shapely.box(-300, -4, 300, 4)
+    assert "gate" in {b.id for b in place_buildings(
+        [*town, near], PROJ, model, ground, lanes=road,
+        **{**how, "paved": road.buffer(6.0)})}  # fmt: skip
     on = shapely.box(-6, 20, 5, 80)  # the asphalt runs through it
     assert "gate" not in {b.id for b in place_buildings(
         [*town, gate], PROJ, model, ground, lanes=on, **how)}  # fmt: skip
