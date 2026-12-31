@@ -3168,6 +3168,7 @@ def _buildings(
             streets=[(s.key, s.xz) for s in _streets(geo, sc.network)
                      if s.highway in LOCAL_STREETS or s.highway in TOWN_STREETS],
             drives=_house_drives(sc, geo, aerial, c), shops=shops, inside=inside, lots=lots,
+            lanes=None if sc.network is None else sc.network.polygons.get("asphalt"),
         )  # fmt: skip
 
     try:

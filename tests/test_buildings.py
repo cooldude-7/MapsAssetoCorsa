@@ -841,3 +841,18 @@ def test_a_gazebo_is_no_house():
     assert not is_pavilion(shapely.box(0, 0, 9, 9))
     house = shapely.box(0, 0, 9, 11).union(shapely.box(2, 11, 6, 13))
     assert not is_pavilion(house)
+
+
+def test_a_gatehouse_on_the_grass_beside_its_lane_stays():
+    """The grass strip beside the road is the app's guess, the footprint is real."""
+    town = [_fp(f"h{i}", _rect(-200 + 20 * i, 12, 10, 9)) for i in range(20)]
+    gate = _fp("gate", _rect(0, 40, 6, 6))
+    lane = shapely.box(-6, 20, -1, 80)  # 1 m from it; with its grass and sidewalk:
+    paved = lane.buffer(8.0)
+    model, ground = _straight_road(), lambda xz: np.zeros(len(xz))
+    how = dict(landcover=None, paved=paved)
+    assert "gate" in {b.id for b in place_buildings(
+        [*town, gate], PROJ, model, ground, lanes=lane, **how)}  # fmt: skip
+    on = shapely.box(-6, 20, 5, 80)  # the asphalt runs through it
+    assert "gate" not in {b.id for b in place_buildings(
+        [*town, gate], PROJ, model, ground, lanes=on, **how)}  # fmt: skip

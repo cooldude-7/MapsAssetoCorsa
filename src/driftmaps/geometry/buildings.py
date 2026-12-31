@@ -1729,6 +1729,7 @@ def place_buildings(
     shops: Sequence[tuple[np.ndarray, Mapping[str, str]]] | None = None,
     inside: shapely.Geometry | None = None,
     lots: Sequence[shapely.Geometry] | None = None,
+    lanes: shapely.Geometry | None = None,
 ) -> list[Building]:
     """Turn footprints into `Building`s (module docstring, steps 1-7), sorted by id.
 
@@ -1759,6 +1760,8 @@ def place_buildings(
     a `building=roof` is a canopy on columns (`geometry.storefronts`). `inside` (XZ, a free
     roam map's box): a footprint in it is never too far from the road. `lots` (XZ polygons of
     parking lots): a store's storefront faces the lot at its wall instead of the street.
+    `lanes`: the asphalt of `paved` alone; a building on the grass beside it (the grass is
+    ours, the footprint is real) stays.
     """
     o = options or BuildingOptions()
     rep = report if report is not None else {}
@@ -1772,7 +1775,10 @@ def place_buildings(
     paved_out = (
         paved.buffer(o.town_clearance_m) if paved is not None and not paved.is_empty else None
     )
-    paved_near = paved.buffer(_BESIDE_LANE_M) if paved_out is not None else None
+    paved_near = None
+    if paved_out is not None:
+        paved_near = (paved if lanes is None else lanes).buffer(_BESIDE_LANE_M)
+        shapely.prepare(paved_near)
     pre: list[tuple[float, Footprint, shapely.Polygon, int, bool]] = []
     every: list[shapely.Polygon] = []  # every footprint found, for the building density
 
