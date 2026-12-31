@@ -1014,9 +1014,10 @@ class _Planner:
         seen = [b for b in paint.bars if mapped.distance(b) > 2.5]  # drawn by the map already
         self.out.built["plaza:bar_in_photo"] += len(seen)
         white += seen
-        brick = photo.brick_seen(self.ctx.aerial, ground)
+        brick = [q for b in photo.brick_seen(self.ctx.aerial, ground)
+                 for q in _polys(b.intersection(ground)) if q.area > 6.0]
         if brick:
-            g = shapely.union_all(brick).intersection(ground)
+            g = shapely.union_all(brick)
             self.emit(self.drape.mesh(g, self.o.lift_m + 0.015, _planar(2.0)), "brick", "lines")
             self.out.built["plaza:brick"] += len(brick)
         if white:
