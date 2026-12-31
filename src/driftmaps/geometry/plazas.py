@@ -208,7 +208,8 @@ class Entrance:
     out: np.ndarray
     width: float
     back_m: float
-    exits: bool = True  # cars leave here (not the start of a one-way lane)
+    # cars leave here (not the start of a one-way lane, nor another way on from one opening)
+    exits: bool = True
 
     def mouth(self) -> shapely.Geometry:
         """The part of the street's section that drops for the lane."""
@@ -255,11 +256,12 @@ def entrances(
                     continue
                 to = np.asarray(way.interpolate(max(back, min(4.0, way.length))).coords[0])
                 direction = _unit(to - p[0])
-                if any(np.linalg.norm(e.edge - p[0]) < 3.0 for e in out):
+                near = [e for e in out if np.linalg.norm(e.edge - p[0]) < 3.0]
+                if any(e.out @ direction > 0.6 for e in near):
                     continue
                 w = max(ln.width, 7.0) if not ln.oneway else ln.width + 0.6
                 out.append(Entrance(ln.id, p[0], direction, float(w), float(back),
-                                    not (ln.oneway and not flip)))  # fmt: skip
+                                    not near and not (ln.oneway and not flip)))  # fmt: skip
     return out
 
 

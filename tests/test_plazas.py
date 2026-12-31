@@ -372,3 +372,15 @@ def test_a_plaza_is_built_and_named():
     scene = Scene("t", lambda name: Texture(name, b"x"))
     add_places(scene, out, ".png", lambda mesh, name, material, key, **kw: None)
     assert any(t.startswith("dm_plaza") for t in scene.textures)
+
+
+def test_a_lane_across_the_end_of_a_street_opens_it_both_ways():
+    """A lane that passes the end of a curbed service road: no sidewalk stays across it."""
+    street = shapely.box(-40, -3.5, 0, 3.5)
+    lane = pz.plaza_lanes([_way(1, [(0, -30), (0, 30)], service="parking_aisle"),
+                           _way(2, [(0, 0), (40, 0)], service="parking_aisle")], [])  # fmt: skip
+    doors = pz.entrances(lane, street, street.buffer(4.0))
+    ways = {tuple(np.round(d.out).astype(int)) for d in doors}
+    assert ways == {(1, 0), (0, 1), (0, -1)}
+    mouth = shapely.union_all([d.mouth() for d in doors])
+    assert mouth.covers(lane[0].line.intersection(street.buffer(4.0)))

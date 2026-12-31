@@ -4,7 +4,8 @@ colour atlas for the props, and an alpha-tested wire mesh for fences and nets.
 - Tiling surfaces (BC1 with mips, planar UVs, `TILE_M` metres per repeat): `dm_pl_turf`
   natural grass pitch with mowing stripes (two 5 m stripes per tile, laid in the pitch's own
   frame), `dm_pl_artturf` artificial turf, `dm_pl_clay` infield dirt, `dm_pl_dirt` pale
-  dirt (horse tracks), `dm_pl_rubber` running track, `dm_pl_water` pond water.
+  dirt (horse tracks), `dm_pl_rubber` running track, `dm_pl_brick` brick crossings,
+  `dm_pl_water` pond water.
 - `dm_places` (256 px, BC1): 32 px colour swatches (`SWATCHES`, painted metal, wood,
   playground colours, court colours, mulch, concrete) and the bus stop sign face
   (`SIGN_RECT`): a white plate with a generic bus pictogram over "BUS STOP" (no transit agency
@@ -56,6 +57,7 @@ SURFACES = (
     "dm_pl_clay",
     "dm_pl_dirt",
     "dm_pl_rubber",
+    "dm_pl_brick",
     "dm_pl_water",
 )
 TILE_M = {  # metres per texture repeat
@@ -64,6 +66,7 @@ TILE_M = {  # metres per texture repeat
     "dm_pl_clay": 4.0,
     "dm_pl_dirt": 6.0,
     "dm_pl_rubber": 3.0,
+    "dm_pl_brick": 2.0,
     "dm_pl_water": 12.0,
     MESH: 0.6,  # 50 mm chain link: 12 diamonds per repeat
 }
@@ -192,7 +195,15 @@ def _mesh(size: int = 128) -> Image.Image:
     return _to_image(rgba)
 
 
+def _brick() -> Image.Image:
+    """Worn brick paving of a plaza's crossings: the truck aprons' bricks, greyer."""
+    from driftmaps.geometry.roundabouts import pavers_texture
+
+    return _to_image(0.5 * np.asarray(pavers_texture(), np.float32) + (57.0, 53.0, 48.5))
+
+
 _PAINTERS = {
+    "dm_pl_brick": _brick,
     "dm_pl_turf": _turf,
     "dm_pl_artturf": _artturf,
     "dm_pl_clay": lambda: _plain(128, (166, 106, 70), 23, 2.0, 0.06, 0.10),
