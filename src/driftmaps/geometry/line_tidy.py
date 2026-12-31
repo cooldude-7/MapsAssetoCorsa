@@ -182,6 +182,8 @@ def _whites(lines: Sequence[PaintLine]) -> list[PaintLine]:
 
 def _no_gutter(lines: list[PaintLine], s: np.ndarray, half: np.ndarray, curbed: np.ndarray):
     for p in _whites(lines):
+        if p.role == "edge":
+            continue
         side = np.sign(p.offset)
         beside = curbed & (half - np.abs(p.offset) < GUTTER_M)
         inner = np.zeros(len(s) - 1, bool)

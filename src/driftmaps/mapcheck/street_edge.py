@@ -20,6 +20,7 @@ RUN_M = 12.0  # shorter ones are a bay or a widened mouth, that a street of a wi
 PINCH_M = 0.6
 PINCH_REACH_M = 60.0  # what is wider or narrower for longer than this is a lane more or less
 PINCH_LEAST_M = 3.0
+BESIDE_M = 6.0  # another street this near the edge is open to this one
 MOUTH_M = 14.0  # from a junction beyond the street's edge: its corners widen the asphalt
 CLEAR_M = 30.0  # from an intersection: `photo_edge` looks there
 CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
@@ -89,16 +90,18 @@ def _built_width(road, p: np.ndarray, normal: np.ndarray, half: np.ndarray) -> n
     return out
 
 
-def _street_lines(ctx: Ctx) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+def _street_lines(ctx: Ctx) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, int]]:
+    """(middle line, half width, on a bridge, number: 0 the route, then the side roads)."""
     m = ctx.geo.model
     xz, bridge = m.centre[:, [0, 2]], np.asarray(m.bridge, bool)
     shown = ~np.asarray(ctx.net.masks.hidden, bool)  # (free roam: part of its route may not be)
     edge = np.diff(np.concatenate([[False], shown, [False]]).astype(int))
-    lines = [(xz[a : b + 1], m.half_width[a : b + 1], bridge[a : b + 1])
+    lines = [(xz[a : b + 1], m.half_width[a : b + 1], bridge[a : b + 1], 0)
              for a, b in zip(np.flatnonzero(edge > 0), np.flatnonzero(edge < 0), strict=True)
              if b - a > 2]  # fmt: skip
     return lines + [
-        (r.xz, r.model.half_width, np.zeros(len(r.xz), bool)) for r in ctx.net.side_roads
+        (r.xz, r.model.half_width, np.zeros(len(r.xz), bool), k + 1)
+        for k, r in enumerate(ctx.net.side_roads)
         if r.highway in CLASSES and r.paved and r.length > 2 * CLEAR_M]  # fmt: skip
 
 
@@ -110,10 +113,8 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
     left, right = (np.asarray(c)[:, [0, 2]] for c in net.route_columns[:2])
     quads = shapely.polygons(np.stack([left[:-1], left[1:], right[1:], right[:-1]], axis=1))
     quads = shapely.make_valid(quads[~net.masks.hidden])
-    road = [net.polygons["asphalt"], *quads]
-    if net.polygons.get("islands") is not None:
-        road.append(net.polygons["islands"])
-    road = shapely.union_all(road, grid_size=0.001)
+    road = shapely.union_all([net.polygons["asphalt"], *quads], grid_size=0.001)
+    islands = net.polygons.get("islands")
     if not net.route_cut.is_empty:
         road = road.difference(net.route_cut)
     parts = shapely.get_parts(road.buffer(0.03))
@@ -122,7 +123,12 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
     mouths += [j.xz for j in getattr(net, "junctions", ())]
     near = cKDTree(np.asarray(mouths, float).reshape(-1, 2)) if mouths else None
     scan, hits = getattr(net, "curbs", None), []
-    for xz, half, bridge in _street_lines(ctx):
+    m = ctx.geo.model
+    every = [m.centre[:, [0, 2]], *(r.xz for r in net.side_roads)]
+    every = [shapely.segmentize(shapely.LineString(q), 2.0) for q in every]
+    every, whose = shapely.get_coordinates(every, return_index=True)
+    others = cKDTree(every)
+    for xz, half, bridge, own in _street_lines(ctx):
         xz = np.asarray(xz, float)
         s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xz, axis=0).T))])
         r = np.arange(0.0, s[-1], ROW_M)
@@ -133,8 +139,14 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
         t /= np.maximum(np.hypot(*t.T)[:, None], 1e-9)
         h = np.interp(r, s, np.broadcast_to(half, s.shape))
         here = shapely.union_all(parts[tree.query(shapely.LineString(p).buffer(float(h.max())))])
+        if islands is not None:  # (its own; not the median beside it)
+            on = shapely.LineString(p).buffer(0.8 * float(h.min()), cap_style="flat")
+            here = here.union(islands.intersection(on).buffer(0.05))
         built = _built_width(here, p, np.stack([t[:, 1], -t[:, 0]], axis=1), h)
         mouth = np.zeros(len(p), bool) if near is None else near.query(p)[0] < MOUTH_M + h
+        # Nor beside another street: the other half of a divided road, open to it at a gap.
+        for k, q in enumerate(others.query_ball_point(p, float(h.max()) + BESIDE_M)):
+            mouth[k] |= bool((whose[q] != own).any())
         width = np.where(mouth | np.isnan(built), 2.0 * h, built)
         found = pinches(width, np.zeros(len(p), bool))
         if not found:
@@ -169,7 +181,7 @@ def street_edge(ctx: Ctx) -> dict[str, list[dict]]:
         px = np.asarray(pixels(q), float)
         return (px[:, 3] - px[:, 0]) / (px[:, 3] + px[:, 0] + 1.0)
 
-    for xz, half, bridge in lines:
+    for xz, half, bridge, _ in lines:
         p, off = off_curbs(scan, np.asarray(xz, float), half, green if pixels else None)
         free = np.ones(len(p), bool) if tree is None else tree.query(p)[0] > CLEAR_M
         if bridge.any():
