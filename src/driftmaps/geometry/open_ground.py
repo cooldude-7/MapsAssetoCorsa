@@ -500,7 +500,10 @@ class _Planner:
         for p, xz, key in todo:
             w = _width(p)
             if p.tags.get("bridge", "no") != "no":
-                self.footbridge(xz, w, key)
+                if p.kind == "walk":  # it belongs to a road's bridge
+                    self.out.skipped["walk:bridge"] += 1
+                else:
+                    self.footbridge(xz, w, key)
                 continue
             parts = [xz]
             if p.kind == "walk":
