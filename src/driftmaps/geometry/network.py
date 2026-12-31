@@ -3984,6 +3984,9 @@ def build_driveways(
             return None
         path = np.array([edge_pt - n * 0.3, c])
         body = shapely.LineString(path).buffer(width / 2, cap_style="flat")
+        if osm_served is not None and osm_served.intersects(shapely.LineString(path)):
+            skip["driveway"] = skip.get("driveway", 0) + 1
+            return None  # the mapped one passes in front of the door: the way in is from there
         dw = body.difference(poly)
         if dw.is_empty:
             return None

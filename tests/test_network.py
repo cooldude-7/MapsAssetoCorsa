@@ -681,6 +681,21 @@ def test_every_town_garage_door_facing_a_built_road_gets_a_driveway():
         assert d.polygon.area >= 3.0 * 8.0  # door width + margin, from the curb to the door
 
 
+def test_no_guessed_driveway_crosses_a_mapped_one(t_junction):
+    _, net = t_junction
+    house = shapely.box(60, -40, 75, -30)
+    fp = [(house, "house", ((np.array([66.0, -29.95]), np.array([0.0, 1.0]), 3.0),))]
+    lane = NetWay(90, (90, 91, 92), np.array([[45.0, -4.0], [47.0, -16.0], [100.0, -16.0]]),
+                  {"highway": "service", "service": "driveway"})  # fmt: skip
+
+    def guessed(ways):
+        res = build_driveways(dataclasses.replace(net, driveway_ways=ways), fp, flat, OPTS)
+        return [d for d in res.driveways if d.source == "inferred"]
+
+    assert len(guessed([])) == 1
+    assert not guessed([lane])
+
+
 def test_a_row_of_homes_on_its_own_gets_all_its_driveways():
     # One building, six homes: no lone farm house with a single drive.
     model = _model(np.array([[-200.0, 0.0], [200.0, 0.0]]))
