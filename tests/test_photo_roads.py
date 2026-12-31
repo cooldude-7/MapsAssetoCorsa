@@ -23,6 +23,7 @@ from driftmaps.geometry.road_fit import (
     _hold,
     _inherit,
     _lane_beside,
+    _middle_lane,
     _no_arrows,
     _no_curbs,
     _no_stubs,
@@ -667,3 +668,21 @@ def test_turn_arrows_one_behind_the_other_are_no_line():
     assert left([3.4, 1.7, -1.7], True) == [1.7, -1.7]  # down the middle of the left lane
     assert left([3.4, 1.7, -1.7], False) == [3.4, 1.7, -1.7]  # two ways: may be a bike lane
     assert left([1.7, -1.7, -3.4], True) == [1.7, -1.7, -3.4]  # beside the other curb too
+
+
+def test_a_middle_turn_lane_goes_on_past_a_side_street():
+    s = np.arange(0.0, 201.0)
+    n = len(s)
+
+    def seen(before, after, half=4.7):
+        fit = RoadFit(np.full(n, half), np.zeros(n), np.ones(n, bool), np.ones(n, bool), [])
+        off = np.where(s < 100.0, before, after)
+        yellow = PaintLine("yellow", off, 0.12, (s[:-1] < 80.0) | (s[:-1] >= 120.0), "centre")
+        return _middle_lane([yellow], s, fit, np.zeros(n, bool))
+
+    one, two = seen(-1.6, -1.4)
+    assert -1.7 < one.offset[100] < -1.3 and 1.5 < two.offset[100] < 1.9
+    assert one.keep[80:120].any() and not one.keep[:80].any() and not one.keep[120:].any()
+    assert not seen(-1.6, 1.6)  # a crossing with a turn lane from either side
+    assert not seen(-1.6, -1.4, half=6.0)  # wide enough for something else
+    assert not seen(0.0, 0.0)  # two lanes

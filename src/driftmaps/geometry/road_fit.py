@@ -805,6 +805,7 @@ def fit_road(
     fit.lines = _no_stubs(fit.lines, s)
     fit.lines = _beside_green(fit.lines, _green(read, s, fit))
     _travelled(fit, tracks, r, s, oneway)
+    fit.lines += _middle_lane(fit.lines, s, fit, pick(one.astype(float)) > 0.5)
     return fit
 
 
@@ -1473,6 +1474,47 @@ def _no_arrows(lines: list[PaintLine], fit: RoadFit, one: np.ndarray) -> list[Pa
         keep = p.keep if p.colour != "white" else p.keep & ~mid
         out.append(PaintLine(p.colour, p.offset, p.width, keep, p.role))
     return [p for p in out if p.keep.any()]
+
+
+MIDDLE_GAP_M = (25.0, 60.0)  # the yellow line stops for so long beside a street's mouth
+MIDDLE_WIDTH_M = 3.2
+
+
+def _middle_lane(
+    lines: list[PaintLine], s: np.ndarray, fit: RoadFit, one: np.ndarray
+) -> list[PaintLine]:
+    """A road just three lanes wide, whose yellow line runs beside the middle one and stops for
+    a while without changing sides: that lane goes on, for turning left from both ways, between
+    broken white lines. (At a crossing the turn lane changes sides, or the road is wider.)"""
+    n = len(s) - 1
+    on, at = np.zeros(n, bool), np.full(n, np.nan)
+    for p in lines:
+        if p.colour == "yellow":
+            o = np.asarray(p.offset, float)[:-1]
+            at = np.where(p.keep & ~(np.abs(at) <= np.abs(o)), o, at)  # the nearest the middle
+            on |= p.keep
+    mid, out = 0.5 * (s[:-1] + s[1:]), []
+    runs, count = label(~on)
+    for j in range(1, count + 1):
+        k = np.flatnonzero(runs == j)
+        a, b = k[0] - 1, k[-1] + 1
+        if a < 0 or b >= n or not MIDDLE_GAP_M[0] <= s[b] - s[a + 1] <= MIDDLE_GAP_M[1]:
+            continue
+        c = np.arange(a, b + 1)
+        if one[c].any() or not (fit.use[c] & fit.measured[c]).all() or at[a] * at[b] <= 0.0:
+            continue
+        if not (on[max(a - 20, 0) : a].all() and on[b : b + 20].all()):
+            continue
+        first = np.interp(s, [mid[a], mid[b]], [at[a], at[b]])
+        other = first - np.sign(at[a]) * MIDDLE_WIDTH_M
+        left, right = fit.half - np.maximum(first, other), fit.half + np.minimum(first, other)
+        lane = np.concatenate([left[c], right[c]])
+        if lane.min() < LANE_MIN_M - 0.35 or lane.max() > MIDDLE_WIDTH_M + 0.6:
+            continue
+        keep = np.zeros(n, bool)
+        keep[k] = mid[k] % 9.0 < 3.0
+        out += [PaintLine("white", o, LANE_LINE_WIDTH_M, keep, "lane") for o in (first, other)]
+    return out
 
 
 def _beside_green(lines: list[PaintLine], green: list[PaintLine]) -> list[PaintLine]:
