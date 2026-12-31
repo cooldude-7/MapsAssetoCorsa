@@ -26,7 +26,7 @@ from driftmaps.geo.project import LocalProjection
 from driftmaps.geometry import place_layouts as lay
 from driftmaps.geometry import place_photo as photo
 from driftmaps.geometry import plazas
-from driftmaps.geometry.aerial_ground import AerialGround
+from driftmaps.geometry.aerial_ground import AerialGround, Rect
 from driftmaps.geometry.clearance import DrivableSurface, _Road
 from driftmaps.geometry.places import (
     Drape,
@@ -424,6 +424,20 @@ def test_the_photos_are_downloaded_before_the_planning(tmp_path):
     assert n > 0
     plan_places(places, ctx)
     assert len(calls) == n
+
+
+@pytest.mark.parametrize("size,turn", [(12.0, 0.7), (90.0, -2.1), (400.0, 0.3)])
+def test_photo_pixels_lie_where_the_projection_puts_them(size, turn):
+    """The grid between a few exact nodes is the projection's own, to a micrometre."""
+    ag = AerialGround(None, PROJ)
+    t = np.array([np.cos(turn), np.sin(turn)])
+    r = Rect(np.array([812.0, -455.0]), t, np.array([-t[1], t[0]]), -size, size, 0.0, size, 40, 30)
+    cu = r.u0 + (np.arange(r.pw) + 0.5) * (r.u1 - r.u0) / r.pw
+    cv = r.v0 + (np.arange(r.ph) + 0.5) * (r.v1 - r.v0) / r.ph
+    u, v = np.meshgrid(cu, cv)
+    exact = ag._merc((r.o + u[..., None] * r.t + v[..., None] * r.n).reshape(-1, 2))
+    for got, want in zip(ag._merc_grid(r, cu, cv), exact, strict=True):
+        assert np.abs(got - want).max() < 1e-6
 
 
 def test_plan_places_skips_what_the_photo_contradicts():
