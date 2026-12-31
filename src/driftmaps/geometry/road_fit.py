@@ -70,6 +70,7 @@ __all__ = ["FIT_CLASSES", "PhotoRoads", "RoadFit", "apply_layout", "fit_road", "
 
 FIT_CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassified"})
 PINNED = 100.0
+AGAIN_M = 0.8  # the road swings beside the map's line by more: its lines are read again
 SIDES_END_M = 3.0  # a street's ends stay where the next one goes on
 SURE_EASE_M = 16.0  # from what stays as it is (a bridge) to the curbs of the laser scan
 # By the laser scan's curbs alone:
@@ -1814,21 +1815,23 @@ class PhotoRoads:
         aside = _beside(read, s, fit, oneway)
         if aside is not None and not self._other_road(xz, left, *aside):
             move, here = aside
-            try:
-                self.ground.prefetch(xz + left * move[:, None], RES_M)
-                again = read_road(self.ground, s, xz + left * move[:, None], left)
-            except AerialError:
-                again = None
-            if again is not None:
-                self._lay_curbs(again, s, xz + left * move[:, None], left, half, curbed)
-                there = fit_road(again, s, half, **how)
-                self._to_walks(there, again, s, xz + left * move[:, None], left, curbed)
-                if there.measured[here].mean() > 0.5 and there.use[here].mean() > 0.4:
-                    there.shift = there.shift + move
-                    there.edge_left, there.edge_right = (
-                        there.edge_left + move, there.edge_right - move)  # fmt: skip
-                    read, fit = again, there
-                    self.stats["beside_km"] += float(here.mean()) * (s[-1] - s[0]) / 1000.0
+            got = self._again(s, xz, left, half, move, how)
+            if got is not None and (
+                got[1].measured[here].mean() > 0.5 and got[1].use[here].mean() > 0.4
+            ):
+                read, fit = got
+                self.stats["beside_km"] += float(here.mean()) * (s[-1] - s[0]) / 1000.0
+        # Along the map's line, which wanders beside the road, straight paint looks bent and
+        # is lost in pieces: the lines are read along the road's own middle.
+        move = _middle_line(fit, s, xz, left)
+        if len(s) > 1 and np.ptp(move) > AGAIN_M:
+            got = self._again(s, xz, left, half, move, how)
+            if got is not None and (
+                got[1].measured.mean() > 0.9 * fit.measured.mean()
+                and got[1].use.mean() > 0.9 * fit.use.mean()
+            ):
+                read, fit = got
+                self.stats["again_km"] += (s[-1] - s[0]) / 1000.0
         if np.any(oneway):
             new = (np.interp(s, read.s, _unbuilt(read)) > 0.5) & (oneway != 0)
             self._site.append(xz[_long_runs(new, s, SITE_LONG_M)])
@@ -1837,6 +1840,23 @@ class PhotoRoads:
         self.stats["edges_km"] += km * float(fit.measured.mean())
         self.stats["lines_km"] += km * float(fit.use.mean())
         return fit
+
+    def _again(self, s, xz, left, half, move, how) -> tuple[RoadRead, RoadFit] | None:
+        """The road read and fitted once more, along a line `move` (N,) to the left."""
+        there = xz + left * move[:, None]
+        try:
+            self.ground.prefetch(there, RES_M)
+            read = read_road(self.ground, s, there, left)
+        except AerialError:
+            return None
+        if read is None:
+            return None
+        self._lay_curbs(read, s, there, left, half, how["curbed"])
+        fit = fit_road(read, s, half, **how)
+        self._to_walks(fit, read, s, there, left, how["curbed"])
+        fit.shift = fit.shift + move
+        fit.edge_left, fit.edge_right = fit.edge_left + move, fit.edge_right - move
+        return read, fit
 
     def _lay_curbs(self, read: RoadRead, s, xz, left, half, curbed) -> None:
         """Where the laser scan has a curb beside the road, that is the road's edge."""
@@ -2346,6 +2366,17 @@ def _seen_width(fit: RoadFit) -> tuple[np.ndarray, np.ndarray]:
     if fit.pin is not None:
         width, sure = np.where(fit.pin, 2.0 * fit.half, width), np.where(fit.pin, PINNED, sure)
     return width, sure
+
+
+def _middle_line(fit: RoadFit, s: np.ndarray, xz: np.ndarray, left: np.ndarray) -> np.ndarray:
+    """How far to the left of `xz` (N, 2) the middle of the fitted road runs, as a smooth line."""
+    width, sure = _seen_width(fit)
+    r = np.linspace(s[0], s[-1], max(int(round((s[-1] - s[0]) / STREET_STEP_M)), 1) + 1)
+    width = steady_width(np.interp(r, s, width), np.interp(r, s, sure), STREET_STEP_M)
+    width = np.interp(s, r, width)
+    return fit.shift + middle_of(
+        xz + left * fit.shift[:, None], left, s, width, fit.edge_left - fit.shift,
+        fit.edge_right + fit.shift, np.zeros(len(s), bool))  # fmt: skip
 
 
 def _streets(fits, geo, ends, split, ok) -> list[list[tuple[int, bool]]]:

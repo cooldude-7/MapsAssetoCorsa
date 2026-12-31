@@ -52,6 +52,10 @@ HOLE_M = 10.5  # a longer stretch without paint is no dash's gap
 EDGE_SLOPE = 0.2  # the pavement's edge moves sideways at most this much per metre
 CONCRETE_M = 1.0  # concrete or gravel this wide ends the pavement
 CONCRETE_STEP = 0.085  # ... and this much brighter than the asphalt (luminance 0-1)
+VERGE_M = (2.5, 9.0)  # from the yellow line to where bare ground begins
+VERGE_STEP = 0.03  # it is so much paler than the asphalt (luminance 0-1) ...
+VERGE_LONG_M = 40.0  # ... for at least so long
+VERGE_REACH_M = 45.0  # the yellow line is seen so near
 EDGE_OUT_M = 0.8  # the ground looked at outside the edge
 
 
@@ -92,6 +96,8 @@ class RoadRead:
     gravel_right: np.ndarray | None = None  # line, up to the edge, that is no asphalt
     curb_left: np.ndarray | None = None  # (N,) this edge is a curb of the laser scan
     curb_right: np.ndarray | None = None
+    verge_left: np.ndarray | None = None  # (N,) where the asphalt ends at pale bare ground (dust,
+    verge_right: np.ndarray | None = None  # gravel, concrete), NaN: nowhere
 
 
 def _smooth(a: np.ndarray, m: float, axis: int, step: float) -> np.ndarray:
@@ -189,9 +195,60 @@ def read_strip(rows: np.ndarray, px: np.ndarray) -> RoadRead:
     lane = np.abs(off) <= 3.2
     rough = lum[:, lane] - gaussian_filter1d(lum[:, lane], 3.0 / ROW_M, axis=0, mode="nearest")
     read.rough = 1.48 * np.median(np.abs(rough), axis=1)
+    read.verge_left, read.verge_right = (_verge(lum, grey, base, off, tracks, k) for k in (1, -1))
     read.gravel_left = _gravel(read, lum, sat, base, off, 1)
     read.gravel_right = _gravel(read, lum, sat, base, off, -1)
     return read
+
+
+def _verge(lum, grey, base, off, tracks: list[Track], sign: int) -> np.ndarray:
+    """(N,) metres to the `sign` side where the asphalt ends and paler bare ground goes on, as
+    beside roads without curbs. A worn edge line melts into such ground, and the ground looks
+    much like a lane; but the step from dark to pale runs along the road for long, as steady
+    as the yellow line it is measured from. NaN: no such step."""
+    n = len(lum)
+    none = np.full(n, np.nan)
+    line = none.copy()
+    for t in sorted((t for t in tracks if t.colour == "yellow"), key=lambda t: t.height):
+        line = np.where(np.isfinite(t.offset), t.offset, line)
+    at = np.flatnonzero(np.isfinite(line))
+    if len(at) * ROW_M < VERGE_LONG_M:
+        return none
+    k = np.arange(n)
+    gone = np.abs(k - at[np.clip(np.searchsorted(at, k), 0, len(at) - 1)])
+    gone = np.minimum(gone, np.abs(k - at[np.maximum(np.searchsorted(at, k) - 1, 0)]))
+    line = gaussian_filter1d(np.interp(k, at, line[at]), 4.0 / ROW_M, mode="nearest")
+    # The ground beside the yellow line, unrolled along it.
+    d = np.arange(0.0, VERGE_M[1] + 1.6, COL_M)
+    j = np.round((line[:, None] + sign * d - off[0]) / COL_M).astype(int)
+    here = (j >= 0) & (j < len(off))
+    j = np.clip(j, 0, len(off) - 1)
+    v = np.where(here & grey[k[:, None], j], lum[k[:, None], j] - base[:, None], np.nan)
+    v = np.clip(v, -0.12, 0.2)  # (cars)
+    know = np.isfinite(v)
+    cum = np.cumsum(np.pad(np.where(know, v, 0.0), ((0, 0), (1, 0))), axis=1)
+    num = np.cumsum(np.pad(know.astype(float), ((0, 0), (1, 0))), axis=1)
+
+    def mean(a: float, b: float) -> tuple[np.ndarray, np.ndarray]:
+        i = np.arange(len(d))
+        lo, hi = (np.clip(i + int(round(q / COL_M)), 0, len(d)) for q in (a, b))
+        c = num[:, hi] - num[:, lo]
+        return (cum[:, hi] - cum[:, lo]) / np.maximum(c, 1.0), c * COL_M / (b - a)
+
+    (inn, a), (near, b), (far, c) = mean(-1.1, -0.2), mean(0.2, 0.7), mean(0.7, 1.4)
+    step = np.minimum(near, far) - inn - 2.0 * np.maximum(np.abs(inn) - 0.05, 0.0)
+    step = np.where((a > 0.7) & (b > 0.7) & (c > 0.7), np.clip(step, -0.05, 0.08), -0.05)
+    step = _smooth(step, 10.0, 0, ROW_M)
+    step[:, (d < VERGE_M[0]) | (d > VERGE_M[1])] = -1.0
+    path = _viterbi(-10.0 * step, 1, 0.3)
+    sure = _smooth(step[k, path][:, None], 20.0, 0, ROW_M)[:, 0] > VERGE_STEP
+    sure &= gone * ROW_M < VERGE_REACH_M
+    out = np.where(sure, sign * line + d[path], np.nan)
+    cut = np.flatnonzero(np.diff(sure.astype(int))) + 1  # only what goes on for long
+    for a0, b0 in zip([0, *cut], [*cut, n], strict=True):
+        if sure[a0] and (b0 - a0) * ROW_M < VERGE_LONG_M:
+            out[a0:b0] = np.nan
+    return out
 
 
 def _gravel(read: RoadRead, lum, sat, base, off, sign: int) -> np.ndarray:
