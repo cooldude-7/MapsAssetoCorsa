@@ -179,6 +179,8 @@ CENTRE_LINE_WIDTH_M = 0.10
 CENTRE_GAP_M = 0.10  # between the two yellow lines
 
 INSIDE_INTERSECTION_M = 40.0  # a road this short with both ends on one intersection is inside it
+OPEN_BACK_M = 4.0  # the curbs of a road that ends on a plaza stop this far before its end
+OPEN_LOOK_M = 9.0  # so far past the end the photo must show pavement
 NOTCH_FILL_M = 2.5  # wedges and notches about this narrow become gravel ...
 NOTCH_MAX_M2 = 40.0  # ... when no bigger than this
 POLY_SIMPLIFY_M = 0.04  # side road outlines (from 1 m stations) are simplified this much
@@ -1856,6 +1858,9 @@ def build_network(
         net.decks,
         () if options.area is None else [p.pavement for p in rb_parts],  # free roam
         route_oneway,
+        _open_ends(sides, carriage, {built[i] for i in level if i in built}, by_node, bare,
+                   route_kept, {j.node: j.fillets for j in junctions if j.fillets is not None})
+        if bare is not None else None,
     )  # fmt: skip
     gap = _urban_gap(
         sh_left_q, sh_right_q, removed, near_idx[route_useg[near_idx]],
@@ -2494,6 +2499,46 @@ def _cut_noses(
     return out, _union(fill).buffer(0.06, join_style="mitre")
 
 
+def _open_ends(
+    sides: Sequence[SideRoad], carriage: Sequence[shapely.Geometry], level: set[int],
+    by_node: Mapping[int, Sequence[tuple[int, str]]], bare, route: shapely.Geometry,
+    fillets: Mapping[int, shapely.Geometry],
+) -> shapely.Geometry:  # fmt: skip
+    """Where curbed service roads end on a plaza's pavement (they go on as roads of the plaza,
+    `level`, or the photo shows pavement ahead): the curb and the sidewalk stop there. Closed
+    round the end they lay across the way in, 15 cm high."""
+    curbed = [sr.urban is not None and float(np.mean(sr.urban)) > 0.5 for sr in sides]
+    section = float(section_width(SIDEWALK_LOCAL_M))
+    out = []
+    for sr, on in zip(sides, curbed, strict=True):
+        if not on or sr.highway != "service":
+            continue
+        for k, (kind, node) in ((0, sr.start), (-1, sr.end)):
+            others = {i for i, _ in by_node.get(node, ()) if i != sr.index}
+            if kind not in ("road", "end") or not others <= level:
+                continue
+            d = sr.model.forward[k, [0, 2]] * (-1.0 if k == 0 else 1.0)
+            d = d / max(np.linalg.norm(d), 1e-9)
+            p, hw = sr.xz[k], float(sr.model.half_width[k])
+            ahead = np.array([p + d, p + d * OPEN_LOOK_M])
+            if not others and not (bare(ahead, np.array([hw])) and bare(ahead, np.zeros(1))):
+                continue
+            reach = hw + section + 2.0
+            end = shapely.LineString([p - d * OPEN_BACK_M, p + d * reach])
+            end = end.buffer(reach, cap_style="flat")
+            if others and node in fillets:  # the corners into the plaza's roads
+                end = shapely.union(end, fillets[node].buffer(section + 0.5))
+            out.append((sr.index, end))
+    if not out:
+        return shapely.Polygon()
+    # ... but never the curb of the next street
+    rest = [shapely.union_all([route.intersection(g.buffer(section + 1.0)), *(
+                c for i, c in enumerate(carriage)
+                if curbed[i] and i != own and c.distance(g) < section)]).buffer(section + 0.5)
+            for own, g in out]  # fmt: skip
+    return _union([g.difference(r) for (_, g), r in zip(out, rest, strict=True)])
+
+
 def _urban_section(
     sides: Sequence[SideRoad],
     carriage: Sequence[shapely.Geometry],
@@ -2511,10 +2556,11 @@ def _urban_section(
     decks: Sequence[Deck] = (),
     rings: Sequence[shapely.Geometry] = (),
     route_oneway: np.ndarray | None = None,
+    open_ends: shapely.Geometry | None = None,
 ) -> tuple[dict[str, shapely.Geometry], shapely.Geometry]:
     """(band polygons, curbed asphalt) of the urban section around the curbed side roads and
     round the route's urban junction mouths (`streetscape.urban_bands`), none past an
-    abutment (`decks`)."""
+    abutment (`decks`) nor round a road's end that opens on a plaza (`open_ends`)."""
     from driftmaps.geometry import streetscape as sts
 
     ids = [
@@ -2543,6 +2589,8 @@ def _urban_section(
     base = _union(parts)
     taken = _union([taken, *(shapely.LineString(d.xz).buffer(
         float(d.model.outer.max()) + 6.0, cap_style="flat") for d in decks)])  # fmt: skip
+    if open_ends is not None and not open_ends.is_empty:
+        taken = _union([taken, open_ends])
     # Everything else keeps its surface: the network's paved areas, islands and shoulders, the
     # route's asphalt and the route's own shoulders or urban section where they stay.
     wide = np.flatnonzero(np.convolve((near & ~hidden).astype(float), np.ones(41), "same") > 0)

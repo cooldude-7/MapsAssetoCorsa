@@ -246,7 +246,7 @@ def test_pavement_is_not_mulch_where_a_photo_reads_all_ground_warmer():
     assert any(g.intersects(LotPhoto.THINGS[0][0]) for g in beds)
 
 
-def _network(bare=None):
+def _network(bare=None, more=()):
     """A curbed street along X and a service road off it at x = 100."""
     n = 201
     centre = np.stack([np.arange(n, dtype=float), np.zeros(n), np.zeros(n)], axis=1)
@@ -256,7 +256,7 @@ def _network(bare=None):
     xz = np.stack([np.linspace(0, 200, 21), np.zeros(21)], 1)
     side = np.array([[100.0, 0.0], [100.0, 60.0], [100.0, 120.0]])
     ways = [NetWay(1, tuple(range(1, 22)), xz, {"highway": "tertiary"}),
-            NetWay(2, (11, 100, 101), side, {"highway": "service"})]  # fmt: skip
+            NetWay(2, (11, 100, 101), side, {"highway": "service"}), *more]  # fmt: skip
 
     class Ctx:
         def urban(self, xz, tags, hw=4.0, s=None):
@@ -277,6 +277,25 @@ def test_a_plazas_own_road_has_no_boulevard():
     assert not net.side_roads[0].urban.any() and net.side_roads[0].shoulder == 0.0
     deep = shapely.box(90, 40, 110, 110)
     assert net.urban_bands["boulevard"].intersection(deep).area == 0.0
+
+
+def test_the_curb_stops_where_a_service_road_opens_on_a_plaza():
+    """No sidewalk round the end of a curbed road that goes on as pavement."""
+    ahead, along = shapely.box(85, 60.2, 115, 75), shapely.box(90, 20, 110, 50)
+
+    def section(net, where):
+        return sum(g.intersection(where).area for g in net.urban_bands.values())
+
+    # a dead end at z = 60 (the rest of it belongs to a way that is not built)
+    way = [NetWay(3, (100, 102), np.array([[100.0, 60.0], [160.0, 60.0]]), {"highway": "service"})]
+    net = _network(lambda xz, half: np.ptp(xz[:, 0]) > 5 or xz[:, 1].max() > 61, way)
+    by_level = [sr for sr in net.side_roads if not sr.urban.any()]
+    assert by_level and section(net, along) > 50.0 and section(net, ahead) < 0.5
+    lawn = _network(lambda xz, half: False)
+    assert section(lawn, shapely.box(85, 120.2, 115, 135)) > 20.0  # a real end keeps its curb
+    end = _network(lambda xz, half: xz[:, 1].min() > 119.0)
+    assert section(end, shapely.box(85, 120.2, 115, 135)) < 0.5
+    assert section(end, along) > 50.0
 
 
 def test_bare_sides_reads_the_photo():
