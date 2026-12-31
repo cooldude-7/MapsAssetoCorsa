@@ -86,6 +86,8 @@ def test_under_a_tree_the_photo_knows_nothing():
     assert eaves[0].strips == ()  # the house's own height hides nothing
     seen = look(_photo(shapely.box(-5.0, -9.0, -2.0, 1.0)), crown(1.0, 5.0))[0]
     assert len(seen.strips) == 1  # the driveway beside the tree
+    seen = look(_photo(shapely.box(1.0, -9.0, 4.0, 1.0)), crown(1.0, 5.0))[0]
+    assert len(seen.strips) == 1  # seen between the bare branches
 
 
 def _house(drives: Drives | None) -> Building:

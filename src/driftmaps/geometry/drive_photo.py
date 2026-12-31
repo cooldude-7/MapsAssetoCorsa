@@ -199,18 +199,23 @@ def find_drives(
         return {}
     at = np.concatenate([q.pts.reshape(-1, 2) for q in looks])
     green = greenness(photo(at))
+    clear = green
     if canopy is not None:
         away = np.concatenate([
             np.linalg.norm(q.pts - q.pts[:, :1], axis=2).ravel() for q in looks
         ]) + WALL_CLEAR_M  # fmt: skip
         with np.errstate(invalid="ignore"):
-            green[(np.asarray(canopy(at), float) > CROWN_M) & (away > CROWN_WALL_M)] = np.nan
+            crown = (np.asarray(canopy(at), float) > CROWN_M) & (away > CROWN_WALL_M)
+        clear = np.where(crown, np.nan, green)
     sides: dict[int, list] = {}
+    hidden = set()  # houses whose front the trees hide
     i = 0
     for q in looks:
         m = q.pts.shape[0] * q.pts.shape[1]
-        got = _strips(q, green[i : i + m].reshape(q.pts.shape[:2]))
-        sides.setdefault(q.house, []).append((q, got))
+        shape = q.pts.shape[:2]
+        sides.setdefault(q.house, []).append((q, _strips(q, green[i : i + m].reshape(shape))))
+        if q.front and _strips(q, clear[i : i + m].reshape(shape)) is None:
+            hidden.add(q.house)
         i += m
     out: dict[int, Drives] = {}
     for k, got in sides.items():
@@ -224,5 +229,6 @@ def find_drives(
                 strips = [spot]
             elif other:  # a corner house: its driveway is on the other street
                 q, (strips, best, spot) = seen[max(other)[1]]
-        out[k] = Drives(q.n, tuple(strips))
+        if strips or k not in hidden:
+            out[k] = Drives(q.n, tuple(strips))
     return out
