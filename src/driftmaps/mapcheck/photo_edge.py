@@ -84,14 +84,15 @@ def _spots(e: Edge, near: np.ndarray) -> list[Stretch]:
 
 
 def measure(
-    pixels, whole: shapely.Geometry, centre, behind_m: float, signal: bool, scan=None
+    pixels, whole: shapely.Geometry, centre, behind_m: float, signal: bool, scan=None,
+    verges=None,
 ) -> Measured:
     """The outline of the pavement `whole` round an intersection against the photo and the
-    laser's ground (`scan`, a `curb_scan.Patch`)."""
+    laser's ground (`scan`, a `curb_scan.Patch`). `verges`: seen edges without a curb."""
     full, none = (FULL_M, NONE_M) if signal else SMALL_M
     centre = np.asarray(centre, float)
     points, off, spots = [np.zeros((0, 2))], [np.zeros(0)], []
-    for e in read_edges(pixels, whole, centre, behind_m, full, none, scan):
+    for e in read_edges(pixels, whole, centre, behind_m, full, none, scan, verges=verges):
         near = np.hypot(*(e.ring - centre).T) < full
         points.append(e.ring[near])
         off.append(e.seen[near])
@@ -175,7 +176,8 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
     for x, scan in zip(todo, scans, strict=False):
         signal = x.kind == "signal"
         whole = built(net, x.centre, NONE_M + 14.0)
-        got = measure(pixels, whole, x.centre, CURB_BACK_M, signal, scan)
+        got = measure(pixels, whole, x.centre, CURB_BACK_M, signal, scan,
+                      getattr(net, "verges", None))  # fmt: skip
         metres.append(got.off[np.isfinite(got.off)])
         if signal and got.seen < SEEN_LEAST:
             unseen.append({**ctx.where(x.centre), "seen": round(got.seen, 2), "node": x.nodes[0]})

@@ -12,6 +12,7 @@ import shapely
 from scipy.ndimage import grey_closing, grey_opening, median_filter
 from scipy.spatial import cKDTree
 
+from driftmaps.geometry.road_fit import SMALL_CLASSES
 from driftmaps.geometry.street_curbs import FACE_M, ROW_M, read_curbs
 from driftmaps.mapcheck.context import Ctx
 
@@ -21,22 +22,25 @@ PINCH_M = 0.6
 PINCH_REACH_M = 60.0  # what is wider or narrower for longer than this is a lane more or less
 PINCH_LEAST_M = 3.0
 BESIDE_M = 6.0  # another street this near the edge is open to this one
+CURVE_MOST_M, CURVE_LEAST = 15.0, 0.01  # (metres narrower from row to row)
 MOUTH_M = 14.0  # from a junction beyond the street's edge: its corners widen the asphalt
 CLEAR_M = 30.0  # from an intersection: `photo_edge` looks there
 CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
                      "living_street"})  # fmt: skip
 
 
-def off_curbs(scan, xz: np.ndarray, half: np.ndarray, green=None) -> tuple[np.ndarray, np.ndarray]:
+def off_curbs(scan, xz: np.ndarray, half: np.ndarray, green=None,
+              small: bool = False) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
     """(points (N, 2) every `ROW_M` along a street, (N, 2) how much further out the real curb is
-    than the built one, left and right; NaN where the scan shows none)."""
+    than the built one, left and right; NaN where the scan shows none). A `small` street
+    without curbs ends at the lawns."""
     s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xz, axis=0).T))])
     r = np.arange(0.0, s[-1], ROW_M)
     p = np.stack([np.interp(r, s, xz[:, k]) for k in (0, 1)], axis=1)
     want = np.interp(r, s, np.broadcast_to(half, s.shape)) + FACE_M
     t = np.gradient(p, axis=0)
     t /= np.maximum(np.hypot(*t.T)[:, None], 1e-9)
-    got = read_curbs(scan, p, np.stack([t[:, 1], -t[:, 0]], axis=1), want, want, green)
+    got = read_curbs(scan, p, np.stack([t[:, 1], -t[:, 0]], axis=1), want, want, green, small)
     return p, np.stack([got.left - want, got.right - want], axis=1)
 
 
@@ -90,19 +94,56 @@ def _built_width(road, p: np.ndarray, normal: np.ndarray, half: np.ndarray) -> n
     return out
 
 
-def _street_lines(ctx: Ctx) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, int]]:
-    """(middle line, half width, on a bridge, number: 0 the route, then the side roads)."""
+def _street_lines(ctx: Ctx) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, int, bool]]:
+    """(middle line, half width, on a bridge, number: 0 the route, then the side roads; a small
+    street)."""
     m = ctx.geo.model
     xz, bridge = m.centre[:, [0, 2]], np.asarray(m.bridge, bool)
     shown = ~np.asarray(ctx.net.masks.hidden, bool)  # (free roam: part of its route may not be)
-    edge = np.diff(np.concatenate([[False], shown, [False]]).astype(int))
-    lines = [(xz[a : b + 1], m.half_width[a : b + 1], bridge[a : b + 1], 0)
-             for a, b in zip(np.flatnonzero(edge > 0), np.flatnonzero(edge < 0), strict=True)
-             if b - a > 2]  # fmt: skip
+    small = np.zeros(len(shown), bool)
+    ids = getattr(ctx.geo, "way_id", None)
+    if ids is not None and len(ids) == len(xz):
+        ways = ctx.geo.route.ways
+        small = np.array([ways.get(int(w), {}).get("highway") in SMALL_CLASSES for w in ids[:-1]])
+    lines = []
+    for kind in (False, True):
+        edge = np.diff(np.concatenate([[False], shown & (small == kind), [False]]).astype(int))
+        lines += [(xz[a : b + 1], m.half_width[a : b + 1], bridge[a : b + 1], 0, kind)
+                  for a, b in zip(np.flatnonzero(edge > 0), np.flatnonzero(edge < 0), strict=True)
+                  if b - a > 2]  # fmt: skip
     return lines + [
-        (r.xz, r.model.half_width, np.zeros(len(r.xz), bool), k + 1)
+        (r.xz, r.model.half_width, np.zeros(len(r.xz), bool), k + 1, r.highway in SMALL_CLASSES)
         for k, r in enumerate(ctx.net.side_roads)
         if r.highway in CLASSES and r.paved and r.length > 2 * CLEAR_M]  # fmt: skip
+
+
+def _green(net):
+    """The photo's NDVI at points; None without a photo."""
+    pixels = getattr(net, "photo_pixels", None)
+
+    def green(q: np.ndarray) -> np.ndarray:
+        px = np.asarray(pixels(q), float)
+        return (px[:, 3] - px[:, 0]) / (px[:, 3] + px[:, 0] + 1.0)
+
+    return green if pixels is not None else None
+
+
+def _to_the_curve(mouth: np.ndarray, built: np.ndarray) -> np.ndarray:
+    """A `mouth` on to where its corners' curves end: as long as the road still gets narrower
+    away from it."""
+    out = mouth.copy()
+    for step in (1, -1):
+        for i in np.flatnonzero(mouth[:-1] != mouth[1:]) + (step > 0):
+            k = int(i)
+            if not mouth[np.clip(k - step, 0, len(mouth) - 1)]:
+                continue
+            for _ in range(int(CURVE_MOST_M / ROW_M)):
+                j = k + step
+                if not (0 <= j < len(mouth) and built[k] - built[j] > CURVE_LEAST):
+                    break
+                out[k] = True
+                k = j
+    return out
 
 
 def street_width(ctx: Ctx) -> dict[str, list[dict]]:
@@ -128,7 +169,7 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
     every = [shapely.segmentize(shapely.LineString(q), 2.0) for q in every]
     every, whose = shapely.get_coordinates(every, return_index=True)
     others = cKDTree(every)
-    for xz, half, bridge, own in _street_lines(ctx):
+    for xz, half, bridge, own, small in _street_lines(ctx):
         xz = np.asarray(xz, float)
         s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xz, axis=0).T))])
         r = np.arange(0.0, s[-1], ROW_M)
@@ -147,13 +188,15 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
         # Nor beside another street: the other half of a divided road, open to it at a gap.
         for k, q in enumerate(others.query_ball_point(p, float(h.max()) + BESIDE_M)):
             mouth[k] |= bool((whose[q] != own).any())
+        mouth = _to_the_curve(mouth, built)
         width = np.where(mouth | np.isnan(built), 2.0 * h, built)
         found = pinches(width, np.zeros(len(p), bool))
         if not found:
             continue
         real = np.zeros(len(p), bool)
         if scan is not None:  # a bus bay, a narrowed crossing: the curbs are there
-            off = off_curbs(scan, xz, np.broadcast_to(half, s.shape))[1][: len(p)]
+            half = np.broadcast_to(half, s.shape)
+            off = off_curbs(scan, xz, half, _green(net), small)[1][: len(p)]
             with np.errstate(invalid="ignore"):
                 there = (2.0 * h + off.sum(axis=1) - width)[: len(off)]
                 real[: len(off)] = np.abs(there) < 0.6 * PINCH_M
@@ -175,14 +218,9 @@ def street_edge(ctx: Ctx) -> dict[str, list[dict]]:
     lines = _street_lines(ctx)
     hits, metres = [], []
     shapely.prepare(curbed)
-    pixels = getattr(net, "photo_pixels", None)
-
-    def green(q: np.ndarray) -> np.ndarray:
-        px = np.asarray(pixels(q), float)
-        return (px[:, 3] - px[:, 0]) / (px[:, 3] + px[:, 0] + 1.0)
-
-    for xz, half, bridge, _ in lines:
-        p, off = off_curbs(scan, np.asarray(xz, float), half, green if pixels else None)
+    green = _green(net)
+    for xz, half, bridge, _, small in lines:
+        p, off = off_curbs(scan, np.asarray(xz, float), half, green, small)
         free = np.ones(len(p), bool) if tree is None else tree.query(p)[0] > CLEAR_M
         if bridge.any():
             free &= cKDTree(np.asarray(xz)[bridge]).query(p)[0] > 15.0

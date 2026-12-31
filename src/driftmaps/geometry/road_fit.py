@@ -1889,15 +1889,16 @@ class PhotoRoads:
         fit.edge_left, fit.edge_right = fit.edge_left + move, fit.edge_right - move
         return read, fit
 
-    def _lay_curbs(self, read: RoadRead, s, xz, left, half, curbed) -> None:
-        """Where the laser scan has a curb beside the road, that is the road's edge."""
+    def _lay_curbs(self, read: RoadRead, s, xz, left, half, curbed, lawns=False) -> None:
+        """Where the laser scan has a curb beside the road, that is the road's edge; `lawns`: or
+        where the grass begins (`street_curbs.read_curbs`)."""
         if self.scan is None:
             return
         on = [np.interp(read.s, s, v) for v in (xz[:, 0], xz[:, 1], left[:, 0], left[:, 1])]
         p, n = np.stack(on[:2], axis=1), np.stack(on[2:], axis=1)
         n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
         want = np.interp(read.s, s, half) + street_curbs.FACE_M
-        found = street_curbs.read_curbs(self.scan, p, n, want, want, self._green)
+        found = street_curbs.read_curbs(self.scan, p, n, want, want, self._green, lawns)
         # (`fit_road` takes the gutter and the curb off what the photo shows of a curbed road)
         back = CURB_BACK_M * (np.interp(read.s, s, np.asarray(curbed, float)) > 0.5)
         for side, at in (("left", found.left), ("right", found.right)):
@@ -2011,7 +2012,7 @@ class PhotoRoads:
         none = np.full(len(rows), np.nan)
         read = RoadRead(rows, none, none.copy(), np.zeros(len(rows), bool))
         yes, no = np.ones(len(s), bool), np.zeros(len(s), bool)
-        self._lay_curbs(read, s, xz, left, half, yes)
+        self._lay_curbs(read, s, xz, left, half, yes, lawns=True)
         if min(read.curb_left.sum(), read.curb_right.sum()) * 0.5 < SMALL_SEEN_M:
             return None
         return fit_road(read, s, half, curbed=yes, oneway=no, clear=yes,

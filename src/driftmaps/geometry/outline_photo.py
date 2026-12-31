@@ -47,6 +47,7 @@ SHIFT_COST = 0.15  # per step of `ACROSS_M` sideways within `ALONG_M`
 HOME_COST = 0.015  # per metre from the edge as built
 HOLD = 0.02  # against moving a curb without a reason
 HOLD_END = 30.0  # ... and where the intersection ends
+VERGE_M, ALONGSIDE = 1.6, 0.12  # an edge this near a verge, and hardly turning from it
 OPEN_M = 9.0  # an edge with more road this close behind it is a median's
 
 
@@ -69,9 +70,10 @@ def _normals(p: np.ndarray, poly: shapely.Polygon) -> np.ndarray:
 
 
 def _back_home(p: np.ndarray, normal: np.ndarray, first: shapely.Geometry, reach: float):
-    """(N,) how far from `p` along `normal` the outline `first` runs; NaN where it does not."""
+    """(N,) how far from `p` along `normal` the outline `first`, or line, runs; NaN where it
+    does not."""
     ray = shapely.linestrings(np.stack([p - reach * normal, p + reach * normal], axis=1))
-    cut = shapely.intersection(ray, first.boundary)
+    cut = shapely.intersection(ray, first.boundary if first.area else first)
     at, k = shapely.get_coordinates(cut, return_index=True)
     out = np.full(len(p), np.nan)
     d = ((at - p[k]) * normal[k]).sum(axis=1)
@@ -107,13 +109,14 @@ def best_path(score: np.ndarray) -> np.ndarray:
 def read_edges(
     sample: Callable[[np.ndarray], np.ndarray] | None, asphalt: shapely.Geometry, centre,
     behind_m: float, full_m: float = FULL_M, none_m: float = NONE_M, scan: Patch | None = None,
-    first: shapely.Geometry | None = None,
+    first: shapely.Geometry | None = None, verges: shapely.Geometry | None = None,
 ) -> list[Edge]:  # fmt: skip
     """The outer edges of the `asphalt` round `centre` and how far each has to move.
     `behind_m`: gutter and curb, which the photo's edge includes and the asphalt does not.
     Up to `full_m` from the centre an edge moves all the way, from `none_m` on not at all.
     `first`: the asphalt before it was moved at all; where nothing is seen its edge counts.
-    `scan`: the laser's ground there; its curbs count, the photo helps where it has none."""
+    `scan`: the laser's ground there; its curbs count, the photo helps where it has none.
+    `verges`: where edges without a curb were seen along the road; built from that, they stay."""
     centre = np.asarray(centre, float)
     alike = _alike_grid(sample, asphalt, centre, full_m, none_m) if sample is not None else None
     if alike is None and scan is None:
@@ -148,6 +151,12 @@ def read_edges(
             score += curb - PASSED * behind_curb(rise)
         if (sure > 0.0).sum() * ALONG_M < 8.0 and scan is None:
             continue
+        known, verge = np.zeros(n, bool), np.full(n, np.nan)
+        if verges is not None and not verges.is_empty:
+            verge = _back_home(p, normal, verges, VERGE_M)
+            turn = np.abs(np.roll(verge, -2) - np.roll(verge, 2)) / (4 * ALONG_M)
+            known = np.nan_to_num(turn, nan=1.0) < ALONGSIDE  # (not a corner that leaves it)
+            score[known] = -np.abs(across - behind_m)
         path = best_path(score - HOME_COST * np.abs(across))
         want = across[path] + 0.5 * ACROSS_M - behind_m
         if scan is not None:
@@ -161,6 +170,8 @@ def read_edges(
             want = np.where(there, step, want)
             sure = np.where(_wider(hole.any(axis=1)), 0.0, 0.3 * sure)
             seen, sure = np.where(there, step, np.nan), np.where(there, 1.0, sure)
+        want, seen = np.where(known, 0.0, want), np.where(known, verge, seen)
+        sure = np.where(known, 1.0, sure)
         home = np.zeros(n) if first is None else _back_home(p, normal, first, 2 * reach)
         near = np.clip((none_m - far) / (none_m - full_m), 0.0, 1.0)
         hold = np.where(np.isfinite(home), HOLD, 0.0) + HOLD_END * (1.0 - near) ** 5

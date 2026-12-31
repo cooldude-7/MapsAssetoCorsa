@@ -960,6 +960,7 @@ class RoadNetwork:
     # What the map check measures the curbs with: the photo and the laser scan of the build.
     photo_pixels: Callable | None = field(default=None, repr=False)
     curbs: CurbScan | None = field(default=None, repr=False)
+    verges: shapely.Geometry | None = field(default=None, repr=False)  # edges without curbs
     route_urban_seg: np.ndarray | None = field(default=None, repr=False)
     urban_pieces: list[ScenePiece] = field(default_factory=list)
 
@@ -1769,10 +1770,11 @@ def build_network(
     route_cut, stand = shapely.Polygon(), []
     net.photo_pixels = photo_roads.pixels if photo_roads is not None else None
     net.curbs = curbs
+    net.verges = _verge_lines(model, getattr(photo_roads, "route_fit", None), sides)
     if photo_roads is not None or curbs is not None:
         route_cut, stand = _photo_outline(
             net.intersections, junctions, {j.node for j in curbed_corners}, sides, carriage,
-            asphalt_q[~hidden_seg], net.photo_pixels, curbs, [p for p, _ in medians],
+            asphalt_q[~hidden_seg], net.photo_pixels, curbs, [p for p, _ in medians], net.verges,
         )  # fmt: skip
     if photo_roads is not None:
         for x, own in lane_walks.find(net.intersections, sides, photo_roads.pixels):
@@ -2772,10 +2774,25 @@ def _even_sides(
                 j.fillets = _clean(_union([j.fillets, *gap]).buffer(0.02).buffer(-0.02))
 
 
+def _verge_lines(model, route_fit, sides) -> shapely.MultiLineString:
+    """Where the photo shows the edges of the roads that have no curb but bare ground
+    (`RoadFit.bare_*`)."""
+    out = []
+    for m, fit in ((model, route_fit), *((r.model, r.fit) for r in sides)):
+        if fit is None or fit.bare_left is None or len(fit.bare_left) != len(m):
+            continue
+        for bare, at in ((fit.bare_left, fit.edge_left - fit.shift),
+                         (fit.bare_right, -fit.edge_right - fit.shift)):  # fmt: skip
+            edge = road_columns(m, np.nan_to_num(at))[:, [0, 2]]
+            out += [edge[a : b + 1] for a, b in _runs(bare & np.isfinite(at)) if b > a]
+    return shapely.multilinestrings([shapely.LineString(q) for q in out])
+
+
 def _photo_outline(
     xs: Sequence[Intersection], junctions: Sequence[Junction], curbed: set[int],
     sides: Sequence[SideRoad], carriage: list[shapely.Geometry], route_quads: np.ndarray, pixels,
     curbs: CurbScan | None = None, medians: Sequence[shapely.Geometry] = (),
+    verges: shapely.Geometry | None = None,
 ) -> tuple[shapely.Geometry, list[tuple[shapely.Geometry, list[shapely.Polygon]]]]:  # fmt: skip
     """The curbs of the intersections moved to where the laser scan has them (`curbs`), or
     else onto the edge the photo shows (`outline_photo`).
@@ -2801,11 +2818,13 @@ def _photo_outline(
         fills = [j for j in junctions if j.fillets is not None and j.fillets.intersects(disc)]
         whole = _union([*(carriage[k].intersection(disc) for k in at), *quads,
                         *(j.fillets for j in fills)]).buffer(0.1).buffer(-0.1)  # fmt: skip
-        edges = op.read_edges(pixels, whole, x.centre, CURB_BACK_M, full, none, scan)
+        edges = op.read_edges(pixels, whole, x.centre, CURB_BACK_M, full, none, scan,
+                              verges=verges)
         if not edges and scan is None:
             continue
         again = partial(op.read_edges, pixels, centre=x.centre, behind_m=CURB_BACK_M,
-                        full_m=full, none_m=none, scan=scan, first=whole)  # fmt: skip
+                        full_m=full, none_m=none, scan=scan, first=whole,
+                        verges=verges)  # fmt: skip
         times = op.TIMES if scan is not None else 1
         more, less = _until_it_fits(whole, edges, disc, again, times, medians)
         if scan is not None:

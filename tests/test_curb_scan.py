@@ -111,6 +111,30 @@ def test_a_bank_behind_grass_is_no_curb():
     assert np.isfinite(got.left).mean() > 0.8
 
 
+def test_a_street_between_ditches_ends_at_the_grass():
+    """No curbs, a bank beyond each ditch; a driveway and the scan's gap under a tree."""
+    def ground(x, z):
+        ditch = np.exp(-(((np.abs(x) - 5.0) / 0.5) ** 2))
+        return np.where((x > 0) & (np.abs(z - 40) < 3), 0.0, -0.4 * ditch)
+
+    drive = lambda x, z: (x > 0) & (np.abs(z - 40) < 3)  # noqa: E731
+    lawn = lambda x, z: (np.abs(x) > 3.4) & ~drive(x, z)  # noqa: E731
+    light = lambda x, z: np.where(lawn(x, z), 1.6 * DARK, DARK)  # noqa: E731
+    green = lambda q: np.where(lawn(*q.T), 0.3, 0.05)  # noqa: E731
+    p, left, want = along()
+    scan = curb_scan.CurbScan(Reader(ground, light, lambda x, z: np.hypot(x + 4, z - 20) < 4))
+    got = street_curbs.read_curbs(scan, p, left, want + 1.0, want + 1.0, green, lawns=True)
+    for side in (got.left, got.right):
+        assert np.isfinite(side).mean() > 0.7
+        assert abs(np.nanmedian(side) - street_curbs.FACE_M - 3.4) < 0.15
+        assert np.nanstd(side) < 0.2
+    # A street with curbs has its lawn behind them, and keeps to the curbs.
+    scan = curb_scan.CurbScan(Reader(street))
+    green = lambda q: np.where(np.abs(q[:, 0]) > HALF + 0.6, 0.3, 0.05)  # noqa: E731
+    a, b = (street_curbs.read_curbs(scan, p, left, want, want, green, lawns=k) for k in (0, 1))
+    assert np.array_equal(a.left, b.left, equal_nan=True)
+
+
 def test_the_islands_that_stand_and_no_other():
     def height(x, z):
         median = (np.abs(x) < 0.9) & (z > 5) & (z < 25)
