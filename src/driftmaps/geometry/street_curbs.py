@@ -36,6 +36,8 @@ GRASS_GREEN = 0.15  # ... and greener in the photo than this (NDVI; streets 0.04
 GRASS_ALONE = 1.16  # ... or without a photo so much brighter
 LAWN_LIGHT, LAWN_GREEN = (1.12, 1.35), (0.05, 0.16)  # from asphalt to grass: how much brighter
 # than the street's middle in the scan, how much greener in the photo
+LAWN_ALONE = (1.15, 1.35)  # ... without the photo saying the same: new asphalt is darker too
+LAWN_ROAD_M = 12.0
 LAWN_M = (2.2, 7.0)  # a street's edge is this far from its line
 LAWN_BESIDE_M = 0.9  # looked at on either side of the edge
 LAWN_SURE = 0.42
@@ -95,7 +97,10 @@ def read_side(
     return np.where(seen, out, np.nan)
 
 
-def read_lawn(patch: Patch, p: np.ndarray, normal: np.ndarray, green: Green | None) -> np.ndarray:
+def read_lawn(
+    patch: Patch, p: np.ndarray, normal: np.ndarray, green: Green | None,
+    light: tuple[float, float] | None = None,
+) -> np.ndarray:  # fmt: skip
     """How far (N,) the asphalt goes from `p` along `normal` to where the grass begins, which
     shines back brighter in the scan and is green in the photo; NaN: no such edge there."""
     n = len(p)
@@ -105,7 +110,15 @@ def read_lawn(patch: Patch, p: np.ndarray, normal: np.ndarray, green: Green | No
     ramp = lambda v, lim: np.clip((v - lim[0]) / (lim[1] - lim[0]), 0.0, 1.0)  # noqa: E731
     with np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        lawn = [ramp(patch.lights(at) / np.nanmedian(patch.lights(middle)), LAWN_LIGHT)]
+        asphalt = patch.lights(middle)
+        road = np.full((n, 1), np.nanmedian(asphalt))
+        if light is not None:  # an intersection's asphalt is of several ages: that right there
+            here = np.nanmean(asphalt, axis=1)
+            size = int(LAWN_ROAD_M / ROW_M)
+            many = uniform_filter1d(np.isfinite(here).astype(float), size, mode="nearest")
+            here = uniform_filter1d(np.nan_to_num(here), size, mode="nearest") / many
+            road = np.where(many > 0.2, here, road[:, 0])[:, None]
+        lawn = [ramp(patch.lights(at) / road, light or LAWN_LIGHT)]
         if green is not None:
             leaf = green(at.reshape(-1, 2)).reshape(at.shape[:2])
             road = np.nanmedian(green(middle.reshape(-1, 2)))

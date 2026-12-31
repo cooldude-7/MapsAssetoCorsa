@@ -298,3 +298,39 @@ def test_an_intersections_side_without_a_curb_ends_at_the_grass_not_at_the_wall_
     east, west = at[at[:, 0] > 0, 0], at[at[:, 0] < 0, 0]
     assert abs(east - (HALF - 0.5)).max() < 0.4
     assert abs(west + HALF - 0.5).max() < 0.4
+
+
+def _lawn_beside(shoulder_m):
+    """A road without curbs; on its east side a flush, lighter shoulder and then grass."""
+    ground = lambda x, z: 0.02 * z  # noqa: E731
+    light = lambda x, z: DARK * np.where(  # noqa: E731
+        (x > HALF + shoulder_m) | (x < -HALF), 1.45, np.where(x > HALF, 1.2, 1.0))
+
+    def photo(q):
+        green = (q[:, 0] > HALF + shoulder_m) | (q[:, 0] < -HALF)
+        return np.where(green[:, None], [90.0, 100, 70, 160], [90.0, 92, 95, 100])
+
+    return photo, curb_scan.CurbScan(Reader(ground, light)).patch((0.0, 0.0), 40.0)
+
+
+def test_the_streets_edge_goes_on_along_a_shoulder_up_to_the_corner():
+    photo, patch = _lawn_beside(3.0)
+    built = shapely.box(-HALF, -60, HALF, 60)
+    verges = shapely.MultiLineString([[(HALF, -60), (HALF, -6)]])  # (known up to there)
+    read = partial(read_edges, photo, built, (0, 0), 0.0, 20.0, 34.0, patch)
+    for known, off in ((verges, 0.0), (None, 3.0)):
+        (e,) = read(verges=known)
+        east = (e.ring[:, 0] > HALF - 0.1) & (abs(e.ring[:, 1]) < 15)
+        assert abs(np.nanmedian(e.seen[east]) - off) < 0.4
+        assert np.isfinite(e.seen[east]).mean() > 0.8
+
+
+def test_grass_on_the_road_is_found_also_where_nothing_shows_the_right_edge():
+    from driftmaps.mapcheck.photo_edge import measure
+
+    photo, patch = _lawn_beside(0.0)
+    right = shapely.box(-HALF, -60, HALF, 60)
+    wrong = right.union(shapely.box(0, -12, HALF + 11.0, 12))  # (too far off to be read)
+    assert measure(photo, right, (0, 0), 0.0, True, patch).spots == []
+    spots = measure(photo, wrong, (0, 0), 0.0, True, patch).spots
+    assert any(s.at[0] > HALF + 9.0 and s.off < -1.0 for s in spots)

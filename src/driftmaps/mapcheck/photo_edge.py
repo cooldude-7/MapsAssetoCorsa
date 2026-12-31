@@ -28,6 +28,8 @@ from driftmaps.geometry.outline_photo import (
 from driftmaps.mapcheck.context import Ctx
 
 OFF_M = 0.5
+SOFT_OFF_M = 1.0  # where grass begins without a curb, which is no sharp line
+GRASSY_M = -1.2  # grass that far inside the edge, but where the road ends is not seen
 RUN_M = 3.0  # as long as that ...
 CAR_M = 7.0  # ... and a car at the curb looks like a curb further in, for its own length
 SEEN_LEAST = 0.4  # of the curb near an intersection
@@ -70,7 +72,7 @@ def _spots(e: Edge, near: np.ndarray) -> list[Stretch]:
     out = []
     for sign in (1.0, -1.0):
         with np.errstate(invalid="ignore"):
-            wrong = near & (sign * e.seen > OFF_M)
+            wrong = near & (sign * e.seen > np.where(e.soft, SOFT_OFF_M, OFF_M))
         # What lies unseen between two wrong stretches is wrong too: right at a corner that
         # lacks its curve no curb can be measured.
         for g in runs(np.isnan(e.seen) & near):
@@ -101,6 +103,8 @@ def measure(
             at = shapely.contains_xy(driveways, *e.ring.T)
             with np.errstate(invalid="ignore"):
                 e.seen = np.where(at & (e.seen < 0.0), np.nan, e.seen)
+        # Grass on the road is wrong also where nothing shows the right edge.
+        e.seen = np.where(e.grassy & np.isnan(e.seen), GRASSY_M, e.seen)
         points.append(e.ring[near])
         off.append(e.seen[near])
         spots += _spots(e, near)
