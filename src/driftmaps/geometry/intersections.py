@@ -293,6 +293,7 @@ class Arm:
     clear_t: float = 0.0  # along `axis` from `origin`: past every crossed road ...
     crosswalk_t: float | None = None  # ... the crosswalk's middle, the stop line's middle
     stop_t: float | None = None
+    unlined: bool = False  # a private road whose stop line the photo does not have
     span: tuple[float, float] = (0.0, 0.0)  # across, + to the right of `axis`
     # Paint that is not square to the axis: metres farther out per metre to the right, and how
     # far right of `origin` the distances above hold.
@@ -746,6 +747,8 @@ def lay_out(
             if first < photo.stop - here < t_stop + STOP_SEEN_M:
                 t_stop = photo.stop
                 arm.stop_lean = (photo.stop_lean, at)
+        arm.unlined = (not arm.public and arm.crosswalk is None and photo is not None
+                       and photo.likely_clear and photo.stop is None)  # fmt: skip
         for lg in arm.legs:
             lg.ctrl = arm.ctrl if lg.approach else None
             lg.all_way, lg.source = arm.all_way, arm.source
@@ -939,7 +942,7 @@ def stop_line_polygons(
     """The stop line across the arriving lanes, parallel to the crosswalk; on `pavement`, up to
     the right curb where the corner's curve has already widened the road, and over the turn
     lanes (`bays`: asphalt between a divided road's halves) to the median."""
-    if arm.stop_t is None:
+    if arm.stop_t is None or arm.unlined:
         return []
     side = np.array([-arm.axis[1], arm.axis[0]])
     out = []

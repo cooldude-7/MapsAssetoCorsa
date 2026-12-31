@@ -95,6 +95,12 @@ def test_a_crosswalk_of_red_brick_and_its_angle():
     got = read_brick(strip(paint))
     assert got.score > ix.BRICK_SURE and got.parts > ix.BRICK_PARTS
     assert got.row == pytest.approx(150, abs=4) and got.slope == pytest.approx(0.3, abs=0.051)
+
+    def sunlit(px, r, c):  # between the shadows of two trees
+        px[..., :3] = (88, 92, 104)
+        px[np.abs(r - 150) < 16, :3] = GREY
+
+    assert read_brick(strip(sunlit)) is None
     bare = read_brick(strip(lambda px, r, c: None))
     assert bare is None or bare.score < ix.BRICK_SURE
 

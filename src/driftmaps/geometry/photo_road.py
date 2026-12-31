@@ -554,6 +554,7 @@ STOP_MIN = 0.06  # brightness of a stop line over the asphalt before and behind 
 BRICK_SLOPES = np.arange(-14, 15) * 0.05
 BRICK_WIDE = (26, 32, 38)  # rows: a crosswalk of brick or coloured, printed asphalt
 BRICK_MIN = 0.02  # this much redder than the road before and behind it (0-1) ...
+BRICK_BRIGHT = 1.15  # brick is never this much brighter than the road: that is sun between shadows
 BRICK_PART = 0.4  # ... and by this share of that in most fifths of the road
 
 
@@ -605,6 +606,9 @@ def read_brick(px: np.ndarray) -> Brick | None:
     i = np.clip(np.arange(-13, wide + 13)[:, None] + k
                 + np.round(slope * (c - mid)).astype(int), 0, t - 1)  # fmt: skip
     g = red[i, c[None, :]]
+    light = np.nanmean(f[i, c[None, :]], axis=(1, 2))
+    if light[13:-13].mean() > BRICK_BRIGHT * max(light[:10].mean(), light[-10:].mean()):
+        return None
     part = [g[13:-13, q].mean() - max(g[:10, q].mean(), g[-10:, q].mean()) for q in fifth]
     colour = np.median(f[i, c[None, :]][16:-16].reshape(-1, 3), axis=0) * 255.0
     return Brick(k + wide / 2.0, slope, float(wide), tuple(colour.tolist()), score,

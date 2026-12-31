@@ -4314,7 +4314,7 @@ def _side_lines(
     block = _union([others, other_roads.buffer(0.3)])
     shapely.prepare(block)
     own = None
-    if sr.index < len(carriage) and not carriage[sr.index].is_empty:
+    if 0 <= sr.index < len(carriage) and not carriage[sr.index].is_empty:
         own = carriage[sr.index].buffer(0.05)
         shapely.prepare(own)
     s = m.s

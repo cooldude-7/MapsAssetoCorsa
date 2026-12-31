@@ -991,6 +991,9 @@ def _use(
     return "retail"
 
 
+_BESIDE_LANE_M = 0.3
+
+
 def _clip_off(
     poly: shapely.Polygon, obstacle: shapely.Geometry | None, keep: float
 ) -> shapely.Polygon | None:
@@ -1769,6 +1772,7 @@ def place_buildings(
     paved_out = (
         paved.buffer(o.town_clearance_m) if paved is not None and not paved.is_empty else None
     )
+    paved_near = paved.buffer(_BESIDE_LANE_M) if paved_out is not None else None
     pre: list[tuple[float, Footprint, shapely.Polygon, int, bool]] = []
     every: list[shapely.Polygon] = []  # every footprint found, for the building density
 
@@ -1899,6 +1903,10 @@ def place_buildings(
     for (d_edge, fp, poly, _, lm), ctx, urban in zip(pre, ctx_pre, urban_pre, strict=True):
         if fp.kind == "roof" and d_edge >= o.town_clearance_m:
             cand.append((d_edge, fp, poly, int(ctx), lm))  # lanes run under a canopy
+            continue
+        if d_edge >= o.town_clearance_m and paved_out is not None and poly.intersects(
+                paved_out) and not poly.intersects(paved_near):  # fmt: skip
+            cand.append((d_edge, fp, poly, int(ctx), lm))  # a gatehouse right beside its lane
             continue
         if ctx >= 1 or urban >= o.urban_clearance:
             if (lm or poly.area >= o.trim_min_m2) and paved_out is not None:
