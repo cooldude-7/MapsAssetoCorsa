@@ -850,7 +850,7 @@ def test_a_gatehouse_on_the_grass_beside_its_lane_stays():
     lane = shapely.box(-6, 20, -1, 80)  # 1 m from it; with its grass and sidewalk:
     paved = lane.buffer(8.0)
     model, ground = _straight_road(), lambda xz: np.zeros(len(xz))
-    how = dict(landcover=None, paved=paved)
+    how = dict(landcover=lambda xz: np.full(len(xz), 17), paved=paved)  # (built-up)
     assert "gate" in {b.id for b in place_buildings(
         [*town, gate], PROJ, model, ground, lanes=lane, **how)}  # fmt: skip
     on = shapely.box(-6, 20, 5, 80)  # the asphalt runs through it

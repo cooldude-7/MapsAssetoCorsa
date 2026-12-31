@@ -2553,6 +2553,9 @@ def _network(
         route_way_tags=route.ways,
         urban=urban,
         route_urban=geo.section.urban if geo.section is not None else None,
+        route_walks=None if geo.section is None else tuple(
+            w | (p > 0) for w, p in ((geo.section.walk_left, geo.section.path_left),
+                                     (geo.section.walk_right, geo.section.path_right))),
         walks=walks,
         width_fix=width_fix,
         front=front,

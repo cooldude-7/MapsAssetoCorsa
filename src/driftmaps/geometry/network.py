@@ -50,6 +50,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import repeat
+from types import SimpleNamespace
 
 import numpy as np
 import shapely
@@ -1279,6 +1280,7 @@ def build_network(
     route_way_tags: Mapping[int, Mapping[str, str]] | None = None,
     urban: object | None = None,
     route_urban: np.ndarray | None = None,
+    route_walks: tuple[np.ndarray, np.ndarray] | None = None,
     walks: object | None = None,
     width_fix: Callable | None = None,
     signs_seen: Sequence[SignSeen] = (),
@@ -1941,7 +1943,7 @@ def build_network(
         _open_ends(sides, carriage, {built[i] for i in level if i in built}, by_node, bare,
                    route_kept, {j.node: j.fillets for j in junctions if j.fillets is not None})
         if bare is not None else None,
-        route_cut,
+        route_cut, route_walks,
     )  # fmt: skip
     gap = _urban_gap(
         sh_left_q, sh_right_q, removed, near_idx[route_useg[near_idx]],
@@ -3000,6 +3002,7 @@ def _urban_section(
     route_oneway: np.ndarray | None = None,
     open_ends: shapely.Geometry | None = None,
     route_cut: shapely.Geometry | None = None,
+    route_walks: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> tuple[dict[str, shapely.Geometry], shapely.Geometry]:
     """(band polygons, curbed asphalt) of the urban section around the curbed side roads and
     round the route's urban junction mouths (`streetscape.urban_bands`), none past an
@@ -3081,8 +3084,17 @@ def _urban_section(
 
     strips: list[shapely.Geometry] = []  # up to the surveyed sidewalks beside the streets
     flow = np.asarray(route_oneway) if route_oneway is not None else np.zeros(len(model))
-    path_zones(model.centre[:, [0, 2]], model.left[:, [0, 2]], model.half_width, model.s,
-               (flow <= 0, flow >= 0))  # fmt: skip
+    far = (flow <= 0, flow >= 0)
+    main = SimpleNamespace(model=model, xz=model.centre[:, [0, 2]])
+    got = path_zones(main.xz, model.left[:, [0, 2]], model.half_width, model.s, far)
+    if route_walks is not None and walks:
+        strips += _walk_strips(main, walks, far, route_walks, got)
+        # Its corners have no sidewalk on a side where it has none (but across a street's mouth
+        # it has none either way).
+        for walk, sign in zip(route_walks, (1.0, -1.0), strict=True):
+            for a, b in _runs(~np.asarray(walk, bool)):
+                if model.s[b] - model.s[a] > NO_WALK_LEAST_M:
+                    no_walk.append(_beside_strip(main, sign, a, b, model.half_width + reach))
     for k in ids:
         sr = sides[k]
         m = sr.model
@@ -3104,10 +3116,7 @@ def _urban_section(
             for a, b in _runs(~mask):
                 if b - a < 1:
                     continue
-                inner = xz[a : b + 1] - left2[a : b + 1] * sign * 0.0
-                outer = xz[a : b + 1] + left2[a : b + 1] * sign * reach[a : b + 1, None]
-                ring = np.concatenate([inner, outer[::-1]])
-                no_walk.append(shapely.make_valid(shapely.Polygon(ring)))
+                no_walk.append(_beside_strip(sr, sign, a, b, reach))
     bands = sts.urban_bands(
         base, exclude, _union(no_walk) if no_walk else None,
         paths={shift: (_union(a), _union(b)) for shift, (a, b) in zones.items()},
@@ -3118,6 +3127,16 @@ def _urban_section(
             _union([g for pair in zones.values() for both in pair for g in both]),
         )  # fmt: skip
     return {k: v for k, v in bands.items() if not v.is_empty}, base
+
+
+def _beside_strip(sr, sign: float, a: int, b: int, reach: np.ndarray) -> shapely.Geometry:
+    """From the middle of the road `sr` out to `reach` (N,) on one side, stations a to b."""
+    inner = sr.xz[a : b + 1]
+    outer = inner + sr.model.left[a : b + 1][:, [0, 2]] * sign * reach[a : b + 1, None]
+    return shapely.make_valid(shapely.Polygon(np.concatenate([inner, outer[::-1]])))
+
+
+NO_WALK_LEAST_M = 40.0
 
 
 def _walk_strips(sr: SideRoad, walks, far, on, paths) -> list[shapely.Geometry]:
@@ -3137,9 +3156,7 @@ def _walk_strips(sr: SideRoad, walks, far, on, paths) -> list[shapely.Geometry]:
         for a, b in _runs(mask):
             if b - a < 1:
                 continue
-            outer = sr.xz[a : b + 1] + left2[a : b + 1] * sign * reach[a : b + 1, None]
-            ring = np.concatenate([sr.xz[a : b + 1], outer[::-1]])
-            out.append(shapely.make_valid(shapely.Polygon(ring)))
+            out.append(_beside_strip(sr, sign, a, b, reach))
     return out
 
 
