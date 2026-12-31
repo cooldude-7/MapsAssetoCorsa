@@ -721,3 +721,35 @@ def test_the_yellow_line_goes_on_where_the_strong_one_ends():
     b = line(0.4, 250, ROWS, colour="yellow", height=0.03)
     out = _one_centre([a, b], half, half, two)
     assert sum(int((t.style > 0).sum()) for t in out) == ROWS
+
+
+def test_a_turn_lane_beside_a_curb_under_trees():
+    """Crowns over the curb read as an edge close to the yellow line: the road became too narrow
+    for its left-turn lane. The curb's white line, one lane away before, tells the width."""
+    rows, px = strip(lines=((YELLOW, 0.0, 0.15, 0), (WHITE, 3.5, 0.12, 0)), left=4.5, right=7.6)
+    off = offsets()
+    outer = np.interp(rows, [120, 160], [-3.4, 0.0])  # the median ends, the turn lane begins
+    for i, at in enumerate(outer):
+        px[i, np.abs(off - at) <= 0.08] = YELLOW
+        px[i, np.abs(off + 7.0) <= 0.1] = WHITE
+        if 80 < rows[i] < 110:
+            px[i, off < -4.4] = GRASS
+        if 190 < rows[i] < 225:
+            px[i, np.abs(off + 3.4) <= 0.08] = WHITE
+    s = np.arange(0.0, LENGTH_M, 2.0)
+    n = len(s)
+    clear = (s < 185) | (s > 260)
+
+    def fit(px):
+        return fit_road(read_strip(rows, px), s, np.full(n, 3.3), curbed=np.ones(n, bool),
+                        clear=clear, oneway=np.zeros(n), highway=["tertiary"] * n)  # fmt: skip
+
+    got = fit(px)
+    right = got.half - got.shift
+    assert right[(s > 60) & (s < 220)].min() > 6.2
+    k = int(np.searchsorted(s, 208.0))
+    assert (got.n_right[k], got.n_left[k]) == (2, 1)
+    # A road that is narrow all along stays so.
+    px[:, off < -4.9] = GRASS
+    got = fit(px)
+    assert (got.half - got.shift)[s < 180].max() < 5.6
