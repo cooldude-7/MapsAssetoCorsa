@@ -539,6 +539,17 @@ def test_two_rule_signs_squeezed_onto_one_spot_leave_one():
     assert len(res.items) == 2
 
 
+def test_a_bay_as_short_as_its_arrow_still_has_one():
+    s = np.arange(0.0, 101.0)
+    turns = [("left", "") if v > 87 else () for v in s]  # its last 12 m only
+    lanes = SimpleNamespace(turn_fwd=turns, turn_bwd=[()] * len(s),
+                            lane_middles=lambda i, f: [1.5, -1.5][int(s[i] <= 87) :])  # fmt: skip
+    me = SimpleNamespace(lanes=lanes, markings=[], frame=SimpleNamespace(s0=0.0, s1=100.0),
+                         m=SimpleNamespace(index_at=lambda v: int(round(v))))  # fmt: skip
+    fu._Planner.arrows(me, 100.0, True)
+    assert [(k.kind, k.l0, k.l1) for k in me.markings] == [("arrow:left", 1.0, 2.0)]
+
+
 def test_a_photographed_arrow_lies_in_its_own_lane():
     """Its position is metres off: a turn arrow goes to the outer lane on its side."""
     n = len(STRAIGHT.s)
@@ -568,7 +579,7 @@ def test_a_photographed_stop_line_is_not_painted_beside_the_planned_one():
     j = SimpleNamespace(node=2, xz=np.array([200.0, 0.0]))
     photo = [fu.Marking("stop_bar", at, -3.0, 0.0, "mapillary") for at in (170.0, 60.0)]
     pl = SimpleNamespace(plan=fu.FurniturePlan(), frame=SimpleNamespace(s0=0.0, s1=1000.0),
-                         markings=photo, items=[], arrows=lambda s, forward: None)  # fmt: skip
+                         markings=photo, items=[], arrows=lambda *a: None)  # fmt: skip
     fu._Planner.network_controls(pl, SimpleNamespace(intersections=[x], junctions=[j]))
     assert [mk.s for mk in pl.markings] == [60.0]
 

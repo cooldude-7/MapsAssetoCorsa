@@ -606,15 +606,18 @@ class _Planner:
         up = s_bar - d * 15.0  # the lanes as they arrive (a turn bay ends at the junction)
         if not self.frame.s0 <= up <= self.frame.s1:
             return
-        i = self.m.index_at(up)
-        turns = self.lanes.turn_fwd[i] if forward else self.lanes.turn_bwd[i]
+        base = s_bar - d * (ARROW_SETBACK_M + ARROW_LEN_M)
+        have = self.lanes.turn_fwd if forward else self.lanes.turn_bwd
+        i, j = self.m.index_at(up), self.m.index_at(base)
+        if not any(have[i]) and any(have[j]):
+            i = j  # a short bay
+        turns = have[i]
         centres = self.lanes.lane_middles(i, forward)
         source, tagged = "osm", any(turns)
         if not tagged:
             (turns, back), source = seen, "photo"
         if not turns or len(turns) != len(centres) or not any(turns):
             return
-        base = s_bar - d * (ARROW_SETBACK_M + ARROW_LEN_M)
         for t, c in zip(turns, centres, strict=True):
             kind = arrow_kind(t)
             if kind and np.isfinite(c):
