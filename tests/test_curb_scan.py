@@ -192,3 +192,25 @@ def test_a_median_seen_in_one_row_only_is_no_ground():
     st = Strip(0, 1, np.stack([0 * z, z], axis=1), np.tile([1.0, 0.0], (5, 1)), 0 * z + 4.0)
     one = np.ones(5)
     assert st.band(one, -one, 2, 3).is_empty and st.band(one, -one, 1, 4).area == 4.0
+
+
+def test_curbs_count_where_the_photo_is_not_trusted():
+    """A one-way road without a line in the photo ("a building site") between clear curbs."""
+    from driftmaps.geometry.photo_road import RoadRead
+    from driftmaps.geometry.road_fit import CURB_BACK_M, fit_road
+
+    s, r = np.arange(0.0, 201.0, 1.0), np.arange(0.0, 200.0, 0.5)
+    yes = np.ones(len(s), bool)
+
+    def fitted(curbs):
+        read = RoadRead(r, np.full(len(r), 3.3 + CURB_BACK_M), np.full(len(r), 5.6 + CURB_BACK_M),
+                        np.ones(len(r), bool))  # fmt: skip
+        read.curb_left = read.curb_right = np.full(len(r), curbs)
+        return fit_road(read, s, np.full(len(s), 4.1), curbed=yes, oneway=yes.astype(int),
+                        clear=yes, highway=["secondary"] * len(s))  # fmt: skip
+
+    fit = fitted(True)
+    assert fit.measured.all()
+    assert np.allclose(fit.half + fit.shift, 3.3, atol=0.1)
+    assert np.allclose(fit.half - fit.shift, 5.6, atol=0.1)
+    assert not fitted(False).measured.any()  # the photo alone: as before

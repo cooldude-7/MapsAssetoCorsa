@@ -30,6 +30,7 @@ import numpy as np
 import shapely
 from scipy.ndimage import (
     binary_closing,
+    binary_opening,
     gaussian_filter1d,
     grey_closing,
     grey_opening,
@@ -73,6 +74,8 @@ ENTRANCE_M = 0.8  # ... that is at least so much deeper
 BUMP_M = 8.0
 CURB_HOLD_M = 15.0  # a curb goes on where a car or a driveway hides it
 CURB_SMOOTH_M = 4.0
+CURB_FAR_M = 5.0  # a curb is not looked for further from the edge expected
+CURB_SHARE = 0.25
 CURB_BACK_M = 0.55  # gutter and curb, seen from the air, between the asphalt and the grass
 NODE_CLEAR_M = 20.0  # the corners' curves widen the road this near a junction
 EDGE_WINDOW_M = 24.0
@@ -803,9 +806,11 @@ def fit_road(
             f_l, f_r = (_mean(_mean(np.where(known, m, h0), r, FADE_M), r, 12.0)
                         for m in (m_l, m_r))  # fmt: skip
         old |= site
-    for m, seen, edge in ((f_l, read.curb_left, e_l0), (f_r, read.curb_right, e_r0)):
-        if seen is not None:  # all this smoothing is for the photo: the scan knows better
-            m += _to_curb(m, seen & known, edge, r)
+    if read.curb_left is not None and read.curb_right is not None:
+        # All these doubts and this smoothing are for the photo: the scan knows better.
+        known |= _between_curbs(read)
+        f_l, f_r = (m + _to_curb(m, seen & known, edge, r) for m, seen, edge in (
+            (f_l, read.curb_left, e_l0), (f_r, read.curb_right, e_r0)))  # fmt: skip
     pick = lambda v: np.interp(s, r, v)  # noqa: E731
     new_half, shift = pick((f_l + f_r) / 2), pick((f_l - f_r) / 2)
     fit = RoadFit(new_half, shift, pick(known.astype(float)) > 0.5, np.zeros(n, bool))
@@ -854,11 +859,22 @@ def fit_road(
     return fit
 
 
+def _between_curbs(read: RoadRead) -> np.ndarray:
+    """(N,) where the laser scan has curbs on both sides, or had them a moment ago, for long
+    enough to be a street's."""
+    near = int(2 * CURB_HOLD_M / 0.5) | 1
+    both = np.ones(len(read.s), bool)
+    for seen in (read.curb_left, read.curb_right):
+        both &= _mean(seen.astype(float), read.s, 2 * CURB_HOLD_M) > CURB_SHARE
+    run = np.ones(min(near, len(both)), bool)
+    return binary_opening(both, run) if len(both) >= near // 2 else both
+
+
 def _to_curb(m: np.ndarray, seen: np.ndarray, edge: np.ndarray, r: np.ndarray) -> np.ndarray:
     """(N,) what the smoothed edge `m` lacks to the curbs the laser scan has (`edge` where
     `seen`). A wide entrance or a corner's curve is no part of the street's width."""
     with np.errstate(invalid="ignore"):
-        k = np.flatnonzero(seen & (np.abs(edge - m) < MAX_SHIFT_M))
+        k = np.flatnonzero(seen & (np.abs(edge - m) < CURB_FAR_M))
     if len(k) * 0.5 < SMALL_SEEN_M:
         return np.zeros(len(m))
     d = median_filter((edge - m)[k], 9, mode="nearest")

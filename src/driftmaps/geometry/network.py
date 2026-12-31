@@ -48,6 +48,7 @@ import math
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import repeat
 
 import numpy as np
@@ -2800,7 +2801,10 @@ def _photo_outline(
         edges = op.read_edges(pixels, whole, x.centre, CURB_BACK_M, full, none, scan)
         if not edges and scan is None:
             continue
-        more, less = op.redrawn(whole, edges)
+        again = partial(op.read_edges, pixels, centre=x.centre, behind_m=CURB_BACK_M,
+                        full_m=full, none_m=none, scan=scan)  # fmt: skip
+        times = op.TIMES if scan is not None else 1
+        more, less = _until_it_fits(whole, edges, disc, again, times, medians)
         if scan is not None:
             road = _road_and_islands(whole.union(more).difference(less), medians, disc)
             found, land = curb_scan.standing(scan, road, disc)
@@ -2828,6 +2832,35 @@ def _photo_outline(
             j = min(mine, key=lambda j: p.distance(shapely.Point(j.xz)))
             j.fillets = _clean(_union([j.fillets, p]).buffer(0.02).buffer(-0.02))
     return _union(over), stand
+
+
+def _until_it_fits(
+    whole, edges, disc, read, times: int = 3, medians=()
+) -> tuple[shapely.Geometry, shapely.Geometry]:
+    """What to add to the road `whole` and to take off it until its edges lie where they are
+    seen: moved, `read` again from there (`times`: once for the photo alone, which is vague),
+    and at last without spurs and dents."""
+    from driftmaps.geometry import outline_photo as op
+
+    now, moves = whole, 0
+    for k in range(times):
+        more, less = op.redrawn(now, edges)
+        now = _clean(_union([now, more]).difference(less))
+        moves += 1
+        moved = max((float(np.abs(e.move).max()) for e in edges), default=0.0)
+        if k == times - 1 or moved < op.AGAIN_M:
+            break
+        edges = read(now)
+    core = disc.buffer(-3.0)  # (at the disc's rim the roads are cut off)
+    spurs, dents = op.notches(_road_and_islands(now, medians, disc))
+    spurs, dents = ([p.buffer(0.02) for p in g if core.contains(p)] for g in (spurs, dents))
+    if moves == 1:  # (what was cut and added, not the difference: that has hairs)
+        more, less = _union([more, *dents]), less.difference(_union(dents))
+        return _clean(more.difference(_union(spurs))), _clean(_union([less, *spurs]))
+    now = _clean(_union([now, *dents]).difference(_union(spurs)))
+    hair = 0.5 * op.HAIR_M
+    return tuple(_clean(a.difference(b).buffer(-hair).buffer(1.2 * hair))
+                 for a, b in ((now, whole), (whole, now)))  # fmt: skip
 
 
 def _road_and_islands(road, medians, disc) -> shapely.Geometry:

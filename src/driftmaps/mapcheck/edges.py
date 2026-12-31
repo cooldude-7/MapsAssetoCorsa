@@ -2,20 +2,23 @@
 
 Round an intersection the edge of the asphalt is straight or bends one way: into the next
 street, and on. An edge that bends back is a kink, a sharp corner is a notch or a road's end
-that was left open. It needs no photo, so nothing hides a fault: no tree, shadow or old picture."""
+that was left open; a spur or a dent narrower than any road is where two pieces do not meet. It
+needs no photo, so nothing hides a fault: no tree, shadow or old picture."""
 
 from __future__ import annotations
 
 import numpy as np
 import shapely
 
+from driftmaps.geometry.outline_photo import notches
 from driftmaps.mapcheck.context import Ctx
+from driftmaps.mapcheck.photo_edge import _solid
 
 NEAR_M = 32.0  # of the intersection's middle
 STEP_M = 0.5
 SPAN_M = 3.0  # directions are compared over this length
-BACK_DEG = 9.0  # the edge bends the wrong way by this much
-SHARP_DEG = 40.0  # ... or the right way, tighter than a radius of 4.3 m
+BACK_DEG = 15.0  # the edge bends the wrong way by this much
+SHARP_DEG = 60.0  # ... or the right way, tighter than a radius of 2.9 m
 SAME_M = 2.0
 
 
@@ -65,7 +68,7 @@ def edges(ctx: Ctx) -> dict[str, list[dict]]:
     quads = shapely.polygons(np.stack([left[:-1], left[1:], right[1:], right[:-1]], axis=1))
     quads = shapely.make_valid(quads[~net.masks.hidden])
     solid = [net.polygons["asphalt"], net.polygons["islands"]]
-    hits = []
+    hits, curbs = [], getattr(net, "curbs", None)
     for x in net.intersections:
         if not any(a.public for a in x.arms):
             continue  # (parking lots)
@@ -73,6 +76,13 @@ def edges(ctx: Ctx) -> dict[str, list[dict]]:
         near = quads[shapely.intersects(quads, disc)]
         whole = shapely.union_all([*(g.intersection(disc) for g in solid), *near])
         whole = whole.buffer(0.15).buffer(-0.15)
-        for at, deg in odd_corners(whole, x.centre):
+        # Real curbs have all kinds of bends: where the laser scan shows them `photo_edge` knows
+        # whether they are right. But no road has a notch.
+        spurs, dents = notches(_solid(whole))
+        odd = [(shapely.get_coordinates(p.centroid)[0], 0.0) for p in spurs + dents]
+        odd = [q for q in odd if np.hypot(*(q[0] - x.centre)) < NEAR_M]
+        if curbs is None or curbs.patch(x.centre, 10.0) is None:
+            odd += odd_corners(whole, x.centre)
+        for at, deg in odd:
             hits.append({**ctx.where(at), "degrees": round(deg), "node": x.nodes[0]})
     return {"curb_kink": hits} if hits else {}

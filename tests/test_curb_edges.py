@@ -67,3 +67,34 @@ def test_hairlines_between_road_pieces_are_closed_and_real_gaps_are_not():
     route = np.array([shapely.box(-20, -5, 20, -0.03)], object)
     whole = shapely.union_all([paved, *route, _slits([x], paved, route, shapely.Polygon())])
     assert sorted(round(p.area) for p in shapely.get_parts(whole)) == [140, 600]
+
+
+def test_notches_are_found_and_real_corners_are_not():
+    from driftmaps.geometry.outline_photo import notches
+
+    road = shapely.union_all([shapely.box(-60, -4, 60, 4), shapely.box(-4, 0, 4, 60)])
+    assert notches(road) == ([], [])  # square corners
+    spur, dent = shapely.box(20, 4, 21, 4.8), shapely.box(-30, 3, -29, 4)
+    spurs, dents = notches(road.union(spur).difference(dent))
+    assert len(spurs) == len(dents) == 1
+    assert spurs[0].intersects(spur) and dents[0].intersects(dent)
+
+
+def test_an_outline_is_moved_until_it_fits():
+    from driftmaps.geometry.network import _until_it_fits
+
+    class Edge:
+        """Sees a straight curb 2 m further out, but moves only half of the way at a time."""
+
+        def __init__(self, road):
+            ring = shapely.get_coordinates(road.exterior.segmentize(0.5))[:-1]
+            top = (ring[:, 1] > 0) & (np.abs(ring[:, 0]) < 30)
+            self.ring, self.normal = ring, np.tile([0.0, 1.0], (len(ring), 1))
+            self.move = np.where(top, 0.5 * (6.0 - ring[:, 1]), 0.0)
+
+    road = shapely.box(-40, -4, 40, 4)
+    more, less = _until_it_fits(road, [Edge(road)], shapely.Point(0, 0).buffer(60),
+                                lambda now: [Edge(now)])  # fmt: skip
+    assert less.area < 0.1
+    top = more.bounds[3]
+    assert 5.7 < top <= 6.01

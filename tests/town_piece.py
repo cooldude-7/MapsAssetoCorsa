@@ -89,6 +89,9 @@ class TownLidar:
                               about["e100"], about["n100"])  # fmt: skip
         self.classes = frozenset(about["classes"])
 
+    def points(self, areas):  # (recorded without the light: no curbs are read from them)
+        return next(self.iter_tiles(areas))
+
     def iter_tiles(self, areas):
         inside = np.zeros(len(self.y), bool)
         for area, _ in areas:

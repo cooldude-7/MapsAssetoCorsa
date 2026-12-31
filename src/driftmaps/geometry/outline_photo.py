@@ -38,6 +38,10 @@ CURB_SURE = 0.2
 HOLE_AT = np.arange(-3.0, 0.5, 0.3)  # metres across: a parked car
 HOLE_BESIDE_M = 1.5
 ISLAND_LESS = 0.6
+NOTCH_WIDE_M, NOTCH_DEEP_M = 2.0, 0.45  # (a square corner is 0.41 "deep")
+NOTCH_MOST_M2 = 1.5  # bigger: a lane that tapers off, the tip of the grass between two roads
+AGAIN_M = 0.3  # edges that moved more are measured again from where they are ...
+TIMES = 3  # ... this often at most
 CURB_TOP_M = 0.22  # the step is the curb's face, its top is behind it
 SCAN_REACH_M = 5.5
 SHIFT_COST = 0.15  # per step of `ACROSS_M` sideways within `ALONG_M`
@@ -267,6 +271,25 @@ def redrawn(
         body = asphalt.difference(taken).buffer(-HAIR_M).buffer(1.2 * HAIR_M)
         taken = taken.union(left.difference(body))
     return _flat(added), only_areas(_flat(taken).buffer(0.01))  # (past the grid's rounding)
+
+
+def notches(road: shapely.Geometry) -> tuple[list[shapely.Polygon], list[shapely.Polygon]]:
+    """(spurs of the `road`, dents in it) too narrow for any road or curb: what is left where
+    pieces of an intersection do not meet well. Islands' holes are to be filled before."""
+    r = NOTCH_WIDE_M / 2.0
+    opened, closed = road.buffer(-r).buffer(r), road.buffer(r).buffer(-r)
+    spurs = [p for p in shapely.get_parts(only_areas(road.difference(opened.buffer(0.01))))
+             if _deep(p, opened)]  # fmt: skip
+    dents = [p for p in shapely.get_parts(only_areas(closed.difference(road.buffer(0.01))))
+             if _deep(p, closed.boundary)]  # fmt: skip
+    return spurs, dents
+
+
+def _deep(piece: shapely.Polygon, base: shapely.Geometry) -> bool:
+    if piece.area > NOTCH_MOST_M2:
+        return False
+    at = shapely.points(shapely.get_coordinates(piece.exterior))
+    return bool(len(at)) and float(shapely.distance(at, base).max()) > NOTCH_DEEP_M
 
 
 def _flat(g: shapely.Geometry) -> shapely.Geometry:
