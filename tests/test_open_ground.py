@@ -293,7 +293,8 @@ def test_without_a_photo_only_a_dense_row_of_shops():
 def test_the_pavement_goes_on_to_the_shops():
     shops = shapely.box(-50, 10, 50, 30)
     b = og.plan_open_ground(osm.OpenGround(), _ctx(
-        fronts=shapely.box(-50, 2.0, 50, 3.4), buildings=[shops]))  # fmt: skip
+        fronts=shapely.box(-50, 1.6, 50, 3.0), walks=shapely.box(-110, 3.0, 110, 5.0),
+        buildings=[shops]))  # fmt: skip
     got = _area(b, "concrete")
     assert got.contains(shapely.box(-50, 5.1, 50, 9.9))
     assert got.bounds[1] > 4.9  # not across the street

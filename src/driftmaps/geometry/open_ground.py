@@ -59,7 +59,7 @@ LIFT_M = 0.05  # above the terrain, as the parking lots
 EDGE_LIFT_M = 0.012  # at the edge of a road's own surfaces: no step there
 MAX_DISTANCE_M = 220.0  # from the driven line
 CELL_M = 200.0
-FRONT_M = 7.0  # a shop front's pavement reaches this far behind the walk
+FRONT_M = 11.0  # a shop front's pavement reaches at most this far behind the walk
 END_REACH_M = 5.0  # a path's end this near a sidewalk reaches it
 TWIN_M = 2.2  # a path this close beside a built pavement ...
 WALK_TWIN_M = 7.0  # ... or a mapped sidewalk this close to a built one is the same one
@@ -388,7 +388,8 @@ class _Planner:
         shapely.prepare(self.near)
         self.house_tree = shapely.STRtree(list(ctx.buildings))
         self.built = ctx.paved
-        off = [ctx.paved, *(b.buffer(0.02) for b in ctx.buildings), *ctx.taken]
+        self.hard = ctx.paved  # what `free` keeps off, besides `off` and what is laid
+        off = [*(b.buffer(0.02) for b in ctx.buildings), *ctx.taken]
         self.off = [g for g in off if g is not None and not g.is_empty]
         self.tree = shapely.STRtree(self.off)
         self.laid: list[shapely.Geometry] = []
@@ -404,6 +405,7 @@ class _Planner:
         """`geom` without roads, houses, places and what is laid already."""
         g = geom if geom.is_valid else shapely.make_valid(geom)
         cut = [self.off[i] for i in self.tree.query(g, predicate="intersects")]
+        cut += [self.hard] if self.hard.intersects(g) else []
         cut += [o for o in self.laid if o.intersects(g)]
         for c in cut:
             try:
@@ -551,9 +553,18 @@ class _Planner:
         if not walls:
             return
         walls = shapely.union_all(walls)
-        zone = zone.intersection(walls.buffer(FRONT_M, quad_segs=2)).difference(self.ctx.paved)
+        # The road's outline is up to a metre wider than its last drawn strip, and the terrain
+        # begins at that: the pavement (which follows the terrain) goes in to there.
+        walks = self.ctx.walks if self.ctx.walks is not None else shapely.Polygon()
+        self.hard = _union([self.ctx.paved.buffer(-1.2, quad_segs=2), walks, strips])
+        shapely.prepare(self.hard)
+        # What lies between walk and wall, or wall and wall: up to FRONT_M wide.
+        both = walls.union(self.ctx.paved.intersection(zone)).buffer(FRONT_M / 2, quad_segs=2)
+        both = [shapely.Polygon(p.exterior, [h for h in p.interiors
+                                             if shapely.Polygon(h).area > FRONT_M**2])
+                for p in _polys(both.buffer(-FRONT_M / 2, quad_segs=2))]  # fmt: skip
+        zone = zone.intersection(_union(both)).difference(self.hard)
         shapely.prepare(walls)
-        shapely.prepare(self.ctx.paved)
         touch = self.ctx.paved.boundary
         for part in _polys(self.free(zone), 1.0):
             # Right behind the walk, not across the street.
@@ -577,6 +588,7 @@ class _Planner:
                 box = shapely.minimum_rotated_rectangle(q)
                 self.lay(q, "concrete", uv=_square_to(box, MATERIALS["concrete"][2]))
                 self.out.built["shop_front"] += 1
+        self.hard = self.ctx.paved
 
     def squares(self, areas) -> None:
         for a, poly in areas:
@@ -657,7 +669,7 @@ class _Planner:
             return
         reach = self.route.buffer(110.0, quad_segs=2)
         shapely.prepare(reach)
-        blocks = [*self.off, *(m.buffer(2.0) for m in mapped)]
+        blocks = [self.ctx.paved, *self.off, *(m.buffer(2.0) for m in mapped)]
         tree = shapely.STRtree(blocks)
         size, step = 120.0, 112.0  # squares that overlap by more than a pool's half
         x0, z0, x1, z1 = reach.bounds
