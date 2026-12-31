@@ -54,6 +54,7 @@ from driftmaps.geometry.photo_road import (
     read_road,
 )
 from driftmaps.geometry.photo_road import offsets as read_offsets
+from driftmaps.geometry.steady import hold, steady
 
 __all__ = ["FIT_CLASSES", "PhotoRoads", "RoadFit", "apply_layout", "fit_road", "join_fits",
            "merge_lines"]  # fmt: skip
@@ -62,6 +63,8 @@ FIT_CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassif
 CURB_BACK_M = 0.55  # gutter and curb, seen from the air, between the asphalt and the grass
 NODE_CLEAR_M = 20.0  # the corners' curves widen the road this near a junction
 EDGE_WINDOW_M = 24.0
+DECK_SIDE_M = 60.0
+EDGE_DIP_M = 1.5  # an edge that comes in for less than this and goes out again soon does not
 EDGE_SHARE = 0.4  # both edges seen along at least this share of the window
 FADE_M = 25.0
 MAX_SHIFT_M = 3.5  # the map is seldom further off: another road
@@ -750,7 +753,11 @@ def fit_road(
         told.append(k)
     known = np.isfinite(m_l) & np.isfinite(m_r)
     h0 = at(half)
-    f_l, f_r = np.where(known, m_l, h0), np.where(known, m_r, h0)
+    # Between two views of the edges the street goes on as it was, and small short swings are
+    # the reading's.
+    m_l, m_r = (steady(hold(np.where(known, m - h0, np.nan), r) + h0, r, dip=EDGE_DIP_M)
+                for m in (m_l, m_r))  # fmt: skip
+    f_l, f_r = m_l, m_r
     f_l, f_r = _mean(f_l, r, FADE_M), _mean(f_r, r, FADE_M)
     f_l, f_r = _mean(f_l, r, 12.0), _mean(f_r, r, 12.0)
     # Two ways, but the yellow line runs along the "road's" edge: that is half of the road and
@@ -1764,6 +1771,7 @@ class PhotoRoads:
             u = np.clip(d / 30.0, 0.0, 1.0)
             w = u * u * (3 - 2 * u)
         half = m.half_width + w * (fit.half - m.half_width)
+        half = _over_bridges(half, s, np.asarray(m.bridge, bool), w > 0.99)
         shift = fit.shift * w
         step = float(np.median(np.diff(s)))
         for c in cuts[1:-1]:  # two stretches read on their own meet without a step
@@ -2040,6 +2048,21 @@ class PhotoRoads:
                 r["xz"] = now
             if f is not None:  # its lines went with it: they run along its edges
                 f.shift = np.einsum("ij,ij->i", off, left)
+
+
+def _over_bridges(half: np.ndarray, s: np.ndarray, deck: np.ndarray, sure: np.ndarray):
+    """`half` with every bridge as wide as the road before and behind it (at `sure` stations,
+    `DECK_SIDE_M` from the deck at most); a bridge with only one such side stays as it is."""
+    out = half.copy()
+    runs, n = label(deck)
+    for q in range(1, n + 1):
+        a, b = np.flatnonzero(runs == q)[[0, -1]]
+        before = np.flatnonzero(sure[:a] & (s[:a] > s[a] - DECK_SIDE_M))
+        behind = b + 1 + np.flatnonzero(sure[b + 1:] & (s[b + 1:] < s[b] + DECK_SIDE_M))
+        if len(before) and len(behind):
+            i, j = before[-1], behind[0]
+            out[i:j + 1] = np.interp(s[i:j + 1], [s[i], s[j]], [half[i], half[j]])
+    return out
 
 
 def _open_out(fits, geo, two: tuple[int, int], half: tuple[int, int]) -> None:

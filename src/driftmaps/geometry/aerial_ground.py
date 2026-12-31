@@ -58,8 +58,9 @@ Only where both sides are clear: the width changes by their mean correction and 
 moves by half their difference (the orthophoto is surveyed; OSM traces are often off by a
 few metres, 3 m on No 2 Side Road), each edge by at most `MAX_EDGE_MOVE_M` (2 m) and the
 centre by at most 2 m, never at junctions (the side roads meet the route's OSM nodes; the
-shift fades in from 10 to 40 m away); corrections under 0.3 m are dropped, the rest averaged
-over 25 m and faded out where fewer than 30-70 % of the stations around were measured. The
+shift fades in from 10 to 40 m away). Where the photo hides an edge the street goes on as it
+was, and swings that are short and smaller than a lane are not built (`geometry.steady`);
+corrections under 0.3 m are dropped, the rest averaged over 25 m. The
 median offset is reported (`photo_offset_m`); above 3 m the photo is not used for edges.
 Side roads take one width correction per piece
 (their median), which moves divided-road medians with their carriageways (the median is the
@@ -85,6 +86,7 @@ from scipy.spatial import cKDTree
 
 from driftmaps.geo.aerial import AerialError, AerialSource, to_mercator
 from driftmaps.geo.project import LocalProjection
+from driftmaps.geometry.steady import hold, steady
 from driftmaps.parallel import on_threads
 from driftmaps.rows import unique_rows
 
@@ -122,6 +124,7 @@ MAX_SHIFT_M = 2.0
 MIN_FIX_M = 0.3
 MAX_BIAS_M = 3.0  # a median offset larger than this: a wrong match, the photo is not used
 JUNCTION_FADE_M = 40.0
+COVER_WINDOW_M, COVER_LEAST = 120.0, 0.12  # fewer clear stations around: a chance reading
 
 
 @dataclass(frozen=True)
@@ -959,8 +962,9 @@ def fix_route(
 ) -> tuple[np.ndarray, np.ndarray]:
     """(new half widths (N,), lateral centre shifts (N,), + = left) of the route from the
     photo; `expected` (N,) the modelled pavement edge distance, `skip` stations not measured
-    (bridges), `fixed` stations whose centre must not move (junctions: the side roads meet
-    the route's OSM nodes there; the shift fades in over `JUNCTION_FADE_M`)."""
+    (bridges: as wide as the road before and behind them), `fixed` stations whose centre must
+    not move (junctions: the side roads meet the route's OSM nodes there; the shift fades in
+    over `JUNCTION_FADE_M`)."""
     n = len(s)
     reach = expected + MAX_EDGE_MOVE_M + 2.0
     e_l, e_r = measure_edges(ground, centre_xz, left_xz, reach)
@@ -975,8 +979,6 @@ def fix_route(
     if both.sum() < 10:
         fix.skipped = "photo unclear along the route"
         return half_width.copy(), shift
-    c_l = np.clip(e_l - expected, -MAX_EDGE_MOVE_M, MAX_EDGE_MOVE_M)
-    c_r = np.clip(e_r - expected, -MAX_EDGE_MOVE_M, MAX_EDGE_MOVE_M)
     # The orthophoto is surveyed (OGL-Ontario, 16 cm); OSM traces are often a few metres off
     # (No 2 Side Road: 3 m). A median offset this large means a wrong match, not the map.
     bias = float(np.median(((e_l - e_r) / 2)[both]))
@@ -984,23 +986,25 @@ def fix_route(
     if abs(bias) > MAX_BIAS_M:
         fix.skipped = f"photo {bias:+.1f} m off the map"
         return half_width.copy(), shift
-    w = np.where(both, (c_l + c_r) / 2, 0.0)
-    sh = np.where(both, np.clip((c_l - c_r) / 2, -MAX_SHIFT_M, MAX_SHIFT_M), 0.0)
+    # Where the photo does not show both edges the street goes on as it was, and small short
+    # swings are the reading's (`geometry.steady`). Then averaged over 25 m.
+    both &= _moving_mean(both.astype(float), s, COVER_WINDOW_M) >= COVER_LEAST
+    c_l, c_r = (np.clip(steady(hold(np.where(both, e - expected, np.nan), s) + expected, s)
+                        - expected, -MAX_EDGE_MOVE_M, MAX_EDGE_MOVE_M)
+                for e in (e_l, e_r))  # fmt: skip
+    w = (c_l + c_r) / 2
+    sh = np.clip((c_l - c_r) / 2, -MAX_SHIFT_M, MAX_SHIFT_M)
     w[np.abs(w) < MIN_FIX_M] = 0.0
     sh[np.abs(sh) < MIN_FIX_M + 0.1] = 0.0
-    # Averaged over the measured stations within 25 m, faded out where fewer than 30-70 % of
-    # them were measured: no move reaches far into stretches the photo does not show.
-    cover = _moving_mean(both.astype(float), s, 25.0)
-    keep = np.clip((cover - 0.3) / 0.4, 0.0, 1.0) / np.maximum(cover, 1e-6)
-    width = _moving_mean(w, s, 25.0) * keep
-    shift = _moving_mean(sh, s, 25.0) * keep
+    width = _moving_mean(w, s, 25.0)
+    shift = _moving_mean(sh, s, 25.0)
     if fixed is not None and np.any(fixed):
         d = np.abs(s[:, None] - s[np.asarray(fixed, bool)][None, :]).min(axis=1)
         shift *= np.clip((d - 10.0) / (JUNCTION_FADE_M - 10.0), 0.0, 1.0)
-    if np.any(skip):  # bridge decks and their approaches keep the map's geometry
+    if np.any(skip):  # bridge decks keep the map's place, but the width of the road they carry
         d = np.abs(s[:, None] - s[np.asarray(skip, bool)][None, :]).min(axis=1)
         f = np.clip((d - 5.0) / 20.0, 0.0, 1.0)
-        width, shift = width * f, shift * f
+        shift = shift * f
     # each edge within the bound
     left_move = width + shift
     right_move = width - shift

@@ -30,6 +30,8 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 - **Parks:** footpaths, squares, flower beds, swimming pools, and golf courses with greens, fairways and sand.
 - **Railways** with level crossings, plus water towers, hydro towers, cemeteries, benches and bins, where the map has them.
 - **House and roof colours** come from photos where there are any. Some are still wrong.
+- **No more wobbly roads:** a street keeps an even width. It used to pinch where a tree or shadow hid the curb in the
+  photo, and on some bridges.
 - **Roads:** more turn lanes and turn arrows are found, stray yellow lines are gone, roads lie closer to where the aerial
   photo shows them, and traffic lights hang closer to their own lanes.
 - **Yards:** houses under trees get their driveway, and fences the app only guessed no longer stand alone.
