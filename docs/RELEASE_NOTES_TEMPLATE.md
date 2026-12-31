@@ -21,20 +21,27 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 - **Main streets are paved from the curb to the shop doors.** There used to be a grass strip. Street trees stand in openings.
 - **Plazas have real entrances** you can drive into, with paved lanes, planted islands, painted arrows, drive-throughs,
   accessible stalls and a sign with the shops' names. Gas stations have a price sign (the prices are made up).
+- **Shops look like different shops:** each has its own front, with awnings, windows and brick or stone. The style is made
+  up; the name comes from map data.
 - **Buildings that vanished** because their outline touched the road are back.
 
 **Everywhere**
 
 - **Parks:** footpaths, squares, flower beds, swimming pools, and golf courses with greens, fairways and sand.
 - **Railways** with level crossings, plus water towers, hydro towers, cemeteries, benches and bins, where the map has them.
-- **Roads:** more turn lanes are found, roads lie closer to where the aerial photo shows them, and traffic lights hang over
-  their own lanes.
+- **House and roof colours** come from photos where there are any. Some are still wrong.
+- **Roads:** more turn lanes and turn arrows are found, stray yellow lines are gone, roads lie closer to where the aerial
+  photo shows them, and traffic lights hang closer to their own lanes.
+- **Yards:** houses under trees get their driveway, and fences the app only guessed no longer stand alone.
 - **Free roam works in more places.** An area whose main roads don't meet inside it, or with no street long enough for the
   start line, is made bigger instead of refused or left almost empty. The app tells you when it does that.
+- **One failed extra no longer costs you the map.** If, say, the harbour can't be made, the map is finished without it and
+  the app tells you.
 
 **Good to know**
 
 - **Build your maps again** to get all this; maps you already have stay as they are.
+- Maps are bigger files than before, up to half as big again downtown.
 - Railway tracks still disappear under the sidewalk at some crossings.
 
 ---
