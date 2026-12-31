@@ -42,6 +42,7 @@ from driftmaps.geometry.street_items import (
     SIGN_STOP,
     SIGN_YIELD,
 )
+from driftmaps.geometry.surface_check import TriangleField
 from driftmaps.geometry.terrain import TerrainExtra, TerrainOptions, build_terrain
 from driftmaps.geometry.walls import wall_lines
 
@@ -454,6 +455,29 @@ def test_a_driveway_lies_over_the_gravel_as_built(t_junction):
     mid = p.mean(axis=1)
     over = mid[shapely.contains_xy(wide, mid[:, 0], mid[:, 2])][:, 1]
     assert len(over) and over.min() > 0.05 + 0.005 and over.max() < 0.05 + 0.03
+
+
+def test_a_driveway_lies_flat_on_a_narrow_shoulder_too(t_junction):
+    """A small street's shoulder is no wider than the slivers beside a sidewalk, and may begin
+    where one ends: the driveway hung up to 0.1 m over it."""
+    _, net = t_junction
+    strip = shapely.box(30, -4.35, 85, -4.0)
+    built = mesh_polygon(strip, flat, cell_m=6.0, seg_m=4.0)
+    net = dataclasses.replace(net, polygons={**net.polygons, "gravel": strip},
+                              urban_bands={"walk": shapely.box(25, -6.0, 45, -4.2)},
+                              pieces=[ScenePiece("1GRAVEL_net000", "gravel", built)])  # fmt: skip
+    house = shapely.Polygon([(60, -40), (75, -40), (75, -30), (60, -30)])
+
+    def ground(xz):  # up from the road, steeply
+        return np.clip(-0.4 * (np.asarray(xz)[:, 1] + 4.35), 0.0, 1.0)
+
+    res = build_driveways(net, [(house, "house")], ground, OPTS)
+    t = np.concatenate([q.mesh.positions[q.mesh.triangles] for q in res.pieces])
+    field = TriangleField(t.reshape(-1, 3), np.arange(len(t) * 3).reshape(-1, 3))
+    x, z = np.meshgrid(np.arange(55, 85, 0.1), np.arange(-4.33, -4.0, 0.05))
+    y = field.heights(np.c_[x.ravel(), z.ravel()], np.zeros(x.size), 1.0, 1.0)
+    y = y[np.isfinite(y)]
+    assert len(y) > 50 and y.min() > 0.005 and y.max() < 0.03
 
 
 def test_two_driveways_never_lie_in_each_other(t_junction):
