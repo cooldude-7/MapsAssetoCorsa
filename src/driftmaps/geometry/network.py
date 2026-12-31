@@ -1748,6 +1748,9 @@ def build_network(
         junctions, here, graph, connectors, nodes, signs_seen, route_urban,
         photo_roads.mouth if photo_roads is not None else None, lights, fixes,
     )  # fmt: skip
+    if photo_roads is not None:
+        _photo_corners(net.intersections, junctions, carriage, asphalt_q[~hidden_seg],
+                       photo_roads.pixels)  # fmt: skip
     _even_sides(net.intersections, junctions, sides, carriage, asphalt_q[~hidden_seg])
     medians, nose_fill = _cut_noses(medians, net.intersections)
     if refuges:
@@ -2571,6 +2574,41 @@ def _clean(g: shapely.Geometry) -> shapely.Geometry:
     return _union(_polygons(shapely.set_precision(shapely.make_valid(g), 0.001), 0.05))
 
 
+PHOTO_CORNER_M2 = 1.5  # smaller fills are seams, not corners
+PHOTO_CORNER_KINDS = ("signal", "all_way", "stop", "yield")
+
+
+def _photo_corners(
+    xs: Sequence[Intersection], junctions: Sequence[Junction],
+    carriage: Sequence[shapely.Geometry], route_quads: np.ndarray, pixels,
+) -> None:  # fmt: skip
+    """The corners as wide as the photo shows them (`corner_photo.measure`), where it does."""
+    from driftmaps.geometry import corner_photo
+
+    by_node = {j.node: j for j in junctions}
+    paved = shapely.STRtree(np.array([*carriage, *route_quads], dtype=object))
+    for x in xs:
+        mine = [by_node[n] for n in x.nodes if n in by_node and by_node[n].fillets is not None]
+        if x.kind not in PHOTO_CORNER_KINDS or not mine:
+            continue
+        disc = shapely.Point(x.centre).buffer(45.0)
+        near = paved.geometries.take(paved.query(disc, predicate="intersects"))
+        roads = _union(list(shapely.intersection(near, disc))).buffer(0.05).buffer(-0.05)
+        corners = [
+            (j, [p for p in _polygons(j.fillets, 0.0) if p.area >= PHOTO_CORNER_M2]) for j in mine
+        ]
+        every = [p for _, ps in corners for p in ps]
+        if not every:
+            continue
+        laid = corner_photo.fills(roads)
+        for j, ps in corners:
+            for p in ps:
+                got = corner_photo.measure(
+                    pixels, roads, p, [o for o in every if o is not p], laid)  # fmt: skip
+                if got is not None:
+                    j.fillets = _clean(_union([j.fillets.difference(p.buffer(0.01)), got[0]]))
+
+
 def _even_sides(
     xs: Sequence[Intersection], junctions: Sequence[Junction], sides: Sequence[SideRoad],
     carriage: list[shapely.Geometry], route_quads: np.ndarray,
@@ -3276,6 +3314,7 @@ def _plan_intersections(
     out = []
     mapped, loose = ix.osm_evidence(graph.ways, graph.nbrs, graph.coords, nodes)
     _signals_past_splits(mapped, groups, sides, junctions)
+    lines_only = _signals_at_stop_lines(mapped, groups, sides)
     legs_at = {j.node: j.road_legs for j in junctions}
     xz_at = {j.node: np.asarray(j.xz, float) for j in junctions}
     photo = ix.sign_evidence(seen, xz_at, legs_at)
@@ -3302,7 +3341,7 @@ def _plan_intersections(
         node_ev: set[str] = set()
         for n in group:
             node_ev |= mapped.get((n, -1), set())
-            if n in signal_nodes and len(arms) >= 3:
+            if n in signal_nodes and len(arms) >= 3 and at_group not in lines_only:
                 node_ev.add("signal")
         for lg in inner:  # a signal or stop on the piece between two carriageways
             node_ev |= mapped.get((lg.node, lg.nb), set()) & {"signal"}
@@ -3314,7 +3353,7 @@ def _plan_intersections(
         for nd in loose:  # not on a known way (the tile fallback): by direction
             _loose_control(nd, x)
         sure = "signal" in node_ev or any("signal" in a.evidence for a in arms)
-        if scanned[at_group] and len(arms) >= 3 and not sure:
+        if scanned[at_group] and len(arms) >= 3 and not sure and at_group not in lines_only:
             node_ev.add("signal")
             x.found = "lidar"
         fix = fixed.get(at_group)
@@ -3340,6 +3379,40 @@ def _plan_intersections(
         out.append(x)
     for j in junctions:
         j.controls = [(lg.kind, lg.highway, lg.ctrl) for lg in j.road_legs]
+    return out
+
+
+STOP_LINE_M = 45.0  # a signal mapped at its stop line is this near the crossing it is for
+
+
+def _signals_at_stop_lines(
+    mapped: dict, groups: Sequence, sides: Sequence[SideRoad]
+) -> set[int]:
+    """Signals are often mapped once per approach, at the stop lines. Where a ramp or a
+    driveway happens to join at that very place, it looks like an intersection of its own
+    beside the real one, with its own lights and crosswalks. The signal goes to the real one;
+    returns the indices of the others."""
+    of_node = {n: k for k, (x, _) in enumerate(groups) for n in x.nodes}
+
+    def streets(k: int) -> int:
+        return sum(a.public and not a.link for a in groups[k][0].arms)
+
+    def signals(k: int) -> bool:
+        x = groups[k][0]
+        return any("signal" in mapped.get((n, -1), ()) for n in x.nodes)
+
+    out: set[int] = set()
+    for sr in sides:
+        ends = [of_node.get(n) for _, n in (sr.start, sr.end)]
+        if sr.length > STOP_LINE_M or None in ends or ends[0] == ends[1]:
+            continue
+        for k, m in (ends, ends[::-1]):
+            if k in out or m in out or not signals(k) or streets(k) > 2 or streets(m) < 3:
+                continue
+            out.add(k)
+            for n in groups[k][0].nodes:
+                mapped.get((n, -1), set()).discard("signal")
+            mapped.setdefault((groups[m][0].nodes[0], -1), set()).add("signal")
     return out
 
 

@@ -1813,6 +1813,16 @@ class PhotoRoads:
                 setattr(read, name, float(t0 + v))
         return read
 
+    def pixels(self, xz: np.ndarray) -> np.ndarray:
+        """The photo's RGBN at (K, 2) places; NaN where the road was built after it, or it
+        cannot be read."""
+        try:
+            px = np.array(self.ground.sample_at(xz, RES_M), float)
+        except AerialError:
+            return np.full((len(xz), 4), np.nan)
+        px[self._unbuilt_at(xz)] = np.nan
+        return px
+
     def arm_strip(self, arm) -> tuple[np.ndarray, float] | None:
         """The photo across the mouth of an `intersections.Arm`, every 0.1 m: rows away from
         the intersection, columns from the arriving side's curb to the other; and the distance
