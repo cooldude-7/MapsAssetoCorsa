@@ -67,6 +67,7 @@ __all__ = ["FIT_CLASSES", "PhotoRoads", "RoadFit", "apply_layout", "fit_road", "
            "merge_lines"]  # fmt: skip
 
 FIT_CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassified"})
+SURE_EASE_M = 16.0  # from what stays as it is (a bridge) to the curbs of the laser scan
 # By the laser scan's curbs alone:
 SMALL_CLASSES = frozenset({"residential", "living_street", "service"})
 SMALL_SEEN_M = 6.0
@@ -1860,7 +1861,10 @@ class PhotoRoads:
         s, xz, left = m.s, m.centre[:, [0, 2]], m.left[:, [0, 2]]
         ok = np.array([h in FIT_CLASSES and _paved(t) for h, t in zip(highway, tags, strict=True)])
         lined = ok.copy()  # a bridge deck stays where it is, but has the photo's lines
-        ok &= keep_out > 5.0
+        small = np.array([h in SMALL_CLASSES and _paved(t)
+                          for h, t in zip(highway, tags, strict=True)])  # fmt: skip
+        small &= self.scan is not None
+        ok = (ok | small) & (keep_out > 5.0)
         free = np.clip((np.asarray(keep_out, float) - 5.0) / 30.0, 0.0, 1.0)
         level = free * straighten(xz, left)
         xz = xz + left * level[:, None]
@@ -1870,12 +1874,15 @@ class PhotoRoads:
         ow = np.asarray(oneway)
         # Read in stretches: against a one-way road as its own traffic sees it.
         against = ow < 0
-        cuts = [0, *(np.flatnonzero(np.diff(against.astype(int))) + 1).tolist(), len(s)]
+        kind = against.astype(int) + 2 * small
+        cuts = [0, *(np.flatnonzero(np.diff(kind)) + 1).tolist(), len(s)]
         fits = []
         for a, b in zip(cuts[:-1], cuts[1:], strict=True):
             c = slice(a, b)
             f = None
-            if ok[c].any() and s[b - 1] - s[a] >= 25.0:
+            if small[a] and ok[c].any() and s[b - 1] - s[a] >= 25.0:
+                f = self.read_small(s[c], xz[c], left[c], m.half_width[c])
+            elif ok[c].any() and s[b - 1] - s[a] >= 25.0:
                 f = self.read(s[c], xz[c], left[c], m.half_width[c], np.asarray(urban, bool)[c],
                               ow[c], (lined & (near > NODE_CLEAR_M))[c], highway[c])  # fmt: skip
             fits.append((f, a, b))
@@ -1888,7 +1895,7 @@ class PhotoRoads:
         if len(gone):
             k = np.clip(np.searchsorted(gone, s), 0, len(gone) - 1)
             d = np.minimum(np.abs(gone[k] - s), np.abs(gone[np.maximum(k - 1, 0)] - s))
-            u = np.clip(d / 30.0, 0.0, 1.0)
+            u = np.clip(d / (30.0 if self.scan is None else SURE_EASE_M), 0.0, 1.0)
             w = u * u * (3 - 2 * u)
         half = m.half_width + w * (fit.half - m.half_width)
         half = _over_bridges(half, s, np.asarray(m.bridge, bool), w > 0.99)
