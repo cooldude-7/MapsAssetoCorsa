@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import shapely
+import shapely.affinity
 
 from driftmaps.geometry import curb_scan
 from driftmaps.geometry.network import _islands_as_scanned
@@ -88,7 +89,9 @@ def test_a_pinched_street_is_found_in_the_map():
 
 
 def test_a_street_beside_its_curbs_is_found():
-    hits = street_edge.street_edge(ctx(REAL, middle=1.3))["street_off_curb"]
+    assert street_edge.street_edge(ctx(REAL, middle=1.3)) == {}  # (only its line is off)
+    aside = shapely.affinity.translate(REAL, 1.3)
+    hits = street_edge.street_edge(ctx(aside, middle=1.3))["street_off_curb"]
     assert {round(h["metres"], 0) for h in hits} == {1.0, -1.0}
     assert all(abs(h["xz"][1]) > street_edge.CLEAR_M for h in hits)
 

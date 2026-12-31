@@ -2728,6 +2728,7 @@ SCAN_ISLAND_LEAST_M2 = 2.0
 PHOTO_CORNER_KINDS = ("signal", "all_way", "stop", "yield")
 # Between the intersections: curbs so far off the street as built, for so long ...
 BETWEEN_OFF_M, BETWEEN_MOST_M, BETWEEN_LEAST_M = 0.5, 3.0, 4.0
+VERGE_GAP_M, VERGE_ALIKE_M = 80.0, 0.6
 SCRAP_M2, SCRAP_BESIDE_M, SCRAP_ROUTE_M = 15.0, 0.25, 12.0  # sidewalk that leads nowhere
 BETWEEN_NEXT_M, BETWEEN_BAY_M = 0.8, 7.0  # ... or, further out, one curb without a gap so long
 BETWEEN_GAP_M, BETWEEN_EASE_M = 6.0, 14.0
@@ -2815,15 +2816,26 @@ def _even_sides(
 
 def _verge_lines(model, route_fit, sides) -> shapely.MultiLineString:
     """Where the photo shows the edges of the roads that have no curb but bare ground
-    (`RoadFit.bare_*`)."""
+    (`RoadFit.bare_*`). Past a side street or a spot in the shade such an edge goes straight on
+    to where it is seen again, if the road was built like that."""
     out = []
     for m, fit in ((model, route_fit), *((r.model, r.fit) for r in sides)):
         if fit is None or fit.bare_left is None or len(fit.bare_left) != len(m):
             continue
         for bare, at in ((fit.bare_left, fit.edge_left - fit.shift),
                          (fit.bare_right, -fit.edge_right - fit.shift)):  # fmt: skip
+            on = bare & np.isfinite(at)
+            runs = _runs(on)
+            for (_, a), (b, _) in zip(runs[:-1], runs[1:], strict=True):
+                if m.s[b] - m.s[a] > VERGE_GAP_M:
+                    continue
+                line = np.interp(m.s[a : b + 1], m.s[[a, b]], at[[a, b]])
+                gap = slice(a, b + 1)
+                if np.mean(np.abs(at[gap] - line) < VERGE_ALIKE_M) > 0.7:
+                    at = at.copy()
+                    at[gap], on[gap] = line, True
             edge = road_columns(m, np.nan_to_num(at))[:, [0, 2]]
-            out += [edge[a : b + 1] for a, b in _runs(bare & np.isfinite(at)) if b > a]
+            out += [edge[a : b + 1] for a, b in _runs(on) if b > a]
     return shapely.MultiLineString([shapely.LineString(q) for q in out])
 
 

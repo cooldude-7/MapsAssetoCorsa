@@ -59,6 +59,7 @@ ROAD_IN_M, ROAD_LONG_M = (2.5, 5.5), 15.0  # what the road itself looks like, fo
 PALE, PALE_SURE = 0.6, 0.4  # concrete level with the road: weighs less than a curb's step
 TURN_WITHIN_M, TURN = 4.0, 0.82  # (cosine: 35 degrees over 8 m)
 PALE_WIDE_M, PALE_STEP, PALE_LEAF = (0.25, 1.1), (0.1, 0.24), 0.13
+VERGE_WIDE_M, VERGE_LIGHT = (1.0, 1.9), 1.15
 OPEN_M = 9.0  # an edge with more road this close behind it is a median's
 
 
@@ -187,7 +188,7 @@ def read_edges(
             if there.sum() * ALONG_M < 8.0 and (sure > 0.0).sum() * ALONG_M < 8.0:
                 continue
             step = across[path] - (behind_m - CURB_TOP_M)
-            there &= ~_grass_before(scan, sample, asphalt, p, normal, step)
+            there &= ~_grass_before(scan, sample, asphalt, p, normal, step, wide=True)
             grassy = _grassy(scan, sample, asphalt, p, normal)
             grass, bare = _bare_sides(scan, sample, asphalt, p, normal, shut, there)
             with np.errstate(invalid="ignore"):  # (a wall behind the sidewalk is no curb)
@@ -233,9 +234,10 @@ def _grassy(scan, sample, asphalt, p, normal) -> np.ndarray:
         return out | ((light > GRASS) & (leaf > GRASS_GREEN))
 
 
-def _grass_before(scan, sample, asphalt, p, normal, step) -> np.ndarray:
+def _grass_before(scan, sample, asphalt, p, normal, step, wide=False) -> np.ndarray:
     """(N,) whether the ground in front of a step is not the road's: that step is a bank or a
-    garden's wall behind the verge, not the curb."""
+    garden's wall behind the verge, not the curb. `wide`: a strip of it half a metre wide is
+    leaves in the gutter."""
     from driftmaps.geometry.street_curbs import GRASS, GRASS_ALONE, GRASS_GREEN, GRASS_IN
 
     inside = np.arange(-GRASS_IN[0], -GRASS_IN[1] + 0.01, 0.2)
@@ -262,6 +264,16 @@ def _grass_before(scan, sample, asphalt, p, normal, step) -> np.ndarray:
             grass = (ratio > GRASS) & (leaf > GRASS_GREEN)
             many = uniform_filter1d(grass.astype(float), int(BARE_LONG_M / ALONG_M), mode="wrap")
             out = grass | (out & (many > GRASS_NEAR))
+        if wide:
+            at = p[:, None] + normal[:, None] * (step[:, None] - np.linspace(*VERGE_WIDE_M, 5))[
+                ..., None]  # fmt: skip
+            far = level(scan.lights(at), int(AVERAGE_M / ALONG_M))
+            far /= level(np.where(on, scan.lights(road), np.nan), size)
+            out &= ~(far < VERGE_LIGHT)
+            if sample is not None:
+                leaf = level(_green(sample(at.reshape(-1, 2))).reshape(at.shape[:2]),
+                             int(AVERAGE_M / ALONG_M))  # fmt: skip
+                out &= ~(leaf < GRASS_GREEN)
     return out
 
 

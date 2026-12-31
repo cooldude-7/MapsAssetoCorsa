@@ -24,6 +24,7 @@ PINCH_REACH_M = 60.0  # what is wider or narrower for longer than this is a lane
 PINCH_LEAST_M = 3.0
 GAP_M = 12.0  # where a curb steps in or out the scan loses it for so long
 CUT_M = 14.0
+SIDE_REACH_M = 6.0
 BESIDE_M = 6.0  # another street this near the edge is open to this one
 CURVE_MOST_M, CURVE_LEAST = 15.0, 0.01  # (metres narrower from row to row)
 MOUTH_M = 14.0  # from a junction beyond the street's edge: its corners widen the asphalt
@@ -123,6 +124,37 @@ def _built_width(
     return out, gutter
 
 
+def _road(net) -> np.ndarray:
+    """The asphalt as it was built, in parts."""
+    left, right = (np.asarray(c)[:, [0, 2]] for c in net.route_columns[:2])
+    quads = shapely.polygons(np.stack([left[:-1], left[1:], right[1:], right[:-1]], axis=1))
+    quads = shapely.make_valid(quads[~net.masks.hidden])
+    road = shapely.union_all([net.polygons["asphalt"], *quads], grid_size=0.001)
+    if not net.route_cut.is_empty:
+        road = road.difference(net.route_cut)
+    return shapely.get_parts(road.buffer(0.03))
+
+
+def _built_sides(parts, tree, p: np.ndarray, normal: np.ndarray, half: np.ndarray) -> np.ndarray:
+    """How far (N, 2) the asphalt `parts` go from the points `p` of a street's middle to the
+    left and the right; its nominal `half` where they are open there (a side street)."""
+    out = np.stack([half, half], axis=1)
+    here = parts[tree.query(shapely.LineString(p).buffer(float(half.max()) + SIDE_REACH_M))]
+    if not len(here):
+        return out
+    here = shapely.union_all(here)
+    for k, sign in enumerate((1.0, -1.0)):
+        far = half + SIDE_REACH_M
+        rays = shapely.linestrings(np.stack([p, p + sign * far[:, None] * normal], axis=1))
+        got, at = shapely.get_parts(shapely.intersection(rays, here), return_index=True)
+        mine = shapely.dwithin(got, shapely.points(p)[at], 0.1)
+        long = shapely.length(got[mine]) - 0.03
+        at = at[mine]
+        closed = long < far[at] - 0.1
+        out[at[closed], k] = long[closed]
+    return out
+
+
 def _street_lines(ctx: Ctx) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, int, bool]]:
     """(middle line, half width, on a bridge, number: 0 the route, then the side roads; a small
     street)."""
@@ -180,14 +212,8 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
     net = ctx.net
     if net is None or net.urban_bands.get("curb") is None:
         return {}
-    left, right = (np.asarray(c)[:, [0, 2]] for c in net.route_columns[:2])
-    quads = shapely.polygons(np.stack([left[:-1], left[1:], right[1:], right[:-1]], axis=1))
-    quads = shapely.make_valid(quads[~net.masks.hidden])
-    road = shapely.union_all([net.polygons["asphalt"], *quads], grid_size=0.001)
+    parts = _road(net)
     islands = net.polygons.get("islands")
-    if not net.route_cut.is_empty:
-        road = road.difference(net.route_cut)
-    parts = shapely.get_parts(road.buffer(0.03))
     tree = shapely.STRtree(parts)
     mouths = [x.centre for x in net.intersections]
     mouths += [j.xz for j in getattr(net, "junctions", ())]
@@ -258,12 +284,28 @@ def street_edge(ctx: Ctx) -> dict[str, list[dict]]:
     lines = _street_lines(ctx)
     hits, metres = [], []
     shapely.prepare(curbed)
-    green = _green(net)
+    green, parts = _green(net), _road(net)
+    asphalt = shapely.STRtree(parts)
+    verges = getattr(net, "verges", None)
     for xz, half, bridge, _, small in lines:
-        p, off = off_curbs(scan, np.asarray(xz, float), half, green, small)
+        xz = np.asarray(xz, float)
+        p, off = off_curbs(scan, xz, half, green, small)
+        # What counts is where the asphalt ended, not how wide the street was meant to be.
+        t = np.gradient(p, axis=0)
+        t /= np.maximum(np.hypot(*t.T)[:, None], 1e-9)
+        normal = np.stack([t[:, 1], -t[:, 0]], axis=1)
+        s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xz, axis=0).T))])
+        meant = np.interp(np.arange(len(p)) * ROW_M, s, np.broadcast_to(half, s.shape))
+        side = _built_sides(parts, asphalt, p, normal, meant)
+        off = off + meant[:, None] - side
+        if verges is not None and not verges.is_empty:
+            # (an edge line with a shoulder: what the scan has behind that is the lawn's bank)
+            for k, sign in enumerate((1.0, -1.0)):
+                edge = shapely.points(p + sign * side[:, k, None] * normal)
+                off[shapely.dwithin(verges, edge, OFF_M), k] = 0.0
         free = np.ones(len(p), bool) if tree is None else tree.query(p)[0] > CLEAR_M
         if bridge.any():
-            free &= cKDTree(np.asarray(xz)[bridge]).query(p)[0] > 15.0
+            free &= cKDTree(xz[bridge]).query(p)[0] > 15.0
         free &= shapely.dwithin(curbed, shapely.points(p), 16.0)
         for k in (0, 1):
             v = off[:, k]
