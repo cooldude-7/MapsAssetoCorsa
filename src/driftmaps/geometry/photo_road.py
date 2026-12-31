@@ -29,6 +29,7 @@ from scipy.ndimage import (
     maximum_filter1d,
     median_filter,
     minimum_filter1d,
+    percentile_filter,
     uniform_filter1d,
 )
 
@@ -47,6 +48,7 @@ LINK_M = 0.35  # a line moves at most this far from one node row to the next
 NODE_M = 2.0  # one node row every 2 m
 MIN_TRACK_M = 14.0
 
+WEAR_M, WORN = 40.0, 0.4  # paint is told by the line's look within so far, if at least so good
 HOLE_M = 10.5  # a longer stretch without paint is no dash's gap
 
 EDGE_SLOPE = 0.2  # the pavement's edge moves sideways at most this much per metre
@@ -446,7 +448,10 @@ def _follow(t, r, colour, rows, node, off, seen) -> Track | None:
     top = float(np.percentile(h, 90))
     if top < 0.03:
         return None
-    paint = h > max(0.4 * top, 0.015)
+    # (a line is more worn at one end than at the other: up to the lights, on new asphalt)
+    size = min(int(WEAR_M / ROW_M), len(h)) | 1
+    here = np.maximum(percentile_filter(h, 90, size=size, mode="nearest"), WORN * top)
+    paint = h > np.maximum(0.4 * here, 0.015)
     paint = median_filter(paint.astype(np.uint8), size=3, mode="nearest").astype(bool)
     on = np.flatnonzero(paint)
     if len(on) < 4:
