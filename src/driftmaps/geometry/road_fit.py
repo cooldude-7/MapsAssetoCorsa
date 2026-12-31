@@ -1545,18 +1545,21 @@ def merge_lines(rule: Sequence[PaintLine], fit: RoadFit | None) -> list[PaintLin
 def _steady_beyond(gap: np.ndarray, bare: np.ndarray, s: np.ndarray) -> np.ndarray:
     """(N,) where the scanned curb runs beside the `bare` edge at one distance `gap` (NaN: no
     curb seen) all along: then it is the road's edge."""
-    n = int(STEADY_WINDOW_M / max(float(s[1] - s[0]), 1e-6)) | 1
-    pad = np.full(n // 2, np.nan)
-    at = np.where(bare, gap, np.nan)
-    near = np.lib.stride_tricks.sliding_window_view(np.concatenate([pad, at, pad]), n)
-    many = np.convolve(bare.astype(float), np.ones(n), "same")
     out = np.zeros(len(gap), bool)
+    rows = np.flatnonzero(bare)
+    if len(rows) < 2:
+        return out
+    n = min(int(STEADY_WINDOW_M / max(float(s[1] - s[0]), 1e-6)), len(rows))
+    near = np.lib.stride_tricks.sliding_window_view(gap[rows], n)
     some = np.isfinite(near).any(axis=1)
+    steady = np.zeros(len(near), bool)
     if some.any():
         middle = np.nanmedian(near[some], axis=1)
         with np.errstate(invalid="ignore"):
             like = np.abs(near[some] - middle[:, None]) < STEADY_M
-        out[some] = like.sum(axis=1) > STEADY_SHARE * many[some]
+        steady[some] = like.mean(axis=1) > STEADY_SHARE
+    # (at the ends of the stretch: the last whole window)
+    out[rows] = steady[np.clip(np.arange(len(rows)) - n // 2, 0, len(steady) - 1)]
     return out
 
 
