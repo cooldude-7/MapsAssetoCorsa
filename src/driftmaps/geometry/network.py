@@ -110,6 +110,7 @@ from driftmaps.geometry.streetscape import (
     section_offsets,
     section_width,
 )
+from driftmaps.geometry.surface_check import TriangleField
 from driftmaps.rows import unique_rows
 
 __all__ = [
@@ -4237,8 +4238,18 @@ def build_driveways(
     shapely.prepare(section)
     stencil = np.array([[0, 0], [1.5, 0], [-1.5, 0], [0, 1.5], [0, -1.5]], np.float64)
 
-    gravel = net.polygons.get("gravel", shapely.Polygon()).difference(section.buffer(1.0))
+    gravel = _open_gravel(net.polygons.get("gravel", shapely.Polygon()), section)
     shapely.prepare(gravel)
+    bed = [p.mesh for p in net.pieces if p.name.startswith("1GRAVEL")]
+    bed = merge(bed) if bed else None
+    bed = TriangleField(bed.positions, bed.triangles) if bed is not None else None
+
+    def laid(xz: np.ndarray) -> np.ndarray:
+        """The gravel as it is built (its triangles are coarser than the ground); NaN beside it."""
+        xz = np.asarray(xz, np.float64).reshape(-1, 2)
+        if bed is None:
+            return np.full(len(xz), np.nan)
+        return bed.heights(xz, np.asarray(ground(xz), np.float64), 0.6, 0.6)
 
     def clear_of_road(xz: np.ndarray) -> np.ndarray:
         """0 over a road's shoulder (the road's own height there), 1 from 1 m beside it."""
@@ -4250,8 +4261,10 @@ def build_driveways(
             d = np.minimum(d, shapely.distance(gravel, shapely.points(xz)))
         # ... but behind a curbed road's sidewalk the sidewalk's, 0.2 m above the road: the
         # driveway began in a dip that deep, with the ground standing over it.
-        return np.where(shapely.dwithin(section, shapely.points(xz), 1.0), 1.0,
-                        _smoothstep(d / 1.0))  # fmt: skip
+        by_walk = shapely.dwithin(section, shapely.points(xz), 1.0)
+        if not gravel.is_empty:  # (where the sidewalk ends and the shoulder begins, the gravel's)
+            by_walk &= ~shapely.dwithin(gravel, shapely.points(xz), 1e-6)
+        return np.where(by_walk, 1.0, _smoothstep(d / 1.0))
 
     def height(xz: np.ndarray) -> np.ndarray:
         xz = np.asarray(xz, np.float64).reshape(-1, 2)
@@ -4262,7 +4275,8 @@ def build_driveways(
         g = np.maximum(g0, np.nanmax(around.reshape(len(xz), -1), axis=1))
         w = clear_of_road(xz)
         lift = DRIVEWAY_SHOULDER_LIFT_M + (DRIVEWAY_LIFT_M - DRIVEWAY_SHOULDER_LIFT_M) * w
-        return g0 + (g - g0) * w + lift
+        g0 = np.where(w < 1.0, np.fmax(g0, laid(xz)), g0)
+        return g0 + (np.maximum(g, g0) - g0) * w + lift
 
     batch = Batcher(options.batch_m)
     sh_l = _quads(left_outer, route_left)
@@ -4279,14 +4293,16 @@ def build_driveways(
     # What lies on a gravel shoulder is a piece of its own, bent where the shoulder ends: one
     # piece across that edge hung up to 0.3 m over the gravel.
     pieces = []
-    for d in res.driveways:
-        over = d.polygon.intersection(gravel)
-        for part in (over, d.polygon.difference(over)) if over.area > 0.05 else (d.polygon,):
+    for d, own in zip(res.driveways, _each_once(res.driveways), strict=True):
+        over = own.intersection(gravel)
+        for part in (over, own.difference(over)) if over.area > 0.05 else (own,):
             if not (part := _union(_polygons(part, 0.01))).is_empty:
                 pieces.append((d, part))
     paved = mesh_polygons([p for _, p in pieces], height, cell_m=3.0, seg_m=3.0,
                           uv_tile_m=[2.0 if d.rural else 4.0 for d, _ in pieces])  # fmt: skip
-    for (d, _), mesh in zip(pieces, _over_ground(paved, ground, clear_of_road), strict=True):
+    paved = _over_ground(paved, ground, clear_of_road)
+    paved = _over_ground(paved, laid, lambda xz: np.ones(len(xz)))
+    for (d, _), mesh in zip(pieces, paved, strict=True):
         batch.add("gravel" if d.rural else "asphalt", mesh)
     for d in res.driveways:
         poly = d.polygon
@@ -4351,6 +4367,32 @@ def build_driveways(
     if mouths and net.urban_bands:
         net.urban_pieces, _ = urban_section_meshes(net, _union(mouths), options)
     return res
+
+
+def _open_gravel(gravel: shapely.Geometry, section: shapely.Geometry) -> shapely.Geometry:
+    """The gravel a driveway lies on: all of it but the slivers left along a sidewalk."""
+    if gravel.is_empty or section.is_empty:
+        return gravel
+    return _union([p for p in _polygons(gravel.difference(section), 0.05)
+                   if not p.buffer(-0.2).is_empty])  # fmt: skip
+
+
+def _each_once(drives: Sequence[Driveway]) -> list[shapely.Geometry]:
+    """What to build of each driveway: where two overlap only one of them, the paved one before
+    gravel and the mapped one before a guess. Both in the same place flicker."""
+    out = [d.polygon for d in drives]
+    first = sorted(range(len(drives)),
+                   key=lambda i: (drives[i].rural, drives[i].source != "osm", i))  # fmt: skip
+    rank = {i: k for k, i in enumerate(first)}
+    a, b = shapely.STRtree(out).query(out, predicate="intersects") if out else ((), ())
+    over: dict[int, list[int]] = defaultdict(list)
+    for i, j in zip(a, b, strict=True):
+        if rank[int(j)] < rank[int(i)]:
+            over[int(i)].append(int(j))
+    for i, others in over.items():
+        out[i] = _union(_polygons(
+            drives[i].polygon.difference(_union([drives[j].polygon for j in others])), 0.05))
+    return out
 
 
 def _over_ground(

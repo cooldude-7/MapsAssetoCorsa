@@ -56,17 +56,18 @@ class Ctx:
         xz = [(i.position[0], i.position[2]) for i in self.items]
         return np.array(xz, np.float64).reshape(-1, 2)
 
-    def pick(self, pattern: str, up_only: bool = True):
+    def pick(self, pattern: str, up_only: bool = True, min_up: float = 0.5):
         """`surf.pick`, kept: several checks look at the same surfaces."""
-        key = ("pick", pattern, up_only)
+        key = ("pick", pattern, up_only, min_up)
         if key not in self._kept:
-            self._kept[key] = surf.pick(self.tris, pattern, up_only)
+            self._kept[key] = surf.pick(self.tris, pattern, up_only, min_up)
         return self._kept[key]
 
-    def locator(self, pattern: str, up_only: bool = True, cell: float = 2.0) -> surf.Locator:
-        key = ("locator", pattern, up_only, cell)
+    def locator(self, pattern: str, up_only: bool = True, cell: float = 2.0,
+                min_up: float = 0.5) -> surf.Locator:  # fmt: skip
+        key = ("locator", pattern, up_only, cell, min_up)
         if key not in self._kept:
-            self._kept[key] = surf.Locator(self.pick(pattern, up_only)[0], cell=cell)
+            self._kept[key] = surf.Locator(self.pick(pattern, up_only, min_up)[0], cell=cell)
         return self._kept[key]
 
     def where(self, xz) -> dict:

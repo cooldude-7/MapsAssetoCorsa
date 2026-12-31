@@ -13,6 +13,7 @@ import shapely
 
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.router import Route, RouteEdge, SnappedPin, route_continuations
+from driftmaps.geometry.barriers import ScenePiece
 from driftmaps.geometry.network import (
     CORNER_RADIUS_M,
     CentreLine,
@@ -431,6 +432,42 @@ def test_a_driveway_lies_on_the_gravel_it_crosses(t_junction):
     assert len(over) and np.abs(over[:, 1] - slope(over[:, [0, 2]])).max() < 0.03
     far = p.reshape(-1, 3)[p.reshape(-1, 3)[:, 2] < -10]
     assert (far[:, 1] > slope(far[:, [0, 2]]) + 0.05).all()
+
+
+def test_a_driveway_lies_over_the_gravel_as_built(t_junction):
+    """The gravel's triangles are coarser than the ground: it came through the asphalt. Also
+    right beside the end of a sidewalk, where the driveway stood 0.2 m over it."""
+    _, net = t_junction
+    wide = shapely.box(55, -7.5, 85, -4.0)
+    built = mesh_polygon(wide, lambda xz: np.full(len(xz), 0.05), cell_m=6.0, seg_m=4.0)
+    walk = shapely.box(55, -9.5, 66.5, -7.5)
+    net = dataclasses.replace(net, polygons={**net.polygons, "gravel": wide},
+                              urban_bands={"walk": walk},
+                              pieces=[ScenePiece("1GRAVEL_net000", "gravel", built)])  # fmt: skip
+    house = shapely.Polygon([(60, -40), (75, -40), (75, -30), (60, -30)])
+
+    def ground(xz):  # the sidewalk lies 0.2 m higher
+        return np.where(shapely.contains_xy(walk, *np.asarray(xz)[:, :2].T), 0.2, 0.0)
+
+    res = build_driveways(net, [(house, "house")], ground, OPTS)
+    p = np.concatenate([q.mesh.positions[q.mesh.triangles] for q in res.pieces])
+    mid = p.mean(axis=1)
+    over = mid[shapely.contains_xy(wide, mid[:, 0], mid[:, 2])][:, 1]
+    assert len(over) and over.min() > 0.05 + 0.005 and over.max() < 0.05 + 0.03
+
+
+def test_two_driveways_never_lie_in_each_other(t_junction):
+    _, net = t_junction
+    xz = [[(60, -4), (60, -30)], [(63, -4), (63, -30)]]
+    ways = [NetWay(90 + i, (), np.array(p, float), {"highway": "service", "service": "driveway"})
+            for i, p in enumerate(xz)]  # fmt: skip
+    res = build_driveways(dataclasses.replace(net, driveway_ways=ways), [], flat, OPTS)
+    a, b = (d.polygon for d in res.driveways)
+    assert a.intersection(b).area > 5.0
+    p = np.concatenate([q.mesh.positions[q.mesh.triangles] for q in res.pieces])[:, :, [0, 2]]
+    u, v = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
+    built = 0.5 * np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]).sum()
+    assert built == pytest.approx(a.union(b).area, abs=0.2)
 
 
 def test_no_ground_comes_through_a_driveway():
