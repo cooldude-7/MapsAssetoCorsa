@@ -924,6 +924,8 @@ class RoadNetwork:
     # on across the route at a junction.
     turn_lines: list[shapely.Geometry] = field(default_factory=list, repr=False)
     turn_paint: list[shapely.Geometry] = field(default_factory=list, repr=False)
+    # The left-turn arrows the photo shows beside medians: (tail, driven way), XZ.
+    photo_arrows: list[tuple[np.ndarray, np.ndarray]] = field(default_factory=list, repr=False)
     island_walls: list[np.ndarray] = field(default_factory=list)  # closed (K, 2) rings
     edge_points: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
     height: HeightField | None = None
@@ -1732,7 +1734,7 @@ def build_network(
         islands=_union([*(isl for p in rb_parts for isl, _ in p.islands), *loop_islands]),
         connectors=connectors, photo=photo_roads, bay_paint=bay_paint,
         carriage=carriage, rings=_union([p.pavement for p in rb_parts]),
-        road_lines=road_lines, turn_lines=net.turn_lines,
+        road_lines=road_lines, turn_lines=net.turn_lines, photo_arrows=net.photo_arrows,
     )  # fmt: skip
     painted = _union([p for p, kind in medians if kind == "paved"]).buffer(0.06)
     medians = [(p, kind) for p, kind in medians if kind != "paved"]
@@ -1992,7 +1994,7 @@ def build_network(
                 corners = [j.fillets for j in junctions if j.node in x.nodes]
                 pave = _union([*(lg.poly for lg in arm.legs), nose_fill, *corners])
                 stop_paint += _beside(ix.stop_line_polygons(arm, right_hand, pave, painted), other)
-        stop_paint += _side_arrows(x)
+        stop_paint += _side_arrows(x, net.photo_arrows)
     if options.stop_bars:
         stop_paint += bay_paint
     others_for_lines = _union(
@@ -2220,6 +2222,7 @@ def _medians(
     bay_paint: list[shapely.Geometry] | None = None,
     road_lines: shapely.Geometry | None = None,
     turn_lines: list[shapely.Geometry] | None = None,
+    photo_arrows: list | None = None,
 ) -> list[tuple[shapely.Polygon, str]]:
     """(median polygon, `divided.median_kind`) between every pair of carriageways of a divided
     road: the route's one-way stretches and the one-way side roads (`geometry.divided`).
@@ -2276,7 +2279,7 @@ def _medians(
             + [(k, q) for k, q, h in zip(of_key, asphalt_q, hidden, strict=False) if not h],
             [] if bay_paint is None else bay_paint,
             road_lines, [] if turn_lines is None else turn_lines,
-            _union(list(asphalt_q[_seg_any(model.bridge, len(asphalt_q))])),
+            _union(list(asphalt_q[_seg_any(model.bridge, len(asphalt_q))])), photo_arrows,
         )  # fmt: skip
         strips = strips.difference(known)
     if strips.is_empty:
@@ -2310,6 +2313,7 @@ def _real_medians(
     road_lines: shapely.Geometry | None = None,
     turn_lines: list[shapely.Geometry] | None = None,
     bridge: shapely.Geometry | None = None,
+    photo_arrows: list | None = None,
 ) -> tuple[list[tuple[shapely.Polygon, str]], shapely.Geometry]:
     """(medians as the photo shows them, the ground they were looked for on). The rest of that
     ground is "paved". A real median may lie on the two roads' own asphalt, which the map has a
@@ -2355,7 +2359,8 @@ def _real_medians(
                     out.append((p, kind))
             real.append(whole)
         known.append(ground)
-        paint += _bay_paint(st, read, cws, crossing, road_lines, turn_lines, bridge)
+        paint += _bay_paint(st, read, cws, crossing, road_lines, turn_lines, bridge,
+                           photo.brightness, photo_arrows)  # fmt: skip
     if not known:
         return [], shapely.Polygon()
     ground, kept = _union(known), _union(real)
@@ -2375,6 +2380,7 @@ BAY_SOLID_M = 45.0  # its line where the photo shows none: solid this far back, 
 BAY_DASH_M = (3.0, 3.0)
 BAY_EASE_ROWS = 21
 BAY_BRIDGE_M = 10.0
+BAY_INSIDE_M = 4.4  # a turn lane may lie this far under its road's own asphalt
 
 
 def _white_lines(roads: Sequence[tuple[RoadModel, Sequence[PaintLine]]]) -> shapely.Geometry:
@@ -2400,11 +2406,15 @@ ROAD_LINE_SHARE = 0.7  # a road line beside this much of a turn lane is that lan
 def _bay_paint(
     st, read, cws, crossing: shapely.Geometry, road_lines: shapely.Geometry | None = None,
     turn_lines: list[shapely.Geometry] | None = None, bridge: shapely.Geometry | None = None,
+    look: Callable[[np.ndarray], np.ndarray] | None = None, photo_arrows: list | None = None,
 ) -> list[shapely.Geometry]:  # fmt: skip
     """The white line between a left-turn lane beside the real median (`divided.Strip`,
     `median_photo.MedianRead`) and its road's through lanes, and the lane's arrows. No second
     line where the road has it already (`road_lines`); the lines painted here go to
-    `turn_lines`. A strip that leads onto the route's `bridge` is no turn lane."""
+    `turn_lines`. A strip that leads onto the route's `bridge` is no turn lane. The arrows lie
+    where the photo shows them (`look`: its brightness at points; they go to `photo_arrows`), else
+    by the rule; a lane that lies partly on its road's asphalt, left of the road's outermost line,
+    only has those in the photo."""
     lines: list[shapely.Geometry] = []
     arrows: list[shapely.Geometry] = []
     # (Two pairs of carriageways can hold one bay: the next one's lines stop at the last one's.)
@@ -2433,6 +2443,14 @@ def _bay_paint(
         _, k = cKDTree(cw.xz).query(st.mid)
         # The lane is on its drivers' left, where the median is, whatever way the rows run.
         ahead = float(np.sign(np.median(np.einsum("ij,ij->i", cw.travel[k], along)))) or 1.0
+
+        # The turn lane's middle, also where it lies on its road's asphalt, left of its lines.
+        middle = np.full(len(width), np.nan)
+        if look is not None:
+            whole = width + _line_inside(st, sign, edge, width, road_lines)
+            whole[whole > BAY_BUFFER_M] = np.nan
+            middle = inner + sign * whole / 2.0
+        bays: list[tuple[int, int]] = []
         for i0, i1 in _runs((width >= BAY_MIN_M) & (width <= BAY_MAX_M)):
             if i1 - i0 < BAY_LEN_M:
                 continue
@@ -2440,8 +2458,10 @@ def _bay_paint(
             if bridge is not None and shapely.dwithin(
                 bridge, shapely.Point(st.mid[end]), st.gap[end] / 2.0 + BAY_BRIDGE_M
             ):
+                middle[i0 : i1 + 1] = np.nan
                 continue
             rows = np.arange(i0, i1 + 1)
+            middle[rows] = np.nan
             at, solid = median_photo.line_beside(read, edge, i0, i1)
             at = _box(at, BAY_EASE_ROWS)  # (the road's edge has steps, its line has none)
             back = (i1 - rows) if ahead > 0 else (rows - i0)  # metres before the lane's end
@@ -2470,18 +2490,58 @@ def _bay_paint(
                     lines.append(dash.buffer(BAY_LINE_M / 2, cap_style="flat"))
             if np.mean(shapely.contains_xy(done, line[:, 0], line[:, 1])) > 0.7:
                 continue  # (its arrows too)
+            middle[rows] = inner[rows] + sign * lane / 2.0
+            bays.append((i0, i1))
+        seen: list[int] = []  # the rows the tails of the photo's arrows are in
+        for i0, i1 in _runs(np.isfinite(middle)) if look is not None else ():
+            if i1 - i0 < BAY_LEN_M:
+                continue
+            middle[i0 : i1 + 1] = _box(middle[i0 : i1 + 1], 9)
+            lane = st.mid[i0 : i1 + 1] + st.left[i0 : i1 + 1] * middle[i0 : i1 + 1, None]
+            tails = [i0 + int(round(r - 0.5 * ahead * ix.ARROW_LEN_M))
+                     for r in median_photo.left_arrows(look, lane, ahead)]  # fmt: skip
+            seen += [r for r in tails if i0 <= r <= i1]
+        ruled = []
+        for i0, i1 in bays:
             for d in (ix.ARROW_SETBACK_M, ix.ARROW_SETBACK_M + ix.ARROW_REPEAT_M):
                 tail = d + ix.ARROW_LEN_M
                 if tail > i1 - i0 - 4.0:
                     break
                 r = i1 - int(round(tail)) if ahead > 0 else i0 + int(round(tail))
-                mid = inner[r] + sign * lane[r - i0] / 2.0
-                arrows += ix.arrow_polygons(
-                    "left", st.mid[r] + st.left[r] * mid, along[r] * ahead
-                )  # fmt: skip
+                if all(abs(r - q) >= ix.ARROW_APART_M for q in seen):
+                    ruled.append(r)
+        for r in seen + ruled:
+            base = st.mid[r] + st.left[r] * middle[r]
+            if photo_arrows is not None:  # another pair of carriageways can hold this lane too
+                if ix.arrow_seen(photo_arrows, base, along[r] * ahead,
+                                 along=8.0 if r in seen else ix.ARROW_APART_M):  # fmt: skip
+                    continue
+                if r in seen:
+                    photo_arrows.append((base, along[r] * ahead))
+            arrows += ix.arrow_polygons("left", base, along[r] * ahead)
     gone = _union([crossing, done])
     out = [g.difference(gone) for g in lines] + [g.difference(crossing) for g in arrows]
     return [g for g in out if not g.is_empty]
+
+
+def _line_inside(
+    st, sign: float, edge: np.ndarray, width: np.ndarray, road_lines: shapely.Geometry | None
+) -> np.ndarray:
+    """(N,) how far inside a road's edge along the median (`edge`: offsets in the strip, `width`:
+    from there to the median) the first of its white lines runs that leaves room for a lane; NaN
+    where none does within `BAY_INSIDE_M`."""
+    out = np.full(len(edge), np.nan)
+    if road_lines is None or road_lines.is_empty:
+        return out
+    for d in np.arange(BAY_INSIDE_M, -0.01, -0.2):
+        at = shapely.points(st.mid + st.left * (edge + sign * d)[:, None])
+        out = np.where(shapely.dwithin(road_lines, at, 0.15) & (width + d >= BAY_MIN_M), d, out)
+    have = np.isfinite(out) & (width > -1.0)
+    if have.sum() < 2:
+        return np.full(len(edge), np.nan)
+    rows = np.arange(len(out))
+    near = _box(have.astype(float), 2 * int(sum(BAY_DASH_M)) + 1) > 1e-6
+    return np.where(near, np.interp(rows, rows[have], out[have]), np.nan)
 
 
 def _cut_noses(
@@ -3404,8 +3464,9 @@ def _intersection_lines(
         centre_off.append((min(s_in), max(s_in)))
 
 
-def _side_arrows(x: Intersection) -> list[shapely.Geometry]:
-    """Turn arrows on the side roads' arriving lanes (`turn:lanes`), as on the route."""
+def _side_arrows(x: Intersection, seen: Sequence = ()) -> list[shapely.Geometry]:
+    """Turn arrows on the side roads' arriving lanes (`turn:lanes`), as on the route; `seen`: the
+    left-turn arrows painted already, where the photo shows them."""
     from driftmaps.geometry.furniture import arrow_kind
 
     out = []
@@ -3429,6 +3490,8 @@ def _side_arrows(x: Intersection) -> list[shapely.Geometry]:
             p, t, n = lg.at(d0)
             for turn, c in zip(turns, centres, strict=True):
                 kind = arrow_kind(turn)
+                if kind == "arrow:left" and ix.arrow_seen(seen, p + n * c, -t):
+                    continue
                 if kind and np.isfinite(c):
                     out += ix.arrow_polygons(kind.split(":")[1], p + n * c, -t)
             d1 = d0 + ix.ARROW_REPEAT_M  # as on the route (`furniture._Planner.arrows`)
@@ -3444,6 +3507,8 @@ def _side_arrows(x: Intersection) -> list[shapely.Geometry]:
             p, t, n = lg.at(d1)
             for turn, c in zip(turns, centres, strict=True):
                 kind = arrow_kind(turn)
+                if kind == "arrow:left" and ix.arrow_seen(seen, p + n * c, -t):
+                    continue
                 if kind in ("arrow:left", "arrow:right") and np.isfinite(c):
                     out += ix.arrow_polygons(kind.split(":")[1], p + n * c, -t)
     return out

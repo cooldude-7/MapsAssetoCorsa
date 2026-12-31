@@ -245,6 +245,18 @@ def test_no_exit_at_a_dead_end_street_and_mapillary_dead_end_wins():
     assert not _of(plan, SIGN_NO_EXIT)
 
 
+def test_no_exit_stands_beside_a_driveway_not_on_it():
+    dead = _side(0, NORTH, {"highway": "residential", "name": "Court Lane"}, end=("end", 99))
+    net = _net([dead], [Junction(2, np.array([500.0, 0.0]), 500.0, [(0, "start")])])
+    x, _, z = _of(_plan(net)[0], SIGN_NO_EXIT)[0].position
+    net.driveway_area = shapely.box(503.0, z - 1.5, 530.0, z + 2.0)
+    net.urban_base, net.polygons = net.paved, {"asphalt": shapely.Polygon()}
+    it = _of(_plan(net)[0], SIGN_NO_EXIT)[0]
+    at = shapely.Point(it.position[0], it.position[2])
+    assert net.driveway_area.distance(at) > 0.5
+    assert abs(it.position[0] - x) < 0.1 and abs(it.position[2] - z) < 4.0  # along the street
+
+
 def test_keep_right_on_both_noses_of_a_median():
     med = shapely.box(300.0, 6.0, 420.0, 9.0)  # a 3 m median beside the route (off its asphalt)
     plan, surface = _plan(_net([], [], medians=[med]))

@@ -653,8 +653,8 @@ def _measured_near(it: StreetItem, existing: Sequence[StreetItem], group, radius
 
 
 def _beside_driveways(it: StreetItem, net, existing: Sequence[StreetItem]):
-    """The position of a street name post, off a driveway close to the corner; one that hangs
-    on a stop or yield sign stays there."""
+    """The position of a sign's post, off a driveway it would stand on; one that hangs on a stop
+    or yield sign stays there."""
     x, y, z = it.position
     lanes = getattr(net, "driveway_area", None)
     if not on_driveway((x, z), lanes):
@@ -709,15 +709,16 @@ def standard_signs(
         kept.append(it)
     kept = [it for it in kept if not (it.ref in gone and it.kind.startswith(SIGN_ADVISORY))]
     out = clear(kept)
-    # Blades of one post stay together (clearance moves each item on its own).
-    first: dict[str, tuple[float, float, float]] = {}
+    # Blades of one post stay together (clearance moves each item on its own), and a sign with
+    # its tab where a driveway makes it move.
+    first: dict[object, tuple[float, float, float]] = {}
     snapped = []
     for it in out:
-        if it.kind == SIGN_STREET_NAME:
-            if it.ref not in first:
-                first[it.ref] = _beside_driveways(it, net, existing)
-            pos = first[it.ref]
-            it = dataclasses.replace(it, position=pos)
+        post = it.ref if it.kind == SIGN_STREET_NAME else tuple(np.round(it.position, 1))
+        if post not in first:
+            first[post] = _beside_driveways(it, net, existing)
+        if it.kind == SIGN_STREET_NAME or first[post] != it.position:
+            it = dataclasses.replace(it, position=first[post])
         snapped.append(it)
     for it in snapped:
         stats[group(it.kind) if it.kind.startswith(SIGN_ADVISORY) else it.kind] += 1

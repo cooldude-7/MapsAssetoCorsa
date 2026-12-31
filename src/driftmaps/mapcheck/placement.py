@@ -7,6 +7,7 @@ import numpy as np
 import shapely
 from shapely import STRtree
 
+from driftmaps.geometry.roadside_fences import ALONE_CUT_M
 from driftmaps.mapcheck.context import Ctx
 
 IN_DRIVEWAY_M = 0.3  # this far inside it; a light on its very edge is fine
@@ -72,7 +73,8 @@ def _angle_at(a: shapely.LineString, b: shapely.LineString, p: shapely.Point) ->
 def fences(ctx: Ctx) -> dict[str, list[dict]]:
     """Fences that run through each other, and pieces that touch no fence and no building. Four
     back yards meet in one point: there two fences cross rightly, at about a right angle. A hedge
-    or a long fence (`PIECE_M`) may stand alone: along a lawn, a field, a site."""
+    or a long fence (`PIECE_M`) may stand alone: along a lawn, a field, a site; a measured one
+    may be shorter where a sidewalk or a driveway cut it (`roadside_fences.ALONE_CUT_M`)."""
     plan = ctx.sc.roadside.plan if ctx.sc.roadside is not None else None
     built = [f for f in plan.fences if len(f.xz) > 1] if plan is not None else []
     if not built:
@@ -98,7 +100,9 @@ def fences(ctx: Ctx) -> dict[str, list[dict]]:
         walls = STRtree([b.polygon for b in ctx.sc.buildings])
         ends = shapely.points(np.array([f.xz[k, :2] for f in built for k in (0, -1)], np.float64))
         joined[walls.query(ends, predicate="dwithin", distance=WALL_TOUCH_M)[0] // 2] = True
-    piece = np.array([f.kind != "hedge" for f in built]) & (shapely.length(lines) < PIECE_M)
+    piece = np.array([f.kind != "hedge" for f in built]) & (
+        shapely.length(lines) < [ALONE_CUT_M if f.source == "lidar" else PIECE_M for f in built]
+    )
     for i in np.flatnonzero(~joined & piece):
         hits["fence_alone"].append(
             {**ctx.where(lines[i].interpolate(0.5, normalized=True).coords[0]),

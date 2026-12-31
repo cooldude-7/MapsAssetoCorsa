@@ -396,8 +396,9 @@ def plan_junction(
         left = (far.across[1] if far is not None else -leg.across[0]) + POLE_SETBACK_M
         seen = lanes[0] + left <= FAR_LEFT_M
         spot = _median_spot(far)
-        if spot is not None:  # its nose starts behind the far crosswalk
-            spot = c + t * max(a, (far.crosswalk or 0.0) + 3.0) + r * spot
+        if spot is not None:  # its nose starts behind the far crosswalk, where that road runs
+            on = _unit(far.direction)
+            spot = c + on * max(a, (far.crosswalk or 0.0) + 3.0) + _right(on) * spot
         second.append((pole, leg, spot, c + t * a - r * left if seen else pole.xz))
         nearest[id(pole)] = (-math.inf if leg.crosswalk is None
                              else NEAREST_M - leg.crosswalk - STOP_BEHIND_M)  # fmt: skip

@@ -490,3 +490,15 @@ def test_both_heads_hang_on_the_arm_at_a_very_wide_corner():
     a, b = (along for along, _ in pole.arm_heads(pole.xz))
     assert abs(a - b) == pytest.approx(fu.HEADS_APART_M, abs=0.1)
     assert not fu._second_on_arm(_right_pole())  # an ordinary corner
+
+
+def test_the_far_median_head_stands_where_the_road_beyond_runs():
+    """The road bends 10 degrees at the junction: its median is not straight ahead."""
+    legs = _wide()
+    a = np.radians(10.0)
+    legs[1].direction, legs[1].crosswalk = np.array([np.cos(a), np.sin(a)]), 12.0
+    poles, _ = plan_junction(7, np.zeros(2), legs)
+    pole = next(p for p in poles if p.median and np.allclose(p.axis, (1.0, 0.0)))
+    on = legs[1].direction
+    assert float(pole.xz @ on) >= 15.0  # behind its crosswalk
+    assert abs(float(pole.xz @ [-on[1], on[0]]) - 1.0) < 0.05  # 1 m from the median's right edge

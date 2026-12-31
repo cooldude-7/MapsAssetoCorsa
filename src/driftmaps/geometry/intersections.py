@@ -1005,6 +1005,25 @@ def arrow_pieces(turn: str) -> list[np.ndarray]:
     return out
 
 
+ARROW_APART_M = 24.0  # no arrow by the rule this near one the photo shows in the same lane
+
+
+def arrow_seen(
+    seen: Sequence[tuple[np.ndarray, np.ndarray]], at, ahead, *,
+    right: float = 2.0, left: float = 2.0, along: float = ARROW_APART_M,
+) -> bool:  # fmt: skip
+    """Whether one of the arrows the photo shows (`seen`: their tails and the way they are
+    driven, unit XZ) is the one drawn at `at` for drivers going `ahead`: in the same lane, or up
+    to `right` / `left` metres beside it."""
+    ahead = np.asarray(ahead, float)
+    for tail, way in seen:
+        d = np.asarray(tail, float) - np.asarray(at, float)
+        off = float(d[0] * ahead[1] - d[1] * ahead[0])  # + left (Z is south)
+        if float(way @ ahead) > 0.7 and abs(float(d @ ahead)) < along and -right < off < left:
+            return True
+    return False
+
+
 def arrow_polygons(turn: str, base: np.ndarray, ahead: np.ndarray) -> list[shapely.Polygon]:
     """A lane-use arrow (`furniture.marking_meshes` draws the same on the route) from its tail
     at `base`, pointing `ahead` (unit XZ, the direction of travel): `turn` "left",

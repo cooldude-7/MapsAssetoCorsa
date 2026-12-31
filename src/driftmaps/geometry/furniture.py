@@ -94,6 +94,7 @@ from driftmaps.geometry.intersections import (
     ARROW_REPEAT_M,
     ARROW_SETBACK_M,
     arrow_pieces,
+    arrow_seen,
     seen_turns,
     turn_mids,
 )
@@ -640,6 +641,16 @@ class _Planner:
             if kind in ("arrow:left", "arrow:right") and np.isfinite(c):
                 self.markings.append(Marking(kind, base, c - 0.5, c + 0.5, source, forward))
 
+    def _photographed(self, mk: Marking, seen) -> bool:
+        """Whether the network has painted the left arrow `mk` where the photo shows it (`seen`:
+        `RoadNetwork.photo_arrows`). A Mapillary one is metres off: maybe in the next lane."""
+        if mk.kind != "arrow:left":
+            return False
+        d = 1.0 if mk.forward else -1.0
+        at = self.frame.point(mk.s, 0.5 * (mk.l0 + mk.l1))
+        rough = dict(left=5.0, along=45.0) if mk.source == "mapillary" else {}
+        return arrow_seen(seen, at, d * np.asarray(self.frame.at(mk.s)[1]), **rough)
+
     def _speed_at(self, s: float) -> int | None:
         return parse_speed(self._tags_at(s).get("maxspeed"))
 
@@ -906,6 +917,9 @@ class _Planner:
             return
         tree = cKDTree(np.array(nodes))
         # The same for photographed stop lines and crosswalks: each leg has its own.
+        seen = getattr(net, "photo_arrows", ())
+        if seen:
+            self.markings = [mk for mk in self.markings if not self._photographed(mk, seen)]
         ends = [c["s"] for c in self.plan.controls if c["control"] in ("stop", "signal")]
         self.markings = [mk for mk in self.markings if mk.source != "mapillary"
                          or mk.kind not in ("stop_bar", "zebra")
