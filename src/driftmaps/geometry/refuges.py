@@ -50,6 +50,7 @@ LOOK_M = 0.3
 OFF_STREET = frozenset(
     {"service", "track", "footway", "path", "cycleway", "steps", "pedestrian"}
 )
+PART_WAY = 0.6  # an island ends where it loses this much of its paleness
 LANES_M = 5.0  # what two lanes' middles are apart without an island, at least
 
 
@@ -91,8 +92,20 @@ def read_island(rgbn: np.ndarray) -> list[tuple[int, int, float, float]]:
         at = float(np.median(mid[real]))
         if np.mean(np.abs(mid[real] - at) < 0.7) < 0.75:  # (a car, a shadow's edge)
             continue
-        if np.median(wide[real]) >= BUILT_M[0]:
-            out.append((int(c[0]), int(c[-1]), at, float(np.median(wide[real]))))
+        width = float(np.median(wide[real]))
+        if width < BUILT_M[0]:
+            continue
+        # The asphalt between two painted lines that lead up to an island looks a little paler
+        # than the lanes; the island is much paler (or green).
+        core = np.abs(off - at) < max(0.35, 0.25 * width)
+        pale = np.median(lum[c][:, core], axis=1) / road[c, 0] - 1.0
+        grown = np.median(green[c][:, core], axis=1) > GREEN
+        solid_here = grown | (pale > PART_WAY * np.percentile(pale, 75))
+        solid_here = median_filter(solid_here.astype(np.uint8), 5, mode="nearest") > 0
+        k = np.flatnonzero(solid_here)
+        if len(k) == 0 or (k[-1] - k[0]) * STEP_M < SEEN_M:
+            continue
+        out.append((int(c[k[0]]), int(c[k[-1]]), at, width))
     return out
 
 

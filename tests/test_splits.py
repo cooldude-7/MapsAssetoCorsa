@@ -181,3 +181,15 @@ def test_a_right_turn_lane_leaves_an_island_at_the_corner():
     assert corner_islands(ways, lanes, _Photo(real, (110, 140, 80)))[0][1] == "raised_grass"
     assert corner_islands(ways, lanes, _Photo()) == []
     assert corner_islands(ways[:2], lanes) == []
+
+
+def test_a_painted_taper_is_not_part_of_the_island():
+    """Two yellow lines run up to an island; the asphalt between them is a bit paler."""
+    n, m = 80, 2 * int(REACH_M / COL_M) + 1
+    off = (np.arange(m) - m // 2) * COL_M
+    px = np.full((n, m, 3), (112.0, 110.0, 106.0))
+    px[:, np.abs(off) < 1.4] = (125.0, 123.0, 117.0)
+    island = np.ix_(np.arange(40, 70), np.flatnonzero(np.abs(off) < 1.4))
+    px[island] = (152.0, 150.0, 143.0)
+    ((a, b, at, wide),) = read_island(px)
+    assert abs(a - 40) <= 3 and abs(b - 69) <= 3 and abs(at) < 0.2 and 2.2 < wide < 3.2
