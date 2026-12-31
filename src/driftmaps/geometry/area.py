@@ -298,6 +298,9 @@ class AreaBuild:
             by_model.setdefault(id(m), (m, []))[1].append(mk)
         for m, mks in by_model.values():
             for _, mesh in fur.marking_meshes(mks, m, 60.0):
+                if net.height is not None:  # near a junction the street leans to its side
+                    flat = mesh.positions[:, [0, 2]].astype(np.float64)
+                    mesh.positions[:, 1] = net.height(flat) + fur.MARK_LIFT_M
                 c = np.floor(mesh.positions[:, [0, 2]].mean(axis=0) / TILE_M).astype(int)
                 cells[(int(c[0]), int(c[1]))].append(mesh)
         for k, key in enumerate(sorted(cells)):

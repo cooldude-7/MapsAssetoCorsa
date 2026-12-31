@@ -135,7 +135,12 @@ def keep_centre(
     yellow = [(p, _extent(p, s)) for p in lines if p.colour == "yellow"]
     want = np.any([_extent(p, s) for p in centre], axis=0)
     have = np.any([e for _, e in yellow], axis=0) if yellow else np.zeros(len(s) - 1, bool)
-    base = np.mean([p.offset for p in centre], axis=0)
+    middle = np.mean([p.offset for p in centre], axis=0)
+    w = 21  # the rule's own small steps, spread over about 20 m
+    base = middle.copy()
+    for a, b in painted_runs(want, s, 3.0):
+        run = np.pad(middle[a : b + 1], w // 2, mode="edge")
+        base[a : b + 1] = np.convolve(run, np.full(w, 1 / w), "valid")
 
     def beside(at: int, end: int) -> float | None:
         """How far the yellow line nearest to segment `at` lies from the rule's."""
@@ -160,8 +165,8 @@ def keep_centre(
         move = np.interp(s, [s[a], s[b]], [first, last])
         span = np.zeros(len(s) - 1, bool)
         span[a:b] = True
-        new += [dataclasses.replace(p, offset=np.asarray(p.offset) + move, keep=p.keep & span)
-                for p in centre]  # fmt: skip
+        new += [dataclasses.replace(p, offset=np.asarray(p.offset) - middle + base + move,
+                                    keep=p.keep & span) for p in centre]  # fmt: skip
     for y in new:  # what was read as lane lines right beside it is the line itself, or a crack
         close = _extent(y, s)
         for i, p in enumerate(out):

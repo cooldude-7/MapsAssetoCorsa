@@ -287,3 +287,13 @@ def test_a_two_way_road_keeps_its_yellow_line_where_the_photo_shows_none():
     # Nothing is added where the rule has no yellow line (one way, a quiet street, a junction).
     assert len(line_tidy.keep_centre(seen, [], s)) == 2
     assert len(line_tidy.keep_centre(seen, [yellow(0.0, mid < 105)], s)) == 2
+
+
+def test_the_kept_yellow_line_has_no_step_of_the_rule():
+    s = np.arange(0.0, 200.0, 1.0)
+    mid = 0.5 * (s[:-1] + s[1:])
+    off = np.where(s < 60, 0.0, np.where(s < 191, 0.3, -4.0))
+    rule = [PaintLine("yellow", off + d, 0.1, mid < 190, "centre") for d in (-0.12, 0.12)]
+    out = line_tidy.keep_centre([], rule, s)
+    assert len(out) == 2 and np.allclose(out[1].offset - out[0].offset, 0.24)
+    assert np.abs(np.diff(out[0].offset))[out[0].keep].max() < 0.03
