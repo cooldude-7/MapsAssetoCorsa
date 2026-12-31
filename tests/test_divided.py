@@ -122,6 +122,10 @@ def test_network_builds_the_median_and_a_junction_across_both_carriageways():
     keys = {key for key, *_ in [(p.name,) for p in net.pieces]}
     assert any(k.startswith(("1ROAD_curb", "1KERB_curb")) for k in keys)  # the median's curbs
     assert any(k.startswith("1GRASS_isl") for k in keys)  # ... and its grass top
+    white = [p.mesh for p in net.pieces if p.name.startswith("paint_white_net")]
+    mid = np.concatenate([m.positions[m.triangles].mean(axis=1) for m in white])
+    under = shapely.union_all(median).buffer(-0.02)  # no paint hidden under them
+    assert not shapely.contains_xy(under, mid[:, 0], mid[:, 2]).any()
     # No control inside the junction: the connector between the carriageways has no stop.
     assert not any(it.ref == f"junction:{w_nodes[10]}" and it.kind.startswith("sign:stop")
                    and math.hypot(it.xz[0] - 100.0, it.xz[1] + 7.0) < 4.0

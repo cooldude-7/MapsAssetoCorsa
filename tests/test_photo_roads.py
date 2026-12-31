@@ -22,12 +22,16 @@ from driftmaps.geometry.road_fit import (
     _go_on,
     _hold,
     _inherit,
+    _lane_beside,
     _no_stubs,
     _open_out,
     _painted,
     _together,
+    _travelled,
+    _turn_lane,
     _unbuilt,
     _uncrossed,
+    _zones,
     apply_layout,
     fit_road,
     merge_lines,
@@ -563,3 +567,79 @@ def test_no_line_down_the_middle_of_a_lane():
     assert len(out) == 3
     # The two lines of a buffered bike lane beside a lane both stay.
     assert len(_uncrossed([line(3.0), line(-0.4), line(-1.1)])) == 3
+
+
+def test_a_queue_of_cars_between_lane_lines_is_no_building_site():
+    s = np.arange(0.0, 200.0, 0.5)
+    lanes = [line(o, style=2, height=0.12, dash=9.0) for o in (1.8, -1.8)]
+    read = SimpleNamespace(s=s, rough=np.full(len(s), 0.02), tracks=lanes,
+                           outside_left=None, outside_right=None)  # fmt: skip
+    assert not _unbuilt(read).any()
+    read.rough = np.full(len(s), 0.03)  # gravel, whatever is drawn on it
+    assert _unbuilt(read).all()
+
+
+def test_the_faint_line_of_a_centre_turn_lane():
+    clear, faint = line(1.7, colour="yellow", height=0.04), line(-1.7, colour="yellow", height=0.02)
+    assert _turn_lane(faint, [clear, faint])
+    assert not _turn_lane(faint, [faint])  # alone it is a seam
+    dashes = line(-1.7, colour="yellow", style=2, height=0.02)
+    assert not _turn_lane(dashes, [clear, dashes])
+
+
+def test_a_lane_lies_between_the_outer_yellow_line_and_a_hidden_edge():
+    one = np.zeros(ROWS, bool)
+    lines = [line(1.7, colour="yellow"), line(-1.7, colour="yellow"), line(-5.2)]
+    assert _lane_beside(lines, one, -1)[200] == pytest.approx(5.6)
+    assert _lane_beside(lines, one, 1)[200] == pytest.approx(1.7 + 2.55 + 0.4)
+    assert np.isnan(_lane_beside(lines, ~one, 1)).all()  # one-way: yellow is its edge
+
+
+class StreetGround(Ground):
+    """A street with a yellow centre line at z = 6 along x, 12 m wide, in the grass."""
+
+    def __init__(self):
+        def draw(x, z):
+            d = np.abs(z - 6.0)
+            px = np.where((d < 5.5)[:, None], ASPHALT, where(d < 6.0, CONCRETE, GRASS))
+            px = np.where((d < 0.15)[:, None], YELLOW, px)
+            return px + np.random.default_rng(2).normal(0, 2.0, px.shape)
+
+        super().__init__(draw)
+
+    def prefetch(self, xz, res):
+        pass
+
+
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_road_far_beside_the_maps_line_is_found_by_its_yellow_line(taken):
+    x = np.arange(0.0, 300.0, 1.0)
+    xz = np.stack([x, np.zeros(len(x))], axis=1)
+    n, left = len(x), np.tile([0.0, 1.0], (len(x), 1))
+    photo = PhotoRoads(StreetGround())
+    if taken:  # the map has another road there: that is the one the photo shows
+        photo.roads = np.stack([x, np.full(n, 6.0)], axis=1)
+    fit = photo.read(x, xz, left, np.full(n, 4.0), np.ones(n, bool), np.zeros(n),
+                     np.ones(n, bool), ["tertiary"] * n)  # fmt: skip
+    mid = slice(60, 240)
+    if taken:
+        assert np.abs(fit.shift[mid]).max() < 4.5
+    else:
+        assert np.allclose(fit.shift[mid], 6.0, atol=0.5) and fit.measured[mid].all()
+        assert np.allclose(fit.half[mid], 5.5, atol=0.6)
+
+
+def test_a_sidewalks_edge_is_no_lane():
+    n = ROWS
+    s = np.arange(n) * 0.5
+    fit = RoadFit(np.full(n, 4.9), np.zeros(n), np.ones(n, bool), np.ones(n, bool), [])
+    tracks = [line(-0.9, colour="yellow"), line(-7.7), line(-10.7)]
+    _travelled(fit, tracks, s, s, np.zeros(n))
+    assert (fit.n_right == 1).all() and (fit.n_left == 1).all()
+
+
+def test_lanes_go_on_past_the_buffer_of_a_turn_lane():
+    """A left-turn lane, 1.4 m of hatching, three lanes and a bike lane, from the median."""
+    lines = [(3.4, 1), (4.8, 1), (8.3, 2), (11.8, 2), (15.3, 1)]
+    assert _zones(0.0, lines, 17.0) == (4, 15.3)
+    assert _zones(0.0, [(3.4, 1), (4.8, 1)], 6.4) == (1, 3.4)  # a buffered bike lane

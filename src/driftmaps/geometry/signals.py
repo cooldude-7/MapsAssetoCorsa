@@ -226,7 +226,8 @@ class SignalPole:
     the left edge of its approach's lanes (as `heads`, right of its own travel direction);
     `turn` the facings of left-turn heads, on a bracket to the left of the pole; `ped` the
     facings of pedestrian heads, and `buttons` those of push buttons. `go` True: the
-    arm's head shows green. A median pole without room moves to `corner`."""
+    arm's head shows green. A median pole without room moves to `corner`; `boulevard`: it stands
+    on the grass between the curb and the sidewalk (`furniture._fit_poles`)."""
 
     ref: str
     xz: np.ndarray
@@ -245,6 +246,7 @@ class SignalPole:
     median: bool = False
     corner: np.ndarray | None = None
     edge: float | None = None
+    boulevard: bool = False
 
     def arm_heads(self, xz: np.ndarray) -> list[tuple[float, str]]:
         """(distance along the arm, kind) of the arm's heads for a pole at `xz`: over the lane
