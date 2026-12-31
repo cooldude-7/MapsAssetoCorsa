@@ -2548,10 +2548,10 @@ def _open_ends(
             out.append((sr.index, end))
     if not out:
         return shapely.Polygon()
-    # ... but never the curb of the next street
+    # ... but never the curb of the next street (6 cm of its walk, or a ribbon stays beside it)
     rest = [shapely.union_all([route.intersection(g.buffer(section + 1.0)), *(
                 c for i, c in enumerate(carriage)
-                if curbed[i] and i != own and c.distance(g) < section)]).buffer(section + 0.5)
+                if curbed[i] and i != own and c.distance(g) < section)]).buffer(section - 0.06)
             for own, g in out]  # fmt: skip
     cut = _union([g.difference(r) for (_, g), r in zip(out, rest, strict=True)])
     # without strips that would only slit the gutter
