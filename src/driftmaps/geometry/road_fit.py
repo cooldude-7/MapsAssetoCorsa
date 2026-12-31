@@ -73,6 +73,9 @@ PINNED = 100.0
 VERGE_LINE_M, VERGE_PAVED_M = 0.12, 0.35  # to the edge line's middle; from there to the edge
 VERGE_LINE_LONG_M = 15.0
 VERGE_CURB_M = 0.9
+# What the scan has beyond a road's bare edge is a curb (with a parking lane before it) where
+# this share of it lies at one distance, within so much, over so many metres; a ditch does not.
+STEADY_SHARE, STEADY_M, STEADY_WINDOW_M = 0.27, 0.35, 70.0
 BIKE_ROOM_M = 1.9  # a curb this near the edge line: a gutter or a bike lane between them
 AGAIN_M = 0.8  # the road swings beside the map's line by more: its lines are read again
 SIDES_END_M = 3.0  # a street's ends stay where the next one goes on
@@ -1539,6 +1542,24 @@ def merge_lines(rule: Sequence[PaintLine], fit: RoadFit | None) -> list[PaintLin
     return [p for p in (_on_road(p, fit) for p in out) if p.keep.any()]
 
 
+def _steady_beyond(gap: np.ndarray, bare: np.ndarray, s: np.ndarray) -> np.ndarray:
+    """(N,) where the scanned curb runs beside the `bare` edge at one distance `gap` (NaN: no
+    curb seen) all along: then it is the road's edge."""
+    n = int(STEADY_WINDOW_M / max(float(s[1] - s[0]), 1e-6)) | 1
+    pad = np.full(n // 2, np.nan)
+    at = np.where(bare, gap, np.nan)
+    near = np.lib.stride_tricks.sliding_window_view(np.concatenate([pad, at, pad]), n)
+    many = np.convolve(bare.astype(float), np.ones(n), "same")
+    out = np.zeros(len(gap), bool)
+    some = np.isfinite(near).any(axis=1)
+    if some.any():
+        middle = np.nanmedian(near[some], axis=1)
+        with np.errstate(invalid="ignore"):
+            like = np.abs(near[some] - middle[:, None]) < STEADY_M
+        out[some] = like.sum(axis=1) > STEADY_SHARE * many[some]
+    return out
+
+
 def _edge_lines(lines: list[PaintLine], fit: RoadFit) -> list[PaintLine]:
     """The edge lines of a road without curbs, and on where it gets one, whole however worn
     they are; what `lines` has near them goes."""
@@ -1943,7 +1964,9 @@ class PhotoRoads:
             curb = np.zeros(n, bool) if curb is None else curb
             v = getattr(read, f"verge_{side}") + VERGE_LINE_M + VERGE_PAVED_M
             with np.errstate(invalid="ignore"):  # (a gutter, a bike lane: the curb is the edge)
-                on[side] = np.isfinite(v) & ~(curb & (getattr(read, side) - back - v < BIKE_ROOM_M))
+                gap = np.where(curb, getattr(read, side) - back - v, np.nan)
+                bare = np.isfinite(v)
+                on[side] = bare & ~(gap < BIKE_ROOM_M) & ~_steady_beyond(gap, bare, read.s)
             at[side] = v
         for side, other, sign in (("left", "right", 1), ("right", "left", -1)):
             open_ = _mean(on[other].astype(float), read.s, 60.0) > 0.5

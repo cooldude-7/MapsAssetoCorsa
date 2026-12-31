@@ -30,6 +30,7 @@ from driftmaps.geometry.road_fit import (
     _one_centre,
     _open_out,
     _painted,
+    _steady_beyond,
     _together,
     _travelled,
     _turn_lane,
@@ -808,3 +809,13 @@ def test_a_dashed_line_that_swings_aside_is_not_followed_along_a_crack():
     k = (rows > 20) & (rows < 190)
     assert np.nanmax(np.abs(long.offset[k] - at[k])) < 0.3 and np.isfinite(long.offset[k]).all()
     assert (long.style[k] == 2).mean() > 0.9
+
+
+def test_a_curb_beyond_a_parking_lane_is_the_edge_but_a_ditch_is_not():
+    s = np.arange(0.0, 200.0, 0.5)
+    bare = (s > 40) & (s < 160)
+    curb = np.where(bare & ((s % 20) < 12), 2.4 + 0.1 * np.sin(s), np.nan)  # cars hide some
+    assert _steady_beyond(curb, bare, s)[bare].all()
+    ditch = np.where(bare & ((s % 20) < 12), 3.5 + 2.4 * np.sin(s / 5.0), np.nan)
+    assert not _steady_beyond(ditch, bare, s).any()
+    assert not _steady_beyond(np.full(len(s), np.nan), bare, s).any()
