@@ -255,7 +255,7 @@ def _docks(lev: _Levels, shapes, look, zone, route, aerial, seen_boats, late, st
     water = lev.water
     keep_off = shapely.union_all([b.footprint(0.37) for b in seen_boats]) if seen_boats else None
     bars: list[Bar] = []
-    if aerial is not None:
+    if aerial is not None and not look.is_empty:  # (a pond too small for docks)
         found = docks_seen(aerial, look, keep_off, near=route, late=late)
         land = shapely.box(*look.buffer(60.0).bounds).difference(water).buffer(2.0)
         shapely.prepare(land)
