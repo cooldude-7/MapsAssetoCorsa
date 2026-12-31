@@ -253,26 +253,3 @@ def test_a_long_low_median_is_one_piece():
     found, land = curb_scan.standing(patch, shapely.box(-40, -9, 40, 9).intersection(disc), disc)
     assert len(found) == 1 and not land
     assert found[0].area > 0.8 * 2.2 * 50
-
-
-def test_a_median_is_as_scanned_all_the_way_between_the_intersections():
-    from driftmaps.geometry.network import _along_medians, _islands_as_scanned
-
-    def height(x, z):
-        return 0.02 * z + CURB * ((np.abs(x) < 1.0) | (np.abs(x) > 9.0))
-
-    real = shapely.box(-1.0, -400, 1.0, 400)
-    halves = [shapely.box(-9.0, -90, -1.0, 90), shapely.box(1.9, -90, 9.0, 90)]
-    # What the two halves leave: 0.9 m too wide, and nothing at all for 14 m.
-    drawn = [shapely.box(-1.0, -90, 1.9, 0), shapely.box(-1.0, 14, 1.9, 90)]
-    ends = [(shapely.Point(0, z).buffer(20.0), [real.intersection(shapely.box(-9, z - 34, 9, 90))])
-            for z in (-90.0, 90.0)]
-    scan = curb_scan.CurbScan(Reader(height))
-    more = _along_medians(drawn, ends, halves, [], np.zeros(0, object), scan)
-    assert 4 <= len(more) <= 12
-    got = _islands_as_scanned([(p, "raised_grass") for p in drawn], ends + more,
-                              shapely.Polygon(), shapely.union_all(halves), None)
-    built = shapely.union_all([p for p, _ in got])
-    x = np.array([shapely.LineString([(-9, z), (9, z)]).intersection(built).length
-                  for z in np.arange(-70.0, 70.0, 1.0)])
-    assert 1.9 < x.min() and x.max() < 2.7, x.round(2)  # (to the foot of its sloping curbs)

@@ -1,0 +1,81 @@
+"""The sides of a street's median, followed in a made-up laser scan."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import shapely
+
+from driftmaps.geometry import median_sides
+from driftmaps.geometry.curb_scan import CurbScan
+
+
+class Reader:
+    """20 points per square metre of ground: `real` stands `up` metres above the road."""
+
+    def __init__(self, real, up=0.14, plants=None):
+        self.real, self.up, self.plants = real, up, plants
+
+    def points(self, areas):
+        area = areas[0][0]
+        x0, z0, x1, z1 = area.bounds
+        rng = np.random.default_rng(int(abs(x0) * 7 + abs(z0) * 13))
+        xz = rng.uniform((x0, z0), (x1, z1), (int((x1 - x0) * (z1 - z0) * 20), 2))
+        xz = xz[shapely.contains_xy(area, xz)]
+        on = shapely.contains_xy(self.real, xz)
+        y = 0.02 * xz[:, 1] + self.up * on + rng.normal(0.0, 0.015, len(xz)) + 100.0
+        if self.plants is not None:
+            y += 0.3 * rng.random(len(xz)) * shapely.contains_xy(self.plants, xz)
+        return SimpleNamespace(xz=xz, y=y, cls=np.full(len(xz), 2),
+                               intensity=np.full(len(xz), 12000))  # fmt: skip
+
+
+def widths(p, at):
+    return np.array([shapely.LineString([(-12, z), (12, z)]).intersection(p).length for z in at])
+
+
+ALONG = np.arange(-75.0, 76.0, 1.0)
+
+
+@pytest.mark.parametrize("up", [0.14, 0.07])  # (a low one too)
+def test_a_median_drawn_too_wide_goes_back_onto_its_curbs(up):
+    real = shapely.box(-1.0, -200, 1.0, 200)
+    drawn = shapely.box(-1.0, -80, 1.9, 80)
+    got = median_sides.to_curbs(drawn, CurbScan(Reader(real, up)))
+    w = widths(got, ALONG)
+    assert abs(w - 2.2).max() < 0.2 and abs(np.diff(w)).max() < 0.08
+    assert got.bounds[3] - got.bounds[1] > 157.0  # no shorter
+
+
+def test_plants_and_a_wider_part_and_a_bend():
+    line = shapely.LineString([(8.0 * (z / 80.0) ** 2, z) for z in np.arange(-200, 201, 2.0)])
+    real = line.buffer(1.5, cap_style="flat")
+    drawn = shapely.LineString([(8.0 * (z / 80.0) ** 2 + 0.5, z) for z in np.arange(-80, 81, 2.0)])
+    beds = shapely.union_all([shapely.Point(8.0 * (z / 80.0) ** 2, z).buffer(1.0)
+                              for z in range(-60, 61, 7)])  # fmt: skip
+    got = median_sides.to_curbs(drawn.buffer(1.9, cap_style="flat"),
+                                CurbScan(Reader(real, plants=beds)))
+    mid = got.intersection(shapely.box(-30, -70, 30, 70))
+    off = shapely.distance(real.boundary, shapely.points(shapely.get_coordinates(
+        shapely.segmentize(mid.exterior, 0.5))))
+    ends = np.abs(shapely.get_coordinates(shapely.segmentize(mid.exterior, 0.5))[:, 1]) > 69.0
+    assert off[~ends].max() < 0.35
+
+
+def test_no_curb_in_the_scan_leaves_it_as_drawn():
+    drawn = shapely.box(-1.0, -80, 1.9, 80)
+    flat = CurbScan(Reader(shapely.box(50, 50, 51, 51)))
+    w = widths(median_sides.to_curbs(drawn, flat), ALONG)
+    assert abs(w - 2.9).max() < 0.12  # (its ends are rounded)
+    small = shapely.box(-1, -4, 1, 4)
+    assert median_sides.to_curbs(small, flat) is small
+
+
+def test_a_gap_that_is_none_is_closed_and_a_real_one_stays():
+    parts = [shapely.box(-1.0, -80, 1.0, -7), shapely.box(-1.0, 7, 1.0, 80)]
+    whole = CurbScan(Reader(shapely.box(-1.0, -200, 1.0, 200)))
+    (fill,) = median_sides.gaps(parts, whole)
+    assert widths(shapely.union_all([*parts, fill]), np.arange(-20.0, 21.0)).min() > 1.7
+    open_ = CurbScan(Reader(shapely.box(-1.0, -200, 1.0, 200).difference(
+        shapely.box(-2, -7, 2, 7))))
+    assert median_sides.gaps(parts, open_) == []

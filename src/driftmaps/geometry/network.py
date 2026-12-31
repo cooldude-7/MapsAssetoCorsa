@@ -70,7 +70,7 @@ from driftmaps.geo.attributes import (
     parse_width,
     surface_class,
 )
-from driftmaps.geometry import curb_scan, lane_walks, median_photo
+from driftmaps.geometry import curb_scan, lane_walks, median_photo, median_sides
 from driftmaps.geometry import intersections as ix
 from driftmaps.geometry.barriers import ScenePiece
 from driftmaps.geometry.clip import only_areas
@@ -1795,14 +1795,12 @@ def build_network(
         whole = _union([*(p for p, _ in medians), *loop_islands, *(p.pavement for p in rb_parts)])
         medians += [(q, kind) for p, kind in corners for q in _polygons(p.difference(whole), 0.05)
                     if q.area >= REFUGE_LEAST_M2]  # fmt: skip
-    if curbs is not None:
-        stand += _along_medians([p for p, k in medians if k != "grass"], stand, carriage,
-                                junctions, asphalt_q[~hidden_seg], curbs)  # fmt: skip
     old_medians = shapely.Polygon()
+    if curbs is not None:
+        old_medians = _union([p for p, k in medians if k != "grass"])
+        medians = [(median_sides.to_curbs(p, curbs) if k != "grass" else p, k) for p, k in medians]
     if stand:
         own = _union([*loop_islands, *(p.pavement for p in rb_parts)])
-        old_medians = _union([p for p, k in medians if k != "grass"])
-        old_medians = old_medians.intersection(_union([disc for disc, _ in stand]))
         medians = _islands_as_scanned(
             medians, stand, own, _union([*carriage, *asphalt_q[~hidden_seg]]),
             photo_roads.ground if photo_roads is not None else None)  # fmt: skip
@@ -1814,6 +1812,8 @@ def build_network(
                 net.intersections, free, whole, photo_roads.pixels
             ):
                 x.lane_walks.append(own)
+    if curbs is not None:
+        medians = _whole_medians(medians, curbs)
     if bay_paint:  # a turn lane's line ends where the median does
         mouths = _union([ix.nose_cut(a) for x in net.intersections for a in x.arms if a.divided])
         bay_paint = [q for g in bay_paint if not (q := g.difference(mouths)).is_empty]
@@ -2699,7 +2699,6 @@ CURB_BACK_M = 0.55  # gutter and curb, between the asphalt and what the photo sh
 PHOTO_CORNER_M2 = 1.5  # smaller fills are seams, not corners
 ISLAND_MOST_M2 = 900.0  # a bigger hole in the pavement is a block, not an island
 JOG_M, JOG_MOST_M2 = 6.0, 4.0
-MEDIAN_DISC_M, MEDIAN_DISCS_MOST = 22.0, 2000  # medians between intersections, as scanned
 SCAN_BEYOND_M = 12.0
 SCAN_ISLAND_LEAST_M2 = 2.0
 PHOTO_CORNER_KINDS = ("signal", "all_way", "stop", "yield")
@@ -2913,34 +2912,17 @@ def _road_and_islands(road, medians, disc) -> shapely.Geometry:
     ])  # fmt: skip
 
 
-def _along_medians(
-    medians: Sequence[shapely.Polygon], stand, carriage, junctions, route_quads, curbs: CurbScan
-) -> list[tuple[shapely.Geometry, list[shapely.Polygon]]]:
-    """More discs like those of `stand` (`_photo_outline`), one after the other along the raised
-    `medians` between the intersections. Without them a median there is what two carriageways
-    of a steady width leave between them: up to a metre too wide, or with a gap."""
-    left = _union(list(medians))
-    left = left.difference(_union([disc.buffer(-1.0) for disc, _ in stand]))
-    out, places = [], []
-    while (parts := _polygons(left, 1.0)) and len(places) < MEDIAN_DISCS_MOST:
-        p = max(parts, key=lambda p: p.area)
-        at = np.asarray(p.exterior.coords[0])
-        places.append(at)
-        left = _union([q for q in parts if q is not p]
-                      + [p.difference(shapely.Point(at).buffer(MEDIAN_DISC_M - 1.0))])  # fmt: skip
-    roads = [*carriage, *route_quads, *(j.fillets for j in junctions if j.fillets is not None)]
-    tree = shapely.STRtree(roads)
-    half = MEDIAN_DISC_M + 8.0
-    for at, scan in zip(places, curbs.patches([(q, half + 2.0) for q in places]), strict=True):
-        if scan is None:
-            continue
-        area = shapely.Point(at).buffer(half)
-        near = [roads[k].intersection(area) for k in tree.query(area, predicate="intersects")]
-        road = _road_and_islands(_union(near).buffer(0.1).buffer(-0.1), medians, area)
-        found, land = curb_scan.standing(scan, road, area)
-        if any(g.intersects(p) for g in land for p in medians):  # (it goes on where the map ends)
-            continue
-        out.append((shapely.Point(at).buffer(MEDIAN_DISC_M), found))
+def _whole_medians(medians, curbs: CurbScan) -> list[tuple[shapely.Polygon, str]]:
+    """The `medians` with those joined that are one in the laser scan."""
+    out = [(p, k) for p, k in medians if k == "grass"]
+    raised = [(p, k) for p, k in medians if k != "grass"]
+    gaps = median_sides.gaps([p for p, _ in raised], curbs)
+    if not gaps:
+        return list(medians)
+    whole = _union([*(p for p, _ in raised), *gaps]).buffer(0.05).buffer(-0.05)
+    for p in _polygons(whole, 0.05):
+        mine = [(q.intersection(p).area, k) for q, k in raised if q.intersects(p)]
+        out.append((p, max(mine)[1] if mine else "raised_concrete"))
     return out
 
 
