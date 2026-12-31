@@ -13,7 +13,13 @@ from scipy.ndimage import grey_closing, grey_opening, median_filter
 from scipy.spatial import cKDTree
 
 from driftmaps.geometry.road_fit import SMALL_CLASSES
-from driftmaps.geometry.street_curbs import FACE_M, ROW_M, read_curbs
+from driftmaps.geometry.street_curbs import (
+    ASIDE_M,
+    FACE_M,
+    ROW_M,
+    on_asphalt,
+    read_curbs,
+)
 from driftmaps.mapcheck.context import Ctx
 from driftmaps.mapcheck.photo_edge import FULL_M, KINDS, SMALL_M
 
@@ -25,6 +31,8 @@ PINCH_LEAST_M = 3.0
 GAP_M = 12.0  # where a curb steps in or out the scan loses it for so long
 CUT_M = 14.0
 SIDE_REACH_M = 6.0
+ON_GRASS, ON_GRASS_M = 0.4, 10.0  # less asphalt than that under a street for so long ...
+ON_ROAD = 0.85  # ... and so much a few metres beside it
 BESIDE_M = 6.0  # another street this near the edge is open to this one
 CURVE_MOST_M, CURVE_LEAST = 15.0, 0.01  # (metres narrower from row to row)
 MOUTH_M = 14.0  # from a junction beyond the street's edge: its corners widen the asphalt
@@ -282,7 +290,7 @@ def street_edge(ctx: Ctx) -> dict[str, list[dict]]:
     nodes = np.array([x.centre for x in net.intersections], float).reshape(-1, 2)
     tree = cKDTree(nodes) if len(nodes) else None
     lines = _street_lines(ctx)
-    hits, metres = [], []
+    hits, metres, lost = [], [], []
     shapely.prepare(curbed)
     green, parts = _green(net), _road(net)
     asphalt = shapely.STRtree(parts)
@@ -298,6 +306,9 @@ def street_edge(ctx: Ctx) -> dict[str, list[dict]]:
         meant = np.interp(np.arange(len(p)) * ROW_M, s, np.broadcast_to(half, s.shape))
         side = _built_sides(parts, asphalt, p, normal, meant)
         off = off + meant[:, None] - side
+        lost += [{**ctx.where(p[i]), "length": n}
+                 for i, n in _on_grass(scan, p, normal, meant, green)
+                 if not bridge.any() or cKDTree(xz[bridge]).query(p[i])[0] > 15.0]  # fmt: skip
         if verges is not None and not verges.is_empty:
             # (an edge line with a shoulder: what the scan has behind that is the lawn's bank)
             for k, sign in enumerate((1.0, -1.0)):
@@ -317,4 +328,18 @@ def street_edge(ctx: Ctx) -> dict[str, list[dict]]:
         ctx.info["street_edge"] = {"median_m": round(float(np.median(a)), 2),
                                    "within": round(float((a <= 0.5).mean()), 3),
                                    "km": round(len(a) * ROW_M / 1000.0, 2)}  # fmt: skip
-    return {"street_off_curb": hits} if hits else {}
+    found = {"street_off_curb": hits, "street_on_grass": lost}
+    return {k: v for k, v in found.items() if v}
+
+
+def _on_grass(scan, p, normal, half, green) -> list[tuple[int, float]]:
+    """(middle row, metres long) of the stretches of a street that lie beside the real one."""
+    step = int(round(2.0 / ROW_M))
+    off = np.arange(-ASIDE_M, ASIDE_M + 0.5, 1.0)
+    share = on_asphalt(scan, p[::step], normal[::step], half[::step], off, green)
+    share = median_filter(np.nan_to_num(share, nan=0.5), (5, 1), mode="nearest")
+    # (below a tree nothing looks like asphalt: only where the street is seen beside it)
+    rows = np.flatnonzero((share[:, len(off) // 2] < ON_GRASS) & (share.max(axis=1) > ON_ROAD))
+    parts = np.split(rows, np.flatnonzero(np.diff(rows) > 2) + 1)
+    return [(int(g[len(g) // 2]) * step, len(g) * 2.0)
+            for g in parts if len(g) * 2.0 >= ON_GRASS_M]  # fmt: skip

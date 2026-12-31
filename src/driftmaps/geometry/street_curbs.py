@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
-from scipy.ndimage import binary_opening, uniform_filter1d
+from scipy.ndimage import binary_opening, gaussian_filter1d, uniform_filter1d
 
 from driftmaps.geometry.curb_scan import CurbScan, Patch, curbness, steps
 from driftmaps.geometry.outline_photo import behind_curb, best_path, curb_of_road
@@ -34,6 +34,10 @@ GRASS_IN = (1.7, 0.6)  # the ground looked at, metres inside the step
 GRASS = 1.10  # brighter than the street's middle by this factor (curbs: 0.9-1.08) ...
 GRASS_GREEN = 0.15  # ... and greener in the photo than this (NDVI; streets 0.04-0.11)
 GRASS_ALONE = 1.16  # ... or without a photo so much brighter
+ROAD_LIGHT = 1.15  # asphalt: up to so much brighter than most of it
+ASIDE_M, ASIDE_ROW_M = 12.0, 2.0  # a street this far beside its line on the map is still found ...
+ASIDE_OFF, ASIDE_LONG_M = 0.6, 15.0  # ... where the line has less asphalt under it for so long ...
+ASIDE_ON = 0.8  # ... and the place beside it so much
 LAWN_LIGHT, LAWN_GREEN = (1.12, 1.35), (0.05, 0.16)  # from asphalt to grass: how much brighter
 # than the street's middle in the scan, how much greener in the photo
 LAWN_ALONE = (1.15, 1.35)  # ... without the photo saying the same: new asphalt is darker too
@@ -158,6 +162,63 @@ def _or_lawn(curb: np.ndarray, lawn: np.ndarray) -> np.ndarray:
 def beside(line: np.ndarray) -> shapely.Geometry:
     """The ground that `read_curbs` needs along a street's `line` (N, 2)."""
     return shapely.LineString(line).simplify(0.5).buffer(SIDE_M, quad_segs=2)
+
+
+def on_asphalt(scan: CurbScan, p: np.ndarray, left: np.ndarray, half: np.ndarray,
+               off: np.ndarray, green: Green | None = None) -> np.ndarray:  # fmt: skip
+    """The share (N, K) of a street's width 2 * `half` that is no lawn, were it `off[k]` metres
+    to the `left` of `p` (N, 2); NaN: nobody looked there."""
+    reach = float(np.abs(off).max() + half.max())
+    fine = np.arange(-reach, reach + 0.25, 0.5)
+    at = p[:, None] + left[:, None] * fine[None, :, None]
+    line = shapely.LineString(p).buffer(reach + 1.0)
+    lo, hi = p.min(axis=0), p.max(axis=0)
+    patch = scan.patch(0.5 * (lo + hi), 0.5 * float((hi - lo).max()) + reach + 1.0, line)
+    if patch is None:
+        return np.full((len(p), len(off)), np.nan)
+    light = patch.lights(at)
+    know = np.isfinite(light)
+    leaf = np.zeros(light.shape)
+    if green is not None:
+        leaf = green(at.reshape(-1, 2)).reshape(light.shape)
+        know &= np.isfinite(leaf)
+    if know.mean() < 0.2:
+        return np.full((len(p), len(off)), np.nan)
+    # What is not green is mostly asphalt; without a photo the darkest of it all.
+    bare = light[know & (leaf < GRASS_GREEN)] if green is not None else light[know]
+    dark = np.nanquantile(bare, 0.5 if green is not None else 0.12) if len(bare) else 1.0
+    road = know & (light < ROAD_LIGHT * dark) & (leaf < GRASS_GREEN)
+    sums, many = (np.pad(np.cumsum(v, axis=1), ((0, 0), (1, 0))) for v in (road, know))
+    out = np.full((len(p), len(off)), np.nan)
+    for k, o in enumerate(off):
+        a = np.searchsorted(fine, o - half)
+        b = np.searchsorted(fine, o + half, "right")
+        i = np.arange(len(p))
+        n = many[i, b] - many[i, a]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[:, k] = np.where(n > 0.4 * (b - a), (sums[i, b] - sums[i, a]) / n, np.nan)
+    return out
+
+
+def beside_the_map(scan: CurbScan, p: np.ndarray, left: np.ndarray, half: np.ndarray,
+                   green: Green | None = None) -> np.ndarray | None:  # fmt: skip
+    """How far (N,) to the `left` of its line on the map (`p`, every `ROW_M`) a street really
+    lies, where the map has it on the lawns beside; None: it lies about right, or nowhere."""
+    step = int(round(ASIDE_ROW_M / ROW_M))
+    if len(p) < 8 * step:
+        return None
+    rows = np.arange(0, len(p), step)
+    off = np.arange(-ASIDE_M, ASIDE_M + 0.25, 0.5)
+    share = on_asphalt(scan, p[rows], left[rows], half[rows], off, green)
+    now = share[:, len(off) // 2]
+    if np.isfinite(now).mean() < 0.4 or np.nanmean(now < ASIDE_OFF) * len(p) * ROW_M < ASIDE_LONG_M:
+        return None
+    score = np.nan_to_num(share, nan=0.5) - 0.01 * np.abs(off)
+    path = best_path(np.concatenate([score, score[::-1]]), 2, 0.1)[: len(rows)]
+    there = share[np.arange(len(rows)), path]
+    if np.nanmean(there) < ASIDE_ON or np.nanmean(there) < np.nanmean(now) + 0.25:
+        return None
+    return np.interp(np.arange(len(p)), rows, gaussian_filter1d(off[path], 3.0, mode="nearest"))
 
 
 def read_curbs(scan: CurbScan, p: np.ndarray, left: np.ndarray, want_l: np.ndarray,

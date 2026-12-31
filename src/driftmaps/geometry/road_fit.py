@@ -2073,9 +2073,30 @@ class PhotoRoads:
 
     def read_small(self, s, xz, left, half) -> RoadFit | None:
         """A small street between its curbs: the photo is no witness there (trees, parked cars),
-        and it has no lines. None where the scan shows too little."""
+        and it has no lines. None where the scan shows too little. Where the map has it beside
+        the asphalt it is read there."""
         if self.scan is None:
             return None
+        rows = np.arange(s[0], s[-1] + 1e-6, street_curbs.ROW_M)
+        p, n = (np.stack([np.interp(rows, s, v[:, k]) for k in (0, 1)], axis=1)
+                for v in (xz, left))  # fmt: skip
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+        move = street_curbs.beside_the_map(self.scan, p, n, np.interp(rows, s, half), self._green)
+        if move is None:
+            return self._read_small(s, xz, left, half)
+        move = np.interp(s, rows, move)
+        if self._other_road(xz, left, move, np.abs(move) > 3.0):
+            return self._read_small(s, xz, left, half)
+        self.stats["beside_km"] += (s[-1] - s[0]) / 1000.0
+        fit = self._read_small(s, xz + left * move[:, None], left, half)
+        if fit is None:
+            yes = np.ones(len(s), bool)
+            return RoadFit(np.array(half, float), move, yes, ~yes)
+        fit.shift = fit.shift + move
+        fit.edge_left, fit.edge_right = fit.edge_left + move, fit.edge_right - move
+        return fit
+
+    def _read_small(self, s, xz, left, half) -> RoadFit | None:
         rows = np.arange(s[0], s[-1] + 1e-6, 0.5)
         none = np.full(len(rows), np.nan)
         read = RoadRead(rows, none, none.copy(), np.zeros(len(rows), bool))

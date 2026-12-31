@@ -464,3 +464,23 @@ def test_a_road_laid_over_the_grass_is_drawn_back_to_where_it_ends():
     before, after = (g.difference(real).intersection(here).area for g in (built, now))
     assert before > 45.0 and after < 0.25 * before
     assert photo_edge.measure(photo, built, (0, 0), 0.52, True, patch).spots
+
+
+def test_a_street_the_map_has_on_the_lawns_is_found_beside():
+    """A street 7 m wide; on the map its line runs up to 7 m beside it, over the lawns."""
+    z = np.arange(-70.0, 70.0, street_curbs.ROW_M)
+    ground = lambda x, z: 0.01 * z + CURB * (np.abs(x) > 3.5)  # noqa: E731
+    light = lambda x, z: np.where(np.abs(x) > 3.5, 1.5 * DARK, DARK)  # noqa: E731
+    scan = curb_scan.CurbScan(Reader(ground, light))
+    aside = 7.0 * np.exp(-((z / 45.0) ** 2))
+    left, half = np.tile([1.0, 0.0], (len(z), 1)), np.full(len(z), 3.5)
+    move = street_curbs.beside_the_map(scan, np.stack([aside, z], axis=1), left, half)
+    assert np.abs(aside + move).max() < 1.6 and np.abs(aside + move).mean() < 0.7
+    there = np.stack([0 * z + 1.0, z], axis=1)
+    assert street_curbs.beside_the_map(scan, there, left, half) is None  # (the curbs do that)
+
+    from driftmaps.mapcheck.street_edge import _on_grass
+
+    (row, long), = _on_grass(scan, np.stack([aside, z], axis=1), left, half, None)
+    assert abs(z[row]) < 6.0 and long > 20.0
+    assert _on_grass(scan, there, left, half, None) == []
