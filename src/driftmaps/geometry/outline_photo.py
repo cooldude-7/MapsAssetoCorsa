@@ -15,7 +15,7 @@ from itertools import product
 
 import numpy as np
 import shapely
-from scipy.ndimage import maximum_filter1d, uniform_filter1d
+from scipy.ndimage import maximum_filter1d, median_filter, uniform_filter1d
 
 from driftmaps.geometry.clip import only_areas
 from driftmaps.geometry.corner_photo import like_road_here
@@ -65,6 +65,7 @@ VERGE_WIDE_M, VERGE_LIGHT = (1.0, 1.9), 1.15
 # only if the first leaves something wrong.
 STEEP, STEEP_COST = (2, 4), 0.06
 MISSED = 0.4
+LOST_M, GRASS_AHEAD_M = 3.0, 0.9
 WALK_LIGHT, WALK_SEEN, WALK_WIDE_M = 1.3, 1.2, 0.75
 OPEN_M = 9.0  # an edge with more road this close behind it is a median's
 
@@ -232,9 +233,17 @@ def read_edges(
                                                                 (1.0, sure)))  # fmt: skip
         want, seen = np.where(known, 0.0, want), np.where(known, verge, seen)
         sure = np.where(known, 1.0, sure)
+        lost = grassy & np.isnan(seen) & ~shut
+        if scan is None or sample is None or lost.sum() * ALONG_M < LOST_M:
+            lost[:] = False
+        else:  # back to where the grass ends
+            back = _out_of_the_grass(scan, sample, asphalt, p, normal)
+            lost &= np.isfinite(back)
+            want, seen = (np.where(lost, back, v) for v in (want, seen))
+            sure, soft = np.where(lost, 1.0, sure), soft | lost
         home = np.zeros(n) if first is None else _back_home(p, normal, first, 2 * reach)
         near = np.clip((none_m - far) / (none_m - full_m), 0.0, 1.0)
-        hold = np.where(np.isfinite(home), HOLD, 0.0) + HOLD_END * (1.0 - near) ** 5
+        hold = np.where(np.isfinite(home) & ~lost, HOLD, 0.0) + HOLD_END * (1.0 - near) ** 5
         move = as_laid(want, np.minimum(2.0 * near, 1.0) * sure, p, normal, ring.length / n,
                        home=np.nan_to_num(home), hold=hold)  # fmt: skip
         move[far > none_m] = 0.0
@@ -262,6 +271,16 @@ def _grassy(scan, sample, asphalt, p, normal) -> np.ndarray:
         light = np.nanmean(scan.lights(at), axis=1) / np.nanmedian(scan.lights(grid))
         leaf = np.nanmean(_green(sample(at.reshape(-1, 2))).reshape(at.shape[:2]), axis=1)
         return out | ((light > GRASS) & (leaf > GRASS_GREEN))
+
+
+def _out_of_the_grass(scan, sample, asphalt, p, normal) -> np.ndarray:
+    """(N,) how far inside the outline (negative) the grass on the road ends; NaN: not near."""
+    out, still = np.full(len(p), np.nan), np.ones(len(p), bool)
+    for back in np.arange(0.5, SCAN_REACH_M + 0.1, 0.5):
+        grass = _grass_before(scan, sample, asphalt, p, normal, np.full(len(p), -back))
+        out[still & ~grass] = -back - GRASS_AHEAD_M
+        still &= grass
+    return median_filter(out, 5, mode="wrap")
 
 
 def _grass_before(scan, sample, asphalt, p, normal, step, wide=False) -> np.ndarray:

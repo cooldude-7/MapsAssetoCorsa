@@ -438,3 +438,29 @@ def test_a_wall_behind_the_sidewalk_is_no_missed_curb():
     light = lambda x, z: np.where(shapely.contains_xy(real, x, z), DARK, 1.5 * DARK)  # noqa: E731
     patch = curb_scan.CurbScan(Reader(ground, light)).patch((0.0, 0.0), 45.0)
     assert photo_edge.measure(None, real.buffer(-0.3), (0, 0), 0.52, True, patch).spots == []
+
+
+def test_a_road_laid_over_the_grass_is_drawn_back_to_where_it_ends():
+    """A side street drawn 4 m too wide on one side, over a lawn without any curb or step."""
+    from driftmaps.mapcheck import photo_edge
+
+    real = shapely.box(-50, -4, 50, 4).union(shapely.box(-3, -50, 3, 0)).buffer(3).buffer(-3)
+    real = real.buffer(-3).buffer(3)
+    shapely.prepare(real)
+    ground = lambda x, z: 0.01 * x + 0.0 * z  # noqa: E731
+    light = lambda x, z: np.where(shapely.contains_xy(real, x, z), DARK, 1.35 * DARK)  # noqa: E731
+
+    def photo(q):  # grass is green
+        on = shapely.contains_xy(real, *np.asarray(q, float).T)
+        return np.where(on[:, None], (110, 110, 110, 125), (90, 110, 70, 190)).astype(float)
+
+    patch = curb_scan.CurbScan(Reader(ground, light)).patch((0.0, 0.0), 45.0)
+    built = real.union(shapely.box(0, -50, 7, 0)).buffer(-0.3)
+    read = partial(read_edges, photo, centre=(0, 0), behind_m=0.52, full_m=24.0, none_m=36.0,
+                   scan=patch, first=built)  # fmt: skip
+    more, less = _until_it_fits(built, read(built), shapely.Point(0, 0).buffer(50.0), read)
+    now = built.union(more).difference(less)
+    here = shapely.box(2, -20, 9, -6)
+    before, after = (g.difference(real).intersection(here).area for g in (built, now))
+    assert before > 45.0 and after < 0.25 * before
+    assert photo_edge.measure(photo, built, (0, 0), 0.52, True, patch).spots
