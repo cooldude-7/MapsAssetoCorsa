@@ -709,6 +709,8 @@ def test_a_two_way_street_has_one_yellow_line():
     assert left(centre(), lane(), line(-3.6, height=0.1)) == [("white", -3.6, ROWS), whole]
     turn = line(3.5, 100, 300, colour="yellow", height=0.03)  # a middle turn lane, a median
     assert left(centre(), turn) == [whole, ("yellow", 3.5, 200)]
+    short = line(3.5, 100, 140, colour="yellow", height=0.03)
+    assert left(centre(), short) == [("white", 3.5, 40), whole]
     ramp = 0.2 + np.clip((np.arange(ROWS) - 200) / 30.0, -1, 1) * 1.5
     assert left(centre(), line(ramp, 90, 200 + 110, colour="yellow", height=0.05)) == [whole]
 

@@ -1451,6 +1451,7 @@ def _no_curbs(tracks: list[Track], r: np.ndarray, half: np.ndarray, shift: np.nd
 
 CENTRE_CURB_M = 1.5  # a yellow line this close to the curb has no lane beside it
 SAME_LINE_M = 0.6  # two readings of one line
+MIDDLE_LANE_M = 30.0  # no second yellow line a lane away is shorter
 
 
 def _one_centre(
@@ -1484,7 +1485,9 @@ def _one_centre(
         beside = k & np.isfinite(d)
         if beside.any():
             e = d[beside]
-            solid = (t.style[beside] == 1).mean() > 0.5 and len(e) * 0.5 >= SHORT_LINE_M
+            # A median may be short, a middle lane is as long as the queue in it.
+            least = SHORT_LINE_M if np.median(np.abs(e)) < LANE_MIN_M else MIDDLE_LANE_M
+            solid = (t.style[beside] == 1).mean() > 0.5 and len(e) * 0.5 >= least
             apart = np.abs(e) > SAME_LINE_M
             crosses = min((e > SAME_LINE_M).sum(), (e < -SAME_LINE_M).sum()) > 6
             wide = (np.abs(e) >= ONE_LANE_M).mean() > 0.5
