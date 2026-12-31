@@ -1795,6 +1795,14 @@ def build_network(
         medians = _islands_as_scanned(
             medians, stand, own, _union([*carriage, *asphalt_q[~hidden_seg]]),
             photo_roads.ground if photo_roads is not None else None)  # fmt: skip
+        if photo_roads is not None:
+            whole = _union([*carriage, *(j.fillets for j in junctions), *asphalt_q[~hidden_seg],
+                            *(p for p, _ in medians)]).buffer(0.1).buffer(-0.1)  # fmt: skip
+            free = [p for _, found in stand for p in found]
+            for x, own in lane_walks.find_beside(
+                net.intersections, free, whole, photo_roads.pixels
+            ):
+                x.lane_walks.append(own)
     if bay_paint:  # a turn lane's line ends where the median does
         mouths = _union([ix.nose_cut(a) for x in net.intersections for a in x.arms if a.divided])
         bay_paint = [q for g in bay_paint if not (q := g.difference(mouths)).is_empty]

@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 
 import numpy as np
+import shapely
+from scipy.ndimage import gaussian_filter1d
 
 from driftmaps.geometry.intersections import Arm, Intersection
 from driftmaps.geometry.photo_road import COL_M, read_brick, read_mouth
@@ -20,6 +22,11 @@ RAINBOW_WIDE = (20, 26, 32, 38)  # rows
 RAINBOW_SWING = 0.2  # from the reddest to the bluest stripe (0-1) ...
 RAINBOW_BLUE = 0.04  # ... which is this much bluer than the asphalt
 BRICK_SURE = 0.03
+ISLAND_NEAR_M = 40.0
+ISLAND_LEAST_M2, ISLAND_ROUND = 12.0, 0.4
+LANE_M = (2.8, 9.0)  # wide, between an island and the curb
+BEYOND_M = 3.5  # the lane goes on past the island
+SAME_M = 7.0
 SLOPES = np.arange(-10, 11) * 0.05
 
 
@@ -72,28 +79,102 @@ def find(
         far = np.hypot(*(at - np.stack([np.interp(s[-1] / 2, s, xz[:, k]) for k in (0, 1)])).T)
         if s[-1] > LONGEST_M or s[-1] < 2 * END_M + 8.0 or far.min() > NEAR_M:
             continue
-        q = np.arange(END_M, s[-1] - END_M, COL_M)
-        p = np.stack([np.interp(q, s, xz[:, k]) for k in (0, 1)], axis=1)
-        way = np.stack([np.interp(q + 1.0, s, xz[:, k]) - np.interp(q - 1.0, s, xz[:, k])
-                        for k in (0, 1)], axis=1)  # fmt: skip
-        way /= np.maximum(np.hypot(*way.T)[:, None], 1e-9)
-        side = np.stack([-way[:, 1], way[:, 0]], axis=1)
-        half = float(np.median(sr.model.half_width))
-        c = np.arange(-half + 0.3, half - 0.3, COL_M)
-        px = np.asarray(pixels((p[:, None] + side[:, None] * c[None, :, None]).reshape(-1, 2)))
-        px = px.reshape(len(q), len(c), -1)
-        if np.isfinite(px[..., 0]).mean() < 0.9:
+        arm = _in_lane(xz, float(np.median(sr.model.half_width)), pixels, END_M)
+        if arm is not None:
+            out.append((signals[int(far.argmin())], arm))
+    return out
+
+
+def find_beside(
+    xs: Sequence[Intersection], islands: Sequence[shapely.Polygon], road: shapely.Geometry,
+    pixels: Callable[[np.ndarray], np.ndarray],
+) -> list[tuple[Intersection, Arm]]:  # fmt: skip
+    """`find` for turn lanes that the map does not have: past every corner island (`islands`, as
+    the laser scan has them) there is one, up to the `road`'s outer edge."""
+    signals = [x for x in xs if x.kind == "signal"]
+    if not signals:
+        return []
+    at = np.array([x.centre for x in signals], float)
+    out: list[tuple[Intersection, Arm]] = []
+    for p in islands:
+        far = np.hypot(*(at - shapely.get_coordinates(p.centroid)[0]).T)
+        x = signals[int(far.argmin())]
+        if far.min() > ISLAND_NEAR_M or p.area < ISLAND_LEAST_M2 or roundness(p) < ISLAND_ROUND:
             continue
-        got = _read(px)
+        got = lane_past(p, road, x.centre)
         if got is None:
             continue
-        kind, row, lean, wide = got
-        i = int(np.clip(round(row), 0, len(q) - 1))
-        arm = Arm([], axis=way[i], origin=p[i], span=(-half, half), lean=(lean, 0.0))
-        arm.crosswalk, arm.crosswalk_t, arm.photo = kind, 0.0, "seen"
-        arm.crosswalk_wide = wide * COL_M
-        out.append((signals[int(far.argmin())], arm))
+        arm = _in_lane(*got, pixels, 0.0)
+        there = [a for _, a in out] + list(x.lane_walks)
+        if arm is not None and all(np.hypot(*(arm.origin - a.origin)) > SAME_M for a in there):
+            out.append((x, arm))
     return out
+
+
+def roundness(p: shapely.Polygon) -> float:
+    """0-1: a circle has 1, a triangular corner island 0.6, a median hardly any."""
+    return float(4.0 * np.pi * p.area / max(p.length, 1e-9) ** 2)
+
+
+def lane_past(
+    island: shapely.Polygon, road: shapely.Geometry, centre
+) -> tuple[np.ndarray, float] | None:
+    """(line (N, 2), half width) of the lane between an `island` and the outer edge of the
+    `road`, on the island's side away from the intersection's `centre`."""
+    ring = island.exterior
+    n = int(ring.length / 0.5)
+    p = shapely.get_coordinates(shapely.line_interpolate_point(ring, np.arange(n) * 0.5))
+    t = np.roll(p, -2, axis=0) - np.roll(p, 2, axis=0)
+    t /= np.maximum(np.hypot(*t.T)[:, None], 1e-9)
+    normal = np.stack([t[:, 1], -t[:, 0]], axis=1)
+    if shapely.contains_xy(island, *(p + 0.3 * normal).T).mean() > 0.5:
+        normal = -normal
+    edge = road.boundary
+    ray = shapely.linestrings(np.stack([p, p + LANE_M[1] * normal], axis=1))
+    hit = shapely.intersection(ray, edge)
+    gap = np.where(shapely.is_empty(hit), np.nan, shapely.distance(shapely.points(p), hit))
+    away = ((p - np.asarray(centre, float)) * normal).sum(axis=1) > 0
+    lane = away & (gap > LANE_M[0])
+    k = np.flatnonzero(~lane)
+    if not lane.any() or not len(k):
+        return None
+    order = np.roll(np.arange(n), -int(k[0]))
+    runs = np.split(order, np.flatnonzero(np.diff(lane[order].astype(int))) + 1)
+    run = max((r for r in runs if lane[r[0]]), key=len)
+    if len(run) < 6:
+        return None
+    line = p[run] + normal[run] * 0.5 * gap[run][:, None]
+    line = gaussian_filter1d(line, 2.0, axis=0, mode="nearest")
+    ends = [line[0] - line[3], line[-1] - line[-4]]
+    a, b = (e / max(float(np.hypot(*e)), 1e-9) * BEYOND_M for e in ends)
+    line = np.concatenate([[line[0] + a], line, [line[-1] + b]])
+    step = np.hypot(*np.diff(line, axis=0).T)
+    return line[np.concatenate([[True], step > 0.05])], float(np.median(gap[run])) / 2.0
+
+
+def _in_lane(xz: np.ndarray, half: float, pixels, end_m: float) -> Arm | None:
+    """The crosswalk the photo shows on a lane with the middle line `xz`."""
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xz, axis=0).T))])
+    q = np.arange(end_m, s[-1] - end_m, COL_M)
+    p = np.stack([np.interp(q, s, xz[:, k]) for k in (0, 1)], axis=1)
+    way = np.stack([np.interp(q + 1.0, s, xz[:, k]) - np.interp(q - 1.0, s, xz[:, k])
+                    for k in (0, 1)], axis=1)  # fmt: skip
+    way /= np.maximum(np.hypot(*way.T)[:, None], 1e-9)
+    side = np.stack([-way[:, 1], way[:, 0]], axis=1)
+    c = np.arange(-half + 0.3, half - 0.3, COL_M)
+    px = np.asarray(pixels((p[:, None] + side[:, None] * c[None, :, None]).reshape(-1, 2)))
+    px = px.reshape(len(q), len(c), -1)
+    if np.isfinite(px[..., 0]).mean() < 0.9:
+        return None
+    got = _read(px)
+    if got is None:
+        return None
+    kind, row, lean, wide = got
+    i = int(np.clip(round(row), 0, len(q) - 1))
+    arm = Arm([], axis=way[i], origin=p[i], span=(-half, half), lean=(lean, 0.0))
+    arm.crosswalk, arm.crosswalk_t, arm.photo = kind, 0.0, "seen"
+    arm.crosswalk_wide = wide * COL_M
+    return arm
 
 
 def _read(px: np.ndarray) -> tuple[str, float, float, float] | None:
