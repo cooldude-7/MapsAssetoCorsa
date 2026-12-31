@@ -233,6 +233,8 @@ from driftmaps.geo.router import Continuation, Route, route_continuations, route
 from driftmaps.geo.sidewalks import SIDEWALK_SOURCES, fetch_sidewalks
 from driftmaps.geo.street_features import StreetFeatures, fetch_street_features
 from driftmaps.geo.water import OsmWater, WaterUnavailable, fetch_water
+from driftmaps.geo.waterfront import ShoreFeature, WaterfrontUnavailable, fetch_waterfront
+from driftmaps.geometry import harbour as harbours  # hook: docks and boats
 from driftmaps.geometry import parked_cars  # hook: parked cars
 from driftmaps.geometry.aerial_ground import (
     DETAIL_M as AERIAL_DETAIL_M,
@@ -277,6 +279,7 @@ from driftmaps.geometry.buildings import (
     place_buildings,
 )
 from driftmaps.geometry.clearance import DrivableSurface
+from driftmaps.geometry.detail.cars import pavement_height
 from driftmaps.geometry.detail.palettes import palette_fn
 from driftmaps.geometry.detail.scene import DetailScene, models_summary  # detailed models
 from driftmaps.geometry.divided import MedianRoom
@@ -615,6 +618,7 @@ class BuildOptions:
     places: bool = True
     place_options: PlaceOptions = field(default_factory=PlaceOptions)
     osm_water: OsmWater | None = None  # hook: the water map data (geo.water)
+    osm_waterfront: tuple[ShoreFeature, ...] | None = None  # hook: piers, marinas (geo.waterfront)
     osm_places: Places | None = None
     # Fences, long grass, wood edges, tree lines and boxes beside the road
     # (geometry.roadside). `roadside_osm`: the OSM data (None: fetched, failing soft).
@@ -778,6 +782,8 @@ class BuildResult:
                 lines.append(roadside_summary(sc["roadside"]))
             if sc.get("models"):  # detailed models (geometry.detail)
                 lines.append(models_summary(sc["models"]))
+            if sc.get("harbour"):  # geometry.harbour
+                lines.append(harbours.summary_line(sc["harbour"]))
             if sc.get("parked_cars"):  # geometry.parked_cars
                 lines.append(parked_cars.summary_line(sc["parked_cars"]))
             ae = sc.get("aerial") or {}
@@ -1877,6 +1883,12 @@ def _assemble_kn5(
                 _add_split(scene, mesh, name, material, counts, key, **flags)
 
             scenery.details.add(scene, mats["wall_hidden"], add_model)
+        if scenery.harbour is not None:  # geometry.harbour
+
+            def add_harbour(mesh, name, material, key, **flags):
+                _add_split(scene, mesh, name, material, counts, key, **flags)
+
+            scenery.harbour.add(scene, mats["wall_hidden"], add_harbour)
         if scenery.parked is not None:  # geometry.parked_cars
 
             def add_car(mesh, name, material, key, **flags):
@@ -1965,6 +1977,7 @@ class _Scenery:
     details: DetailScene | None = field(default=None, repr=False)  # detailed models
     wall_px: int = 1024  # the houses' texture (driftmaps.detail)
     parked: parked_cars.ParkedCars | None = field(default=None, repr=False)
+    harbour: harbours.Harbour | None = field(default=None, repr=False)  # docks and boats
     roadside: RoadsideStage | None = field(default=None, repr=False)  # geometry.roadside
     marks: Landmarks | None = field(default=None, repr=False)  # geo.landmarks
     landmarks: LandmarksBuild | None = field(default=None, repr=False)  # geometry.landmarks
@@ -3258,6 +3271,51 @@ def _places(
         aerial.src.hold = before
 
 
+def _harbour(geo, sc, ground, aerial, reachable, options, seed) -> harbours.Harbour | None:
+    """The docks, boats and lighthouses near the route (`geometry.harbour`; failing soft)."""
+    if not (options.places and options.place_options.water and len(sc.water)):
+        return None
+    features = options.osm_waterfront
+    if features is None and options.osm_places is None:
+        try:
+            features = fetch_waterfront(_route_lonlat(geo), cache_dir=options.cache_dir,
+                                        offline=options.offline)  # fmt: skip
+        except (WaterfrontUnavailable, *_DATA_ERRORS) as e:
+            warnings.warn(f"OSM piers and marinas unavailable ({_short(e)}); only docks "
+                          "in the aerial photo near the road are built", stacklevel=2)  # fmt: skip
+    m = geo.model
+    # The asphalt only: in a boatyard the boats stand right up to the lanes, and in winter on
+    # some of them, so those go by themselves.
+    paved, lanes, top = corridor_polygon(m, m.half_width), [], ground
+    if sc.network is not None:
+        net, side = sc.network, sc.network.side_roads
+        paved = shapely.union_all([paved] + [corridor_polygon(r.model, r.model.half_width)
+                                             for r in side if r.highway != "service"])  # fmt: skip
+        own = [r for r in side if r.highway == "service"]
+        lanes = [shapely.LineString(r.xz) for r in own]
+        around = [corridor_polygon(r.model, r.model.half_width + 2.5) for r in own]
+        rest = net.polygons.get("asphalt", net.paved).difference(shapely.union_all(around))
+        paved = shapely.union(paved, rest)
+        if net.height is not None:
+            shapely.prepare(net.paved)
+
+            def top(xz):
+                y = np.array(ground(xz), np.float64)
+                on = shapely.contains_xy(net.paved, *np.asarray(xz, np.float64).T)
+                if on.any():
+                    y[on] = net.height(np.asarray(xz)[on])
+                return y
+    lots = [p.mesh for p in (sc.places.meshes if sc.places is not None else ())
+            if p.name.startswith(("places_asphalt", "places_gravel", "1ROAD_places"))]  # fmt: skip
+    got = harbours.plan_harbour(
+        features or (), sc.water, geo.projection, pavement_height(lots, top),
+        route_xz=geo.near_model.centre[:, [0, 2]], aerial=aerial,
+        buildings=[b.polygon for b in sc.buildings], paved=paved, lanes=lanes, reachable=reachable,
+        seed=seed,
+    )  # fmt: skip
+    return got or None
+
+
 def _places_summary(pl: dict) -> str:
     built = pl.get("built") or {}
     kinds = ", ".join(f"{k} {v}" for k, v in built.items() if not k.startswith("photo:"))
@@ -3509,6 +3567,8 @@ def _street_trees(geo: TrackGeometry, ground, options, track_id: str, sc: _Scene
     if sc.roadside is not None:  # no tree in a fence (geometry.roadside)
         houses += sc.roadside.plan.fence_area()
         low_leaves = sc.roadside.low_leaves(lidar.covered) if lidar is not None else None
+    if sc.harbour is not None:  # a mast is no tree
+        houses += [*sc.harbour.footprints(), sc.harbour.yard()]
     houses = [p for p in houses if p is not None and not p.is_empty]
     walks = walk_area(net.urban_bands if net is not None else None,
                       route_walks(geo.model, geo.section, getattr(net, "masks", None)))  # fmt: skip
@@ -3682,6 +3742,8 @@ def _tree_exclusion(geo: TrackGeometry, sc: _Scenery) -> shapely.Geometry | None
                   if it.kind == POLE_UTILITY]  # fmt: skip
         # ... nor in front of a sign, as its drivers see it.
         polys.append(sign_views(sc.furniture.items))
+    if sc.harbour is not None:  # a mast is no tree
+        polys += [*sc.harbour.footprints(), sc.harbour.yard()]
     if sc.landmarks is not None:  # nor on a railway or in a hydro tower
         polys.append(sc.landmarks.keep_clear)
     polys = [p for p in polys if p is not None and not p.is_empty]
@@ -3764,6 +3826,7 @@ def _scenery_stats(sc: _Scenery, geo: TrackGeometry, extra: Mapping[str, object]
         "landmarks": sc.landmarks.stats() if sc.landmarks is not None else {},
         **({"models": sc.details.stats()} if sc.details is not None else {}),
         **({"parked_cars": sc.parked.summary()} if sc.parked is not None else {}),
+        **({"harbour": sc.harbour.summary()} if sc.harbour is not None else {}),
         **({"roadside": sc.roadside.stats()} if sc.roadside is not None else {}),
     }
 
@@ -4274,6 +4337,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 geo, terrain, ground, places_osm or Places(), aerial, walks, lot_ids, options, sc,
                 lambda n, of: progress(f"{step} (photo {n + 1} of {of})", 0.66 + 0.01 * n / of),
             )  # fmt: skip
+        progress("Mooring boats", 0.67)  # hook: geometry.harbour
+        sc.harbour = _harbour(geo, sc, ground, aerial, wall_corridor, options, track_id)
         if options.parked_cars and net is not None:  # hook: geometry.parked_cars
             progress("Parking cars", 0.67)
             sc.parked = parked_cars.for_build(
@@ -4306,6 +4371,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                        lidar, objects, item_ground)  # fmt: skip
         if sc.parked is not None:  # no car under a tree trunk or through a fence
             fenced = sc.roadside.plan.fence_area() if sc.roadside is not None else ()
+            if sc.harbour is not None:  # nor where a boat stands
+                fenced = [*fenced, *sc.harbour.footprints()]
             sc.parked.finish(sc.trees.xz if sc.trees is not None else None, fenced)
         if sc.roadside is not None:  # geometry.roadside
             progress("Growing the verges", 0.78)

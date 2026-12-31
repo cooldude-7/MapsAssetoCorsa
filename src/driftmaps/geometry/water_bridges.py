@@ -26,6 +26,7 @@ MIN_RISE_M = 1.6  # ... and one lower than this above it (the slab is 1 m)
 MAX_HALF_M = 16.0
 JOIN_M = 2.0  # this much wider than the rest of the bridge: another street joins
 BANK_M = 6.0  # ... and the bank stays this far around it
+UNDER_M = 0.3  # the ground meets the abutment this far under the road
 
 
 @dataclass
@@ -140,11 +141,19 @@ def open_ground(ground_args: tuple, decks: list[WaterDeck]) -> tuple:
         left[at] = road_columns(d.model, d.model.outer)[k]
         right[at] = road_columns(d.model, -d.model.outer)[k]
     stations.bridge = bridge
+    # Where a deck begins the hole ends straight across the street. The ground there took the
+    # height of the nearest outline, the sidewalk's back, and stood up through the road.
+    cut = shapely.segmentize(over.boundary.intersection(extra.footprint.buffer(-0.05)), 0.5)
+    cut = shapely.get_coordinates(cut)
+    road = np.concatenate([d.model.centre for d in decks])
+    y = road[cKDTree(road[:, [0, 2]]).query(cut)[1], 1] if len(cut) else np.empty(0)
+    cut = np.stack([cut[:, 0], y - UNDER_M, cut[:, 1]], axis=1)
     pts, st = extra.edge_points, extra.stations
     keep = ~shapely.contains_xy(over, pts[:, 0], pts[:, 2])
     keep_st = ~shapely.contains_xy(over, st[:, 0], st[:, 2])
     extra = dataclasses.replace(
-        extra, footprint=extra.footprint.difference(over), edge_points=pts[keep],
+        extra, footprint=extra.footprint.difference(over),
+        edge_points=np.concatenate([pts[keep], cut]),
         stations=st[keep_st], outer=np.asarray(extra.outer)[keep_st],
     )  # fmt: skip
     return stations, left, right, height_fn, options, extra
