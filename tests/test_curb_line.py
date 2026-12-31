@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import shapely
 
-from driftmaps.geometry.curb_line import as_laid, street_sides
+from driftmaps.geometry.curb_line import as_laid, middle_of, steady_width
 from driftmaps.mapcheck.edges import wobbles
 
 
@@ -45,16 +45,44 @@ def test_a_noisy_corner_has_one_radius_and_its_sides_are_straight(radius):
     assert wobbles(q) == []
 
 
-def test_a_street_keeps_its_ends_and_its_widening_and_loses_the_wobble():
-    s = np.arange(0.0, 201.0, 2.0)
+def street(width, hidden=None):
+    """(xz, left, s, edge left, edge right) of a straight street seen with the usual noise."""
+    s = np.arange(0.0, 301.0, 1.0)
     xz, left = np.stack([s, 0 * s], axis=1), np.tile([0.0, -1.0], (len(s), 1))
-    plain = 4.0 + 1.75 * np.clip((s - 90.0) / 30.0, 0.0, 1.0)
-    half = plain + 0.12 * np.sin(2 * np.pi * s / 16.0)
-    ends = (s < 3.0) | (s > 197.0)
-    now, side = street_sides(xz, left, s, half, ends)
-    assert np.allclose(now[ends], half[ends], atol=0.01) and np.allclose(side, 0.0, atol=1e-6)
-    off = now - plain
-    assert np.abs(off[6:-6]).max() < 0.2 and off[6:-6].std() < 0.05
+    rng = np.random.default_rng(7)
+    edges = [0.5 * width(s) + rng.normal(0, 0.06, len(s)) + 0.1 * np.sin(2 * np.pi * s / 16.0)
+             for _ in range(2)]  # fmt: skip
+    return xz, left, s, *edges
+
+
+def test_a_street_keeps_one_width_through_a_junction_where_nothing_is_seen():
+    _, _, s, a, b = street(lambda s: 12.8 + 0 * s)
+    sure = np.where(np.abs(s - 150) < 25, 0.02, 1.0)
+    seen = np.where(np.abs(s - 150) < 25, 10.7, a + b)  # (what the map says)
+    width = steady_width(seen, sure, 1.0)
+    assert np.ptp(width) < 0.05 and np.median(width) == pytest.approx(12.8, abs=0.05)
+
+
+def test_a_turn_lane_is_one_straight_taper():
+    real = lambda s: 8.0 + 3.5 * np.clip((s - 120.0) / 35.0, 0.0, 1.0)  # noqa: E731
+    _, _, s, a, b = street(real)
+    width = steady_width(a + b, np.ones(len(s)), 1.0)
+    assert np.abs(width - real(s)).max() < 0.35
+    slope = np.diff(width)
+    assert np.abs(slope[:110]).max() < 0.005 and np.abs(slope[165:]).max() < 0.005
+    assert slope.min() > -0.005  # never back in between
+
+
+def test_one_curb_and_the_width_are_enough_for_the_middle():
+    xz, left, s, a, b = street(lambda s: 10.0 + 0 * s)
+    a = a + 0.6  # the street lies 0.6 m further to the left than mapped
+    b = b - 0.6
+    a[200:] = np.nan  # flush concrete: no edge to be seen there
+    known = np.isfinite(a)
+    width = steady_width(np.where(known, a + b, 12.0), np.where(known, 1.0, 0.02), 1.0)
+    side = middle_of(xz, left, s, width, a, b, np.zeros(len(s), bool))
+    assert np.abs(side[12:-12] - 0.6).max() < 0.12
+    assert np.abs(side[[0, -1]]).max() < 0.01  # the ends stay
 
 
 def test_what_is_smooth_stays():

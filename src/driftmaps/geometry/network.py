@@ -2814,7 +2814,10 @@ def _photo_outline(
             stand.append((shapely.Point(x.centre).buffer(full), found))
             if land:  # up to the edge, with the gap between
                 gap = curb_scan.BESIDE_M + 0.2
-                land = _union(land).union(road.boundary.buffer(0.01)).buffer(gap).buffer(-gap)
+                land = _union(land)
+                near = land.buffer(2.0 * gap)  # (nor the road's cut ends, far off)
+                land = land.union(road.boundary.buffer(0.01)).buffer(gap).buffer(-gap)
+                land = land.intersection(near)
                 less = _clean(_union([less, land.intersection(_union([whole, more]))]))
                 more = _clean(more.difference(less))
         if not less.is_empty:

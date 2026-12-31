@@ -48,7 +48,7 @@ from scipy.spatial import cKDTree
 from driftmaps.geo.aerial import AerialError
 from driftmaps.geometry import lanes as lanes_mod
 from driftmaps.geometry import median_photo, street_curbs
-from driftmaps.geometry.curb_line import street_sides
+from driftmaps.geometry.curb_line import STREET_STEP_M, UNSEEN, middle_of, steady_width
 from driftmaps.geometry.curb_scan import CurbScan
 from driftmaps.geometry.lanes import LANE_LINE_WIDTH_M, PaintLine, RoadLanes
 from driftmaps.geometry.photo_road import (
@@ -63,11 +63,13 @@ from driftmaps.geometry.photo_road import (
 )
 from driftmaps.geometry.photo_road import offsets as read_offsets
 from driftmaps.geometry.steady import steady_edge
+from driftmaps.geometry.streetscape import SIDEWALK_LOCAL_M, SidewalkIndex, section_offsets
 
 __all__ = ["FIT_CLASSES", "PhotoRoads", "RoadFit", "apply_layout", "fit_road", "join_fits",
            "merge_lines"]  # fmt: skip
 
 FIT_CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassified"})
+PINNED = 100.0
 SIDES_END_M = 3.0  # a street's ends stay where the next one goes on
 SURE_EASE_M = 16.0  # from what stays as it is (a bridge) to the curbs of the laser scan
 # By the laser scan's curbs alone:
@@ -78,6 +80,8 @@ ENTRANCE_M = 0.8  # ... that is at least so much deeper
 BUMP_M = 8.0
 CURB_HOLD_M = 15.0  # a curb goes on where a car or a driveway hides it
 CURB_SMOOTH_M = 4.0
+CURB_ALONG_M = 1.2
+FLUSH_M, FLUSH_RUN_M = (-0.4, 2.2), 12.0  # a sidewalk so near the edge may touch it
 CURB_FAR_M = 5.0  # a curb is not looked for further from the edge expected
 CURB_SHARE = 0.25
 CURB_BACK_M = 0.55  # gutter and curb, seen from the air, between the asphalt and the grass
@@ -168,6 +172,9 @@ class RoadFit:
     c_hi: np.ndarray | None = None
     n_right: np.ndarray | None = None  # lanes right / left of the centre line, 0 unknown
     n_left: np.ndarray | None = None
+    edge_left: np.ndarray | None = None  # as seen, from the unshifted centre; NaN: not seen
+    edge_right: np.ndarray | None = None
+    pin: np.ndarray | None = None  # the width is what it is there
 
     def centre_at(self, i: int) -> tuple[int, float] | None:
         """(how many yellow lines, their middle's offset) the photo shows around station `i`;
@@ -188,7 +195,18 @@ class RoadFit:
         lines = [PaintLine(p.colour, p.offset[c], p.width, p.keep[a:b], p.role) for p in self.lines]
         return RoadFit(self.half[c], self.shift[c], self.measured[c], self.use[c], lines,
                        cut(self.lo), cut(self.hi), cut(self.c_lo), cut(self.c_hi),
-                       cut(self.n_right), cut(self.n_left))  # fmt: skip
+                       cut(self.n_right), cut(self.n_left), cut(self.edge_left),
+                       cut(self.edge_right), cut(self.pin))  # fmt: skip
+
+    def moved(self, side: np.ndarray) -> None:
+        """The centre goes `side` (N,) to the left; what the photo showed stays where it is."""
+        self.shift = self.shift + side
+        for p in self.lines:
+            p.offset = p.offset - side
+        for name in ("lo", "hi", "c_lo", "c_hi"):
+            v = getattr(self, name)
+            if v is not None:
+                setattr(self, name, v - side)
 
     def flipped(self) -> RoadFit:
         """The same road seen from its other end."""
@@ -197,7 +215,8 @@ class RoadFit:
                  for p in self.lines]  # fmt: skip
         return RoadFit(r(self.half), r(self.shift, -1), r(self.measured), r(self.use), lines,
                        r(self.hi, -1), r(self.lo, -1), r(self.c_hi, -1), r(self.c_lo, -1),
-                       r(self.n_left), r(self.n_right))  # fmt: skip
+                       r(self.n_left), r(self.n_right), r(self.edge_right), r(self.edge_left),
+                       r(self.pin))  # fmt: skip
 
 
 def join_fits(parts: Sequence[tuple[RoadFit | None, int, int]], keep: np.ndarray) -> RoadFit:
@@ -220,13 +239,14 @@ def _joined_fit(fits: Sequence[tuple[RoadFit | None, int, int]], half: np.ndarra
     n = len(half)
     nan, no = np.full(n, np.nan), np.zeros(n, int)
     out = RoadFit(half.copy(), np.zeros(n), no > 0, no > 0, [], -half, half.copy(), nan.copy(),
-                  nan.copy(), no.copy(), no.copy())  # fmt: skip
+                  nan.copy(), no.copy(), no.copy(), nan.copy(), nan.copy())  # fmt: skip
     for f, a, b in fits:
         if f is None:
             continue
         for name in ("half", "shift", "measured", "use", "lo", "hi", "c_lo", "c_hi", "n_right",
-                     "n_left"):  # fmt: skip
-            getattr(out, name)[a:b] = getattr(f, name)
+                     "n_left", "edge_left", "edge_right"):  # fmt: skip
+            if getattr(f, name) is not None:
+                getattr(out, name)[a:b] = getattr(f, name)
         for p in f.lines:
             off, keep = np.zeros(n), np.zeros(n - 1, bool)
             off[a:b], keep[a : b - 1] = p.offset, p.keep
@@ -818,6 +838,15 @@ def fit_road(
     pick = lambda v: np.interp(s, r, v)  # noqa: E731
     new_half, shift = pick((f_l + f_r) / 2), pick((f_l - f_r) / 2)
     fit = RoadFit(new_half, shift, pick(known.astype(float)) > 0.5, np.zeros(n, bool))
+    row = np.clip(np.searchsorted(r, s), 0, len(r) - 1)
+    for name, m, seen, edge in (("edge_left", f_l, read.curb_left, e_l0),
+                                ("edge_right", f_r, read.curb_right, e_r0)):  # fmt: skip
+        e = np.where(known & free, m, np.nan)
+        if seen is not None:  # one curb is enough, but not a corner's curve
+            with np.errstate(invalid="ignore"):
+                near = seen & ~known & (np.abs(edge - m) < CURB_ALONG_M)
+            e = np.where(near, edge, e)
+        setattr(fit, name, e[row])
     # -- lines -------------------------------------------------------------------------------
     if not one.all():
         _to_junction(tracks, r, free, one)
@@ -1753,6 +1782,7 @@ class PhotoRoads:
 
     ground: object
     scan: CurbScan | None = None  # the laser scan's curbs
+    walks: SidewalkIndex | None = None  # the surveyed sidewalks
     stats: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     route_fit: RoadFit | None = None
     route_nodes_s: np.ndarray = field(default_factory=lambda: np.zeros(0))  # its junctions
@@ -1780,6 +1810,7 @@ class PhotoRoads:
         self._lay_curbs(read, s, xz, left, half, curbed)
         how = dict(curbed=curbed, oneway=oneway, clear=clear, highway=highway)
         fit = fit_road(read, s, half, **how)
+        self._to_walks(fit, read, s, xz, left, curbed)
         aside = _beside(read, s, fit, oneway)
         if aside is not None and not self._other_road(xz, left, *aside):
             move, here = aside
@@ -1791,8 +1822,11 @@ class PhotoRoads:
             if again is not None:
                 self._lay_curbs(again, s, xz + left * move[:, None], left, half, curbed)
                 there = fit_road(again, s, half, **how)
+                self._to_walks(there, again, s, xz + left * move[:, None], left, curbed)
                 if there.measured[here].mean() > 0.5 and there.use[here].mean() > 0.4:
                     there.shift = there.shift + move
+                    there.edge_left, there.edge_right = (
+                        there.edge_left + move, there.edge_right - move)  # fmt: skip
                     read, fit = again, there
                     self.stats["beside_km"] += float(here.mean()) * (s[-1] - s[0]) / 1000.0
         if np.any(oneway):
@@ -1824,6 +1858,35 @@ class PhotoRoads:
             if out is not None:
                 setattr(read, f"outside_{side}", np.where(seen, 0.0, out))
             self.stats["curbs_km"] += 0.5 * float(seen.mean()) * (s[-1] - s[0]) / 1000.0
+
+    def _to_walks(self, fit: RoadFit, read: RoadRead, s, xz, left, curbed) -> None:
+        """A sidewalk with no grass before it lies at the road's very edge. It is often flush
+        concrete, which the scan cannot see and the photo hardly: the survey knows it."""
+        if self.walks is None or self.walks.concrete.tree is None:
+            return
+        behind = float(section_offsets(0.0)[0][3])  # the gutter and the curb between them
+        for name, sign in (("left", 1.0), ("right", -1.0)):
+            now = fit.half + sign * fit.shift
+            out = sign * left
+            # (its near side)
+            walk = self.walks.concrete.offset(xz, out, now) - 0.5 * SIDEWALK_LOCAL_M
+            with np.errstate(invalid="ignore"):
+                on = np.asarray(curbed, bool) & (walk > FLUSH_M[0]) & (walk < FLUSH_M[1])
+            curb = getattr(read, f"curb_{name}")
+            if curb is not None:
+                on &= np.interp(s, read.s, curb.astype(float)) < 0.5
+            on = _long_runs(on, s, FLUSH_RUN_M)
+            if not on.any():
+                continue
+            at = now[on, None] + np.linspace(0.1, 0.9, 5) * np.maximum(walk[on], 0.0)[:, None]
+            leaf = self._green((xz[on, None] + out[on, None] * at[..., None]).reshape(-1, 2))
+            leaf = np.nanmean(leaf.reshape(at.shape), axis=1)
+            leaf = median_filter(leaf, 15, mode="nearest")
+            on[on] = (leaf < street_curbs.GRASS_GREEN) | (walk[on] < behind)
+            on = _long_runs(on, s, FLUSH_RUN_M)
+            edge = getattr(fit, f"edge_{name}")
+            edge[on] = (now + walk - behind)[on]
+            self.stats["flush_km"] += float(on.mean()) * (s[-1] - s[0]) / 1000.0
 
     def _green(self, xz: np.ndarray) -> np.ndarray:
         px = np.asarray(self.ground.sample_at(xz, RES_M), float)
@@ -1914,10 +1977,18 @@ class PhotoRoads:
         shift = shift + level
         shift = shift + free * straighten(m.centre[:, [0, 2]] + left * shift[:, None], left)
         far = np.minimum(s - s[0], s[-1] - s) < SIDES_END_M
-        half, side = street_sides(m.centre[:, [0, 2]] + left * shift[:, None], left, s, half,
-                                  far | np.asarray(m.bridge, bool) | (keep_out <= 5.0))  # fmt: skip
-        shift = shift + side
-        fit.shift = shift
+        fit.half, fit.shift = half, shift
+        fit.pin = np.asarray(m.bridge, bool) | (keep_out <= 5.0)
+        fit.edge_left = np.where(ok, fit.edge_left + level, np.nan)
+        fit.edge_right = np.where(ok, fit.edge_right - level, np.nan)
+        width, sure = _seen_width(fit)
+        r = np.linspace(s[0], s[-1], max(int(round((s[-1] - s[0]) / STREET_STEP_M)), 1) + 1)
+        width = steady_width(np.interp(r, s, width), np.interp(r, s, sure), STREET_STEP_M)
+        half = fit.half = 0.5 * np.interp(s, r, width)
+        side = middle_of(m.centre[:, [0, 2]] + left * shift[:, None], left, s, 2.0 * half,
+                         fit.edge_left - shift, fit.edge_right + shift, far | fit.pin)  # fmt: skip
+        fit.moved(side)
+        shift = fit.shift
         geo.model = dataclasses.replace(
             m, half_width=half, centre=m.centre + m.left * shift[:, None]
         )
@@ -2228,13 +2299,89 @@ class PhotoRoads:
                 if not any(r.get("deck", (False, False))):
                     now = now + left * straighten(now, left)[:, None]
                 r["xz"] = now
-            if f is not None and not any(r.get("deck", (False, False))):
-                near = np.minimum(s - s[0], s[-1] - s) < SIDES_END_M
-                f.half, side = street_sides(r["xz"], left, s, f.half, near)
-                r["xz"] = r["xz"] + left * side[:, None]
-                off = off + left * side[:, None]
             if f is not None:  # its lines went with it: they run along its edges
                 f.shift = np.einsum("ij,ij->i", off, left)
+        self._steady_streets(raw, fits, geo, ends, split)
+
+    def _steady_streets(self, raw, fits, geo, ends, split) -> None:
+        """One width per street, through its junctions, and its middle between its curbs."""
+        ok = [f is not None and not any(r.get("deck", (False, False)))
+              for f, r in zip(fits, raw, strict=True)]  # fmt: skip
+        for chain in _streets(fits, geo, ends, split, ok):
+            seen, weight, at, pins = [], [], [], []
+            for k, turned in chain:
+                f, s = fits[k], geo[k][0]
+                w, m = _seen_width(f)
+                n = max(int(round((s[-1] - s[0]) / STREET_STEP_M)), 1) + 1
+                r = np.linspace(s[0], s[-1], n)
+                w, m = np.interp(r, s, w), np.interp(r, s, m)
+                if turned:
+                    w, m = w[::-1], m[::-1]
+                at.append((sum(map(len, seen)), n))
+                seen.append(w)
+                weight.append(m)
+                pins.append(f.pin is not None)
+            width = steady_width(np.concatenate(seen), np.concatenate(weight), STREET_STEP_M)
+            for (k, turned), (a, n) in zip(chain, at, strict=True):
+                f, s, left = fits[k], geo[k][0], geo[k][3]
+                w = width[a : a + n][::-1] if turned else width[a : a + n]
+                w = np.interp(s, np.linspace(s[0], s[-1], n), w)
+                f.half = 0.5 * w
+                if f.edge_left is None:
+                    continue
+                near = np.minimum(s - s[0], s[-1] - s) < SIDES_END_M
+                side = middle_of(raw[k]["xz"], left, s, w, f.edge_left - f.shift,
+                                 f.edge_right + f.shift, near)  # fmt: skip
+                raw[k]["xz"] = raw[k]["xz"] + left * side[:, None]
+                f.moved(side)
+
+
+def _seen_width(fit: RoadFit) -> tuple[np.ndarray, np.ndarray]:
+    """(width, how sure (0-1)) per station: as seen between both edges, else as fitted."""
+    width, sure = 2.0 * fit.half, np.full(len(fit.half), UNSEEN)
+    if fit.edge_left is not None:
+        both = np.isfinite(fit.edge_left) & np.isfinite(fit.edge_right)
+        width = np.where(both, fit.edge_left + fit.edge_right, width)
+        sure = np.where(both, 1.0, sure)
+    if fit.pin is not None:
+        width, sure = np.where(fit.pin, 2.0 * fit.half, width), np.where(fit.pin, PINNED, sure)
+    return width, sure
+
+
+def _streets(fits, geo, ends, split, ok) -> list[list[tuple[int, bool]]]:
+    """The pieces that run on into one another as one street: [(piece, turned round), ...]."""
+    pairs = []
+    for legs in ends.values():
+        for i, (ka, ea) in enumerate(legs):
+            for kb, eb in legs[i + 1 :]:
+                if ka == kb or not (ok[ka] and ok[kb]) or split[ka] or split[kb]:
+                    continue
+                out = 1.0 if (ea == 0) == (eb == 0) else -1.0
+                dot = -out * float(geo[ka][2][ea] @ geo[kb][2][eb])
+                if dot > 0.93 and abs(fits[ka].half[ea] - fits[kb].half[eb]) < 1.5:
+                    pairs.append((dot, (ka, ea), (kb, eb)))
+    joined: dict[tuple[int, int], tuple[int, int]] = {}
+    for _, a, b in sorted(pairs, reverse=True):
+        if a not in joined and b not in joined:
+            joined[a], joined[b] = b, a
+    out, done = [], set()
+    # (from the ends of chains first, then what is left: circles)
+    starts = [(k, 0) for k in range(len(fits)) if (k, 0) not in joined]
+    starts += [(k, -1) for k in range(len(fits)) if (k, -1) not in joined]
+    starts += [(k, 0) for k in range(len(fits))]
+    for k, e in starts:
+        if k in done or not ok[k]:
+            continue
+        chain = []
+        while k not in done:
+            done.add(k)
+            chain.append((k, e == -1))
+            nxt = joined.get((k, -1 if e == 0 else 0))
+            if nxt is None:
+                break
+            k, e = nxt
+        out.append(chain)
+    return out
 
 
 def _over_bridges(half: np.ndarray, s: np.ndarray, deck: np.ndarray, sure: np.ndarray):
@@ -2264,6 +2411,8 @@ def _open_out(fits, geo, two: tuple[int, int], half: tuple[int, int]) -> None:
     order = np.arange(len(s)) if eq == 0 else np.arange(len(s))[::-1]
     on = order[np.cumprod(wider[order]).astype(bool)]  # from the split, without a gap
     f.half[on] = reach[on]
+    f.pin = np.zeros(len(s), bool)
+    f.pin[on] = True
 
 
 def _inherit(fits, geo, ends) -> None:

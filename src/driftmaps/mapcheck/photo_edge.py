@@ -108,7 +108,8 @@ def built(net, centre, reach_m: float) -> shapely.Geometry:
     quads = shapely.make_valid(quads[shapely.intersects(quads, disc)])
     road = shapely.union_all([net.polygons["asphalt"].intersection(disc), *quads])
     if not net.route_cut.is_empty:  # (what is left of the strip beyond the cut lies under it)
-        road = road.difference(net.route_cut).buffer(-THIN_M).buffer(THIN_M)
+        road = road.buffer(0.03).difference(net.route_cut)  # (no hairline between the pieces)
+        road = road.buffer(-THIN_M - 0.03).buffer(THIN_M)
     islands = net.polygons.get("islands")
     if islands is not None:
         road = road.union(islands.intersection(disc))

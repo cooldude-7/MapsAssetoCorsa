@@ -2394,11 +2394,13 @@ def _route_edges(geo: TrackGeometry, aerial: AerialGround, fix: EdgeFix) -> None
 
 
 def _photo_roads(geo: TrackGeometry, aerial: AerialGround, osm: NetworkData | None,
-                 centre0: np.ndarray, curbs: CurbScan | None = None) -> PhotoRoads:  # fmt: skip
+                 centre0: np.ndarray, curbs: CurbScan | None = None,
+                 walks: SidewalkIndex | None = None) -> PhotoRoads:  # fmt: skip
     """The roads as the aerial photo shows them (`geometry.road_fit`), the route done;
-    `centre0`: its stations before the photo moved them. `curbs`: the laser scan's."""
+    `centre0`: its stations before the photo moved them. `curbs`: the laser scan's, `walks`: the
+    surveyed sidewalks."""
     m, route = geo.model, geo.route
-    photo = PhotoRoads(aerial, curbs)
+    photo = PhotoRoads(aerial, curbs, walks)
     lines = [_xz(geo.projection, w.lonlat) for w in (osm.ways if osm else ())
              if w.tags.get("highway") and len(w.lonlat) >= 2]  # fmt: skip
     if lines:
@@ -4518,7 +4520,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             centre0 = geo.model.centre
             _route_edges(geo, aerial, edge_fix)
             geo.query_centre = geo.model.centre  # (downloads stay cached as the fit improves)
-            photo_roads = _photo_roads(geo, aerial, osm_net, centre0, curbs)
+            photo_roads = _photo_roads(geo, aerial, osm_net, centre0, curbs, walk_index)
             _route_lanes(geo, urban_ctx, osm_net)
             _route_section(geo, walk_index)
         t_aerial = time.perf_counter() - t_aerial

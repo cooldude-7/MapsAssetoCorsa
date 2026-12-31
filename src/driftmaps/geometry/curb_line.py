@@ -17,6 +17,10 @@ SHARP = 8.0  # and more, for a sudden one: a corner has a radius
 ROUNDS, LEAST, NOISE_M = 25, 1e-3, 0.12
 STREET_STEP_M = 1.0
 END_HOLD = 1e4
+UNSEEN = 0.02  # what the map says of a street nobody has seen, against what was seen
+WIDTH_SLOPE = 1.5  # what a metre of change of the width costs, against (metres off)^2 * metres
+WIDTH_BEND = 0.5
+WIDTH_LEAST = 1e-3
 BAND = 3
 
 
@@ -70,25 +74,60 @@ def as_laid(
     return move
 
 
-def street_sides(
-    xz: np.ndarray, left: np.ndarray, s: np.ndarray, half: np.ndarray, fixed: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """(half widths, how far the middle moves to the left) at the stations `s` (N,) of a street
-    `xz` (N, 2) with both its edges laid as curbs; where `fixed` it stays."""
+def steady_width(seen: np.ndarray, weight: np.ndarray, step: float) -> np.ndarray:
+    """The width (N,) of a street from what was `seen` of it every `step` metres: the same for
+    long, and where the street does get wider or narrower one straight taper from the one width
+    to the other. A short pinch or bulge is the reading's, not the street's."""
+    n = len(seen)
+    if n < 4:
+        return np.full(n, float(np.average(seen, weights=weight + 1e-9)))
+    out = np.full(n, float(np.median(seen[weight >= np.quantile(weight, 0.5)])))
+    w = weight * step
+    trust, slope, bend = np.ones(n), np.ones(n - 1), np.ones(n - 2)
+    for _ in range(3 * ROUNDS):
+        band = np.zeros((3, n))
+        g = WIDTH_SLOPE * slope / step**2 * step
+        band[2, :-1] += g
+        band[2, 1:] += g
+        band[1, 1:] -= g
+        h = WIDTH_BEND * bend / step**2
+        for k, c in ((0, 1.0), (1, 4.0), (2, 1.0)):
+            band[2, k : n - 2 + k] += c * h
+        band[1, 1:-1] -= 2.0 * h
+        band[1, 2:] -= 2.0 * h
+        band[0, 2:] += h
+        band[2] += w * trust + 1e-9
+        out = solveh_banded(band, w * trust * seen)
+        d = np.diff(out) / step
+        slope = 1.0 / np.maximum(np.abs(d), WIDTH_LEAST)
+        bend = 1.0 / np.maximum(np.abs(np.diff(d)), WIDTH_LEAST)
+        trust = 1.0 / np.maximum(np.abs(out - seen) / NOISE_M, 1.0)
+    return out
+
+
+def middle_of(
+    xz: np.ndarray, left: np.ndarray, s: np.ndarray, width: np.ndarray,
+    edge_left: np.ndarray, edge_right: np.ndarray, fixed: np.ndarray,
+) -> np.ndarray:  # fmt: skip
+    """How far the middle line `xz` (N, 2) of a street has to move to the left at its stations
+    `s` so that a street of `width` (N,) lies between its edges as seen (distances to the left
+    and to the right, NaN: not seen; one of them is enough), as a smooth line. Where `fixed` it
+    stays."""
     total = float(s[-1] - s[0])
     n = int(round(total / STREET_STEP_M)) + 1
     if n < 12:
-        return half.copy(), np.zeros(len(s))
+        return np.zeros(len(s))
+    both = np.isfinite(edge_left) & np.isfinite(edge_right)
+    want = np.where(np.isfinite(edge_left), edge_left - 0.5 * width, 0.5 * width - edge_right)
+    want = np.where(both, 0.5 * (edge_left - edge_right), want)
+    know = np.isfinite(want)
     r = np.linspace(s[0], s[-1], n)
     p, lf = (np.stack([np.interp(r, s, v[:, k]) for k in (0, 1)], axis=1) for v in (xz, left))
     lf /= np.maximum(np.hypot(*lf.T), 1e-9)[:, None]
-    h = np.interp(r, s, half)
+    seen = np.interp(r, s, know.astype(float)) > 0.99
+    to = np.interp(r, s, np.where(know, want, 0.0))
     stay = np.interp(r, s, np.asarray(fixed, float)) > 0.0
     stay[:2] = stay[-2:] = True
-    moves = [
-        np.interp(s, r, as_laid(np.zeros(n), np.ones(n), p + sign * lf * h[:, None], sign * lf,
-                                total / (n - 1), hold=END_HOLD * stay, stiff=STIFF_STREET,
-                                closed=False))
-        for sign in (1.0, -1.0)
-    ]  # fmt: skip
-    return half + 0.5 * (moves[0] + moves[1]), 0.5 * (moves[0] - moves[1])
+    move = as_laid(to, np.where(seen, 1.0, UNSEEN), p, lf, total / (n - 1),
+                   hold=END_HOLD * stay, stiff=STIFF_STREET, closed=False)  # fmt: skip
+    return np.interp(s, r, move)
