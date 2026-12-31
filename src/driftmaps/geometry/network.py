@@ -79,6 +79,7 @@ from driftmaps.geometry.line_tidy import (
     DOUBLE_M,
     clear_of_islands,
     clear_of_lines,
+    keep_centre,
     painted_runs,
     tidy_lines,
 )
@@ -3804,7 +3805,9 @@ def _side_paint(sr: SideRoad, right_hand: bool = True) -> list[PaintLine]:
         centre_gap=CENTRE_GAP_M, edge_width=EDGE_LINE_WIDTH_M, edge_inset=EDGE_LINE_INSET_M,
     )  # fmt: skip
     # (A side road starts and ends at its junctions: none in between.)
-    return tidy_lines(merge_lines(plines, sr.fit), m.s, m.half_width, urban, np.full(n, sr.oneway))
+    lines = tidy_lines(merge_lines(plines, sr.fit), m.s, m.half_width, urban,
+                       np.full(n, sr.oneway))  # fmt: skip
+    return keep_centre(lines, plines, m.s)
 
 
 def _side_lines(

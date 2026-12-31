@@ -31,7 +31,7 @@ from scipy.ndimage import uniform_filter1d
 
 from driftmaps.geometry.lanes import PaintLine
 
-__all__ = ["clear_of_islands", "clear_of_lines", "painted_runs", "tidy_lines"]
+__all__ = ["clear_of_islands", "clear_of_lines", "keep_centre", "painted_runs", "tidy_lines"]
 
 DASH_JOIN_M = 13.0  # dashes (3 m line, at most 9 m gap) this near belong to one line
 DOUBLE_M = 1.0  # two white lines this close are one (the least bike lane is 1.2 m)
@@ -57,6 +57,8 @@ TAPER = 10.0  # metres along the road for each metre the yellow line moves over
 TAPER_M = (10.0, 45.0)
 KINK_M, KINK_LEN_M = 0.8, 6.0  # no line between two lanes moves this far aside in this length
 POCKET_M = 1.0  # the yellow line this far to the left (as driven) makes room for a turn lane
+LOST_M = 12.0  # a two-way road's yellow line may be missing for less than this
+NEAR_M = 40.0  # ... and goes on from another piece this near
 STREET_M = 12.0  # no taper this near another street: the turn lane ends at its stop line
 
 
@@ -115,6 +117,54 @@ def tidy_lines(
     _no_kinks(out, s, streets)
     _inside(out, half)
     return [p for p in out if p.keep.any()]
+
+
+def keep_centre(
+    lines: Sequence[PaintLine], rule: Sequence[PaintLine], s: np.ndarray
+) -> list[PaintLine]:
+    """`lines` with the yellow line of a two-way road wherever the `rule` has one but the photo
+    shows none (trees, shadows, worn paint): from one seen piece to the next."""
+    s = np.asarray(s, np.float64)
+    centre = [p for p in rule if p.colour == "yellow" and p.role == "centre" and p.keep.any()]
+    out = list(lines)
+    if not centre or len(s) < 3:
+        return out
+    yellow = [(p, _extent(p, s)) for p in lines if p.colour == "yellow"]
+    want = np.any([_extent(p, s) for p in centre], axis=0)
+    have = np.any([e for _, e in yellow], axis=0) if yellow else np.zeros(len(s) - 1, bool)
+    base = np.mean([p.offset for p in centre], axis=0)
+
+    def beside(at: int, end: int) -> float | None:
+        """How far the yellow line nearest to segment `at` lies from the rule's."""
+        if not (0 <= at < len(have)) or abs(s[at] - s[end]) > NEAR_M:
+            return None
+        k = at if at >= end else at + 1
+        off = [p.offset[k] - base[k] for p, e in yellow if e[at]]
+        return float(np.mean(off)) if np.ptp(off) < 2 * TWIN_M else float(min(off, key=abs))
+
+    new = []
+    for a, b in painted_runs(want & ~have, s, 3.0):
+        if s[b] - s[a] < LOST_M:
+            continue
+        before, after = np.flatnonzero(have[:a]), np.flatnonzero(have[b:])
+        ends = [beside(int(before[-1]), a) if len(before) else None,
+                beside(int(after[0]) + b, b) if len(after) else None]  # fmt: skip
+        seen = [e for e in ends if e is not None]
+        first, last = (e if e is not None else (seen[0] if seen else 0.0) for e in ends)
+        if abs(last - first) > 1.5 / TAPER * (s[b] - s[a]):
+            continue  # a turn lane begins or ends somewhere here
+        move = np.interp(s, [s[a], s[b]], [first, last])
+        span = np.zeros(len(s) - 1, bool)
+        span[a:b] = True
+        new += [dataclasses.replace(p, offset=np.asarray(p.offset) + move, keep=p.keep & span)
+                for p in centre]  # fmt: skip
+    for y in new:  # what was read as lane lines right beside it is the line itself, or a crack
+        close = _extent(y, s)
+        for i, p in enumerate(out):
+            if p.colour == "white":
+                on = close & (np.abs(p.offset - y.offset)[:-1] < NARROW_M)
+                out[i] = dataclasses.replace(p, keep=p.keep & ~on)
+    return [p for p in [*out, *new] if p.keep.any()]
 
 
 def _whites(lines: Sequence[PaintLine]) -> list[PaintLine]:

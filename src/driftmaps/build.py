@@ -331,7 +331,12 @@ from driftmaps.geometry.lanes import (
 from driftmaps.geometry.lidar_detail import LidarDetail, LidarOptions, junction_lights, open_lidar
 from driftmaps.geometry.lidar_objects import StreetObjects
 from driftmaps.geometry.lidar_signals import SignalArms
-from driftmaps.geometry.line_tidy import clear_of_islands, clear_of_lines, tidy_lines
+from driftmaps.geometry.line_tidy import (
+    clear_of_islands,
+    clear_of_lines,
+    keep_centre,
+    tidy_lines,
+)
 from driftmaps.geometry.network import (
     CURB_CUT_TRANSITION_M,
     DRIVEWAY_DOOR_MARGIN_M,
@@ -2178,14 +2183,15 @@ def _route_lanes(geo: TrackGeometry, ctx: UrbanContext, osm: NetworkData | None 
     geo.lane_layout = road_lanes(m.half_width, ways, right_hand=geo.driving_side == "right")
     geo.lane_layout = apply_layout(geo.lane_layout, geo.photo_fit)
     n = len(m)
-    geo.paint = paint_lines(
+    rule = paint_lines(
         m.s, geo.lane_layout, urban=geo.urban, highway=[t.get("highway", "") for t in tags],
         centre_ok=m.centre_line, edge_ok=np.ones(n, bool), oneway=np.asarray(geo.oneway),
         lined=np.array([line_tag(t) for t in tags]),
     )  # fmt: skip
-    geo.paint = tidy_lines(merge_lines(geo.paint, geo.photo_fit), m.s, m.half_width, geo.urban,
-                           np.asarray(geo.oneway), _nodes_s(geo),
-                           _nodes_s(geo, _lesser_ways(osm)))  # fmt: skip
+    lines = tidy_lines(merge_lines(rule, geo.photo_fit), m.s, m.half_width, geo.urban,
+                       np.asarray(geo.oneway), _nodes_s(geo),
+                       _nodes_s(geo, _lesser_ways(osm)))  # fmt: skip
+    geo.paint = keep_centre(lines, rule, m.s)
 
 
 LESSER_ROADS = frozenset({"service", "track", "footway", "cycleway", "path", "pedestrian"})
@@ -4949,7 +4955,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         "elevation_min_m": float(z.min()),
         "elevation_max_m": float(z.max()),
         "max_grade": float(grade.max()),
-        "max_profile_deviation_m": float(np.nanmax(np.abs(z - geo.raw_z))),
+        "max_profile_deviation_m": _profile_deviation(geo, z),
         "profile_rms_vs_dem_m": float(
             np.sqrt(np.nanmean((z - geo.raw_z)[~(m.bridge | geo.tunnel)] ** 2))
         ),
@@ -4983,6 +4989,13 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     progress("Track built", 1.0)
     alerts = [n for n in notes if n.startswith(_ALERT_PREFIXES)]
     return BuildResult(track_dir, track_id, stats, notes, geo, images, sc, alerts)
+
+
+def _profile_deviation(geo: TrackGeometry, z: np.ndarray) -> float:
+    """How far the road lies from the ground at most, bridges and tunnels apart."""
+    span = np.asarray(geo.model.bridge, bool) | np.asarray(geo.tunnel, bool)
+    off = np.abs(z - geo.raw_z)[~_pad_mask(span, geo.model.s, BRIDGE_WEIGHT_PAD_M)]
+    return float(np.nanmax(off)) if np.isfinite(off).any() else 0.0
 
 
 def _traffic_cars(track_dir: Path, sc, notes: list) -> None:

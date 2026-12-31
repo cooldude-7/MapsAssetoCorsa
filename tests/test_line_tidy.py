@@ -263,3 +263,22 @@ def test_a_lane_line_moves_aside_in_a_taper():
     assert np.abs(np.diff(out.offset)).max() < 0.14
     assert abs(out.offset[60] + 3.2) < 1e-6 and abs(out.offset[140] + 4.8) < 1e-6
     assert 0.25 < out.keep.mean() < 0.45  # still dashes
+
+
+def test_a_two_way_road_keeps_its_yellow_line_where_the_photo_shows_none():
+    s = np.arange(0.0, 300.0, 1.0)
+    n, mid = len(s), 0.5 * (s[:-1] + s[1:])
+    yellow = lambda off, keep: PaintLine("yellow", np.full(n, off), 0.1, keep, "centre")  # noqa: E731
+    rule = [yellow(0.0, (mid < 290))]
+    seen = [yellow(0.4, mid < 100), yellow(1.4, (mid > 180) & (mid < 290))]
+    crack = PaintLine("white", np.full(n, 1.8), 0.1, (mid > 110) & (mid < 130), "lane")
+    lane = PaintLine("white", np.full(n, -3.6), 0.1, mid < 290, "lane")
+    out = line_tidy.keep_centre([*seen, crack, lane], rule, s)
+    added = [p for p in out if p.colour == "yellow"][2:]
+    assert len(added) == 1 and added[0].keep.sum() == 80
+    assert abs(added[0].offset[100] - 0.4) < 0.02 and abs(added[0].offset[180] - 1.4) < 0.02
+    whites = [p for p in out if p.colour == "white"]
+    assert len(whites) == 1 and whites[0].offset[0] == -3.6
+    # Nothing is added where the rule has no yellow line (one way, a quiet street, a junction).
+    assert len(line_tidy.keep_centre(seen, [], s)) == 2
+    assert len(line_tidy.keep_centre(seen, [yellow(0.0, mid < 105)], s)) == 2
