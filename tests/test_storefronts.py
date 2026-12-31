@@ -405,3 +405,47 @@ def test_a_building_reaching_a_little_into_the_street_is_trimmed_not_lost():
     ring = got["t:near"].ring
     assert ring[:, 1].min() >= 4.0 + BuildingOptions().town_clearance_m - 1e-6
     assert shapely.Polygon(ring).area > 0.75 * 120.0
+
+
+def _garages(b) -> int:
+    return sum(d.style.startswith("garage") for d in b.doors)
+
+
+def test_an_untyped_row_at_the_sidewalk_among_shops_is_a_main_streets_building():
+    # The pavement ends at z = 4; shops across the road, none in the row itself.
+    town = [_fp(f"t:{i}", _rect(-150 + 14 * i, 60, 10, 9), peak_m=7.0) for i in range(20)]
+    across = [(np.array([x, -10.0]), {"shop": "books", "name": "Books"}) for x in (-9.0, 3.0)]
+    far = [(p + [0.0, 150.0], t) for p, t in SHOPS]
+    row = _fp("t:row", _rect(-15, 6.5, 30, 11), peak_m=7.5)
+    got = _place([row, *town], shops=across)["t:row"]
+    assert (got.use, got.ground_style, got.roof.shape) == ("retail", "storefront", "flat")
+    assert not got.shops and not _garages(got)  # plain shop windows, no invented name
+    # Homes: the same row far from any shop, behind front yards, or typed as terrace houses.
+    for fp, shops in (
+        (row, far),
+        (_fp("t:row", _rect(-15, 12, 30, 11), peak_m=7.5), across),
+        (_fp("t:row", _rect(-15, 6.5, 30, 11), {"building": "terrace"}, peak_m=7.5), across),
+    ):
+        home = _place([fp, *town], shops=shops)["t:row"]
+        assert home.category in ("house", "townhouse") and home.ground_style is None
+
+
+def test_a_garage_needs_room_for_a_car_before_it():
+    from driftmaps.geometry.drive_photo import Drives
+
+    town = [_fp(f"t:{i}", _rect(-150 + 14 * i, 60, 10, 9), peak_m=7.0) for i in range(20)]
+
+    def row(gap, strips=None):
+        def drives(bs):
+            return {i: Drives(b.front_normal, strips) for i, b in enumerate(bs)
+                    if b.id.startswith("t:r")}  # fmt: skip
+
+        fps = [_fp(f"t:r{i}", _rect(-120 + 40 * i, 4.0 + gap, 30, 11),
+                   {"building": "terrace"}, peak_m=7.5) for i in range(6)]  # fmt: skip
+        got = _place([*fps, *town], drives=None if strips is None else drives)
+        return sum(_garages(got[f.id]) for f in fps)
+
+    assert row(8.0) > 0 and row(2.5) == 0
+    wide = tuple((-40.0 * i - 20.0, -40.0 * i + 20.0) for i in range(-4, 5))
+    assert row(8.0, wide) > 0 and row(2.5, wide) == 0  # the sidewalk, seen as one wide strip
+    assert row(2.5, ((-106.5, -103.5),)) > 0  # a driveway between lawns
