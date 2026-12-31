@@ -44,18 +44,16 @@ def _strip_points(strip: shapely.Geometry) -> np.ndarray:
     out = []
     for p in shapely.get_parts(strip):
         x0, z0, x1, z1 = p.bounds
+        shapely.prepare(p)
         # A strip that goes round a block has a bounding box a hundred times its size.
-        for x in np.arange(x0, x1, 200.0):
-            for z in np.arange(z0, z1, 200.0):
-                part = p if x1 - x0 <= 200.0 and z1 - z0 <= 200.0 else shapely.clip_by_rect(
-                    p, x, z, x + 200.0, z + 200.0)  # fmt: skip
-                if part.is_empty:
+        for x in np.arange(x0, x1, 50.0):
+            for z in np.arange(z0, z1, 50.0):
+                b1, d1 = min(x + 50.0, x1), min(z + 50.0, z1)
+                if not p.intersects(shapely.box(x, z, b1, d1)):
                     continue
-                a0, b0, a1, b1 = part.bounds
-                gx, gz = np.meshgrid(np.arange(a0, a1, STEP_M) + STEP_M / 2,
-                                     np.arange(b0, b1, STEP_M) + STEP_M / 2)  # fmt: skip
-                shapely.prepare(part)
-                ok = shapely.contains_xy(part, gx, gz)
+                gx, gz = np.meshgrid(np.arange(x, b1, STEP_M) + STEP_M / 2,
+                                     np.arange(z, d1, STEP_M) + STEP_M / 2)  # fmt: skip
+                ok = shapely.contains_xy(p, gx, gz)
                 out.append(np.stack([gx[ok], gz[ok]], axis=1))
     return np.concatenate(out) if out else np.zeros((0, 2))
 

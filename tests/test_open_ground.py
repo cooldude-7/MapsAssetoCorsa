@@ -18,7 +18,7 @@ from driftmaps.geo.overpass import OverpassError
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geometry import open_ground as og
 from driftmaps.geometry.aerial_ground import classify
-from driftmaps.geometry.paved_front import PavedFront
+from driftmaps.geometry.paved_front import PavedFront, _strip_points
 from driftmaps.geometry.terrain import Terrain
 
 PROJ = LocalProjection(44.0, -80.0)
@@ -299,6 +299,15 @@ def test_the_pavement_goes_on_to_the_shops():
     assert got.contains(shapely.box(-50, 5.1, 50, 9.9))
     assert got.bounds[1] > 4.9  # not across the street
     assert got.intersection(shops).area < 0.5
+
+
+def test_a_strip_round_a_whole_quarter_is_looked_at_everywhere():
+    ring = shapely.box(0, 0, 640, 430)
+    ring = ring.difference(ring.buffer(-1.8, join_style="mitre"))
+    spike = shapely.Polygon([(640, 100), (800, 100.4), (640, 101.8)])  # ends in a cell's corner
+    got = _strip_points(shapely.union(ring, spike))
+    assert len(got) == pytest.approx(ring.area + spike.area, rel=0.25)
+    assert shapely.contains_xy(shapely.union(ring, spike), got[:, 0], got[:, 1]).all()
 
 
 # -- the KN5 -------------------------------------------------------------------------------------
