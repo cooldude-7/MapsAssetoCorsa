@@ -49,3 +49,11 @@ def test_the_curb_across_from_a_stem_is_one_line_between_the_built_edges():
     assert line[-1] == pytest.approx((13, -6.5), abs=0.1)
     assert np.all(np.diff(line[:, 1]) < 0.02)  # no bulge either way
     assert np.abs(np.diff(line[:, 1]) / np.diff(line[:, 0])).max() < 0.12
+
+
+def test_a_big_change_of_width_is_a_long_taper():
+    x = SimpleNamespace(arms=[arm((1, 0), (-9.5, 5), 1.0), arm((-1, 0), (-5, 5), 1.0)])
+    lines = through_sides(x, tee(4.5))
+    line = min(lines, key=lambda q: q[:, 1].min())
+    assert abs(line[-1][0] - line[0][0]) > 20.0
+    assert np.abs(np.diff(line[:, 1]) / np.diff(line[:, 0])).max() < 0.45

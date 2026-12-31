@@ -67,8 +67,8 @@ def edges(ctx: Ctx) -> dict[str, list[dict]]:
     solid = [net.polygons["asphalt"], net.polygons["islands"]]
     hits = []
     for x in net.intersections:
-        if x.kind not in ("signal", "all_way"):
-            continue
+        if not any(a.public for a in x.arms):
+            continue  # (parking lots)
         disc = shapely.Point(x.centre).buffer(NEAR_M + 25.0)
         near = quads[shapely.intersects(quads, disc)]
         whole = shapely.union_all([*(g.intersection(disc) for g in solid), *near])

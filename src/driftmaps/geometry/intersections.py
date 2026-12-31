@@ -947,6 +947,8 @@ def box_of(x: Intersection) -> shapely.Geometry:
 
 THROUGH_DEG = (150.0, 212.0)  # between two arms with no road between them: one straight side
 SIDE_BAND_M = 7.0
+TAPER = 5.0  # a road gets a metre wider over this many along it, at least
+TAPER_MOST_M = 14.0  # ... reaching this far into each arm
 
 
 def through_sides(x: Intersection, pavement: shapely.Geometry | None = None) -> list[np.ndarray]:
@@ -964,10 +966,13 @@ def through_sides(x: Intersection, pavement: shapely.Geometry | None = None) -> 
         if not THROUGH_DEG[0] <= gap % 360.0 <= THROUGH_DEG[1]:
             continue
         ends = []
-        for arm, lat in ((a, a.span[1]), (b, b.span[0])):
+        mouths = [a.clear_t if a.crosswalk_t is None else max(a.crosswalk_t, a.clear_t)
+                  for a in (a, b)]  # fmt: skip
+        jump = abs(abs(a.span[1]) - abs(b.span[0]))
+        more_t = float(np.clip(0.5 * (TAPER * jump - sum(mouths)), 3.0, TAPER_MOST_M))
+        for arm, lat, t in ((a, a.span[1], mouths[0]), (b, b.span[0], mouths[1])):
             side = np.array([-arm.axis[1], arm.axis[0]])
-            t = arm.clear_t if arm.crosswalk_t is None else max(arm.crosswalk_t, arm.clear_t)
-            t += 3.0 if pavement is not None else 0.0
+            t += more_t if pavement is not None else 0.0
             at = []
             for more in (0.0, 4.0):
                 c = arm.origin + arm.axis * (t + more)
