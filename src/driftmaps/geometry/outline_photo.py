@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
-from scipy.ndimage import uniform_filter1d
+from scipy.ndimage import maximum_filter1d, uniform_filter1d
 from scipy.sparse import csc_matrix, diags
 from scipy.sparse.linalg import spsolve
 
@@ -35,6 +35,8 @@ PHOTO_CELLS = 20.0  # so many cells of the photo weigh as much as one sure curb 
 PHOTO_BESIDE_SCAN = 0.15  # the photo's part where there is a scan
 PASSED = 1.5  # to lie behind a curb that the scan has
 CURB_SURE = 0.2
+HOLE_AT = np.arange(-3.0, 0.5, 0.3)  # metres across: a parked car
+HOLE_BESIDE_M = 1.5
 ISLAND_LESS = 0.6
 CURB_TOP_M = 0.22  # the step is the curb's face, its top is behind it
 SCAN_REACH_M = 5.5
@@ -143,7 +145,9 @@ def read_edges(
             score, seen, sure = _by_photo(alike, p, normal, centre, none_m, across, shut)
             seen -= behind_m
         if scan is not None:
-            score *= PHOTO_BESIDE_SCAN
+            # A car leaves a hole in the scan, and in the photo its side looks like the edge.
+            hole = np.isnan(scan.heights(p[:, None] + normal[:, None] * HOLE_AT[None, :, None]))
+            score *= PHOTO_BESIDE_SCAN * ~_wider(hole.any(axis=1))[:, None]
             rise = steps(scan.heights, p, normal, across, _along)
             curb = curb_of_road(rise)
             curb[shut] = 0.0
@@ -161,7 +165,8 @@ def read_edges(
                 continue
             step = across[path] - (behind_m - CURB_TOP_M)
             want = np.where(there, step, want)
-            seen, sure = np.where(there, step, np.nan), np.where(there, 1.0, 0.3 * sure)
+            sure = np.where(_wider(hole.any(axis=1)), 0.0, 0.3 * sure)
+            seen, sure = np.where(there, step, np.nan), np.where(there, 1.0, sure)
         move = smooth_moves(want, 0.05 + 0.95 * sure, p, normal)
         near = np.clip((none_m - far) / (none_m - full_m), 0.0, 1.0)
         move *= near * near * (3.0 - 2.0 * near)
@@ -171,6 +176,11 @@ def read_edges(
 
 def _along(a: np.ndarray) -> np.ndarray:
     return uniform_filter1d(a, int(AVERAGE_M / ALONG_M), axis=0, mode="wrap")
+
+
+def _wider(mask: np.ndarray) -> np.ndarray:
+    k = int(HOLE_BESIDE_M / ALONG_M)
+    return maximum_filter1d(mask.astype(np.uint8), 2 * k + 1, mode="wrap") > 0
 
 
 def curb_of_road(rise: np.ndarray) -> np.ndarray:

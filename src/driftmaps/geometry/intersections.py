@@ -616,8 +616,10 @@ def _no_crosswalk(reads: Sequence[object | None]) -> list[bool]:
     """Which arms of a signal have no crosswalk by the photo (`reads`, one `Mouth` per arm).
     It must be readable there: the paint of another arm's crosswalk shows. Where no arm shows
     one, worn paint or brick is as likely as none, so all of them must be bare up to their
-    stop lines."""
+    stop lines. Next to two crosswalks of brick a bare arm has one that is worn or asphalted."""
     got = [r for r in reads if r is not None]
+    if sum(r.kind == "brick" for r in got) > 1:
+        return [False] * len(reads)
     if any(r.kind is not None for r in got):
         return [r is not None and r.likely_clear for r in reads]
     bare = [r.clear and r.scores[1] < BARE_PAIR for r in got]
@@ -672,7 +674,9 @@ def lay_out(
     reads = [p[-1] for p in placed]
     _brick_walks(placed)
     none_there = _no_crosswalk(reads) if x.kind == "signal" else [False] * len(reads)
-    for (arm, ds, o, axis, side, photo), none in zip(placed, none_there, strict=True):
+    for (arm, ds, o, axis, side, photo), none, no_bars in zip(
+        placed, none_there, _no_bars(reads), strict=True
+    ):
         mapped, sure, at = None, None, []
         near = SIGNAL_CROSSING_NEAR_M if x.kind == "signal" else CROSSING_NEAR_M
         for nid, p, how, *marks in crossings:
@@ -693,8 +697,8 @@ def lay_out(
             kind, arm.photo = photo.kind, "seen"
         elif none:
             kind, arm.photo = None, "none"
-        elif photo is not None and kind == "ladder" and photo.scores[0] < BARS_SURE_NOT:
-            kind = "lines"  # worn lines are easily missed, bars never are
+        elif kind == "ladder" and no_bars:
+            kind = "lines"
         if sure == "zebra" and x.kind == "signal":
             sure = "ladder"  # mappers call both styles that; at signals bars have border lines
         # The map names the pattern itself; the photo, where it shows one, knows better.
@@ -770,6 +774,15 @@ BRICK_SURE, BRICK_PARTS = 0.02, 0.5  # of `photo_road.Brick`: no doubt about it 
 BRICK_FAINT = 0.004  # ... and worn away, where two others at the intersection are of brick
 BRICK_BACK_M = 7.0  # it may lie this far before the rule's place
 STOP_READ_AT = 0.22  # `read_mouth` gives the stop line's place this far across the road
+
+
+def _no_bars(reads: Sequence[object | None]) -> list[bool]:
+    """Which arms' crosswalks have no bars: worn lines are easily missed, bars never are. A town
+    paints an intersection alike: beside others without bars it is a car that looks like some."""
+    not_here = [r is not None and r.scores[0] < BARS_SURE_NOT for r in reads]
+    alike = not any(r is not None and r.kind == "ladder" for r in reads)
+    alike &= sum(not_here) >= 2 and sum(not_here) > 0.5 * len(reads)
+    return [no or (alike and r is not None) for no, r in zip(not_here, reads, strict=True)]
 
 
 def _brick_walks(placed: Sequence[tuple]) -> None:

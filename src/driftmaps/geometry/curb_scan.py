@@ -42,6 +42,7 @@ GROUND = 2
 BRIDGE = 17
 POINTS_LEAST = 5.0  # per square metre, or a curb cannot be told
 NEAR_M, FAR_M = 0.12, 0.5  # the ground is compared this far on either side of a place
+CAR_M2, CAR_FOOT_M = 2.0, 0.45  # a hole in the ground as big as a car, and what is round it
 STEP_NONE_M, STEP_SURE_M = 0.035, 0.09
 
 
@@ -97,6 +98,12 @@ def _patch(origin, count, height, light, area: float) -> Patch | None:
         return None
     base = float(np.median(height[count > 0]))
     weight = gaussian_filter(count.astype(float), SMOOTH)
+    # The ground at the foot of a parked car reads as a step: it goes with the car.
+    runs, _ = label(weight <= 0.02)
+    size = np.bincount(runs.ravel())
+    size[0] = 0
+    hole = binary_dilation((size > CAR_M2 / CELL_M**2)[runs], iterations=round(CAR_FOOT_M / CELL_M))
+    weight = np.where(hole, 0.0, weight)
     out = []
     for v in (np.where(count > 0, height - base, 0.0), light / 65535.0):
         total = gaussian_filter(v * count, SMOOTH)
@@ -248,7 +255,9 @@ ISLAND_THIN_M = 0.5
 ISLAND_FOOT_M = 0.15  # the outline found is this far inside the curb's foot
 HULL_SHARE = 0.62
 ROUND_M = 0.5
-BESIDE_M, BESIDE_SHARE = 1.3, 0.35
+FREE_SHARE = 0.6  # as much of an island lies in the road; land goes on beside it
+LAND_M = 0.10
+BESIDE_M = 1.3
 EDGE_M = 0.45  # what is raised this near the road's own edge belongs to the edge
 
 
@@ -265,7 +274,8 @@ def raised(patch: Patch, paved: shapely.Geometry) -> tuple[np.ndarray, np.ndarra
         over = f - _surface(f, road)
         road = inside & ~steep & (over < RAISED_M)
     # A road is domed: near by it is known best, once what stands on it is left out.
-    solid = binary_dilation(_blobs(inside & (over > RAISED_M) & (_rim(over) > 0.0)), iterations=2)
+    solid = _blobs(inside & (over > RAISED_M) & (_rim(over, inside) > 0.0))
+    solid = binary_dilation(solid, iterations=2)
     over = f - _surface(f, inside & ~steep & ~solid, NEAR_ROAD_M)
     return np.where(np.isfinite(h), over, np.nan), inside
 
@@ -286,18 +296,20 @@ def _blobs(high: np.ndarray) -> np.ndarray:
     return binary_opening(binary_closing(high, iterations=2), iterations=thin)
 
 
-def _rim(over: np.ndarray) -> np.ndarray:
-    """1 for the cells of every raised blob that has a curb round most of it, else 0."""
+def _rim(over: np.ndarray, inside: np.ndarray) -> np.ndarray:
+    """1 for the cells of every raised blob that has a curb round most of it, else 0. Where it
+    is cut off by the end of what is looked at (`inside`), it has none to show."""
     v = np.nan_to_num(over)
     runs, _ = label(_blobs(v > RAISED_M))
     out = np.zeros(over.shape)
     n = int(round(RIM_M / CELL_M))
+    cut = binary_dilation(~inside, iterations=n)
     for j, box in enumerate(find_objects(runs), start=1):
         wide = tuple(slice(max(b.start - 2 * n, 0), b.stop + 2 * n) for b in box)
         blob, a = runs[wide] == j, v[wide]
         size = 2 * n + 1
         low = minimum_filter(np.where(blob, np.inf, a), size)
-        edge = blob & ~binary_erosion(blob)
+        edge = blob & ~binary_erosion(blob) & ~cut[wide]
         inner = maximum_filter(np.where(blob, a, -np.inf), size)
         up = (inner - low)[edge]
         up = up[np.isfinite(up)]
@@ -306,26 +318,45 @@ def _rim(over: np.ndarray) -> np.ndarray:
     return out
 
 
-def islands(patch: Patch, paved: shapely.Geometry) -> list[shapely.Polygon]:
+def standing(
+    patch: Patch, paved: shapely.Geometry, disc: shapely.Geometry | None = None
+) -> tuple[list[shapely.Polygon], list[shapely.Polygon]]:
     """The islands and medians standing in `paved`, a road's whole surface up to its outer
-    curbs: outlines along the foot of their curbs."""
+    curbs: outlines along the foot of their curbs. And the land beside the road that `paved`
+    covers by mistake: as high as an island, but it goes on outside. `disc`: `paved` is cut off
+    there, and a median that goes on beyond it is none the less one."""
     over, _ = raised(patch, paved)
     core = shapely.contains_xy(paved.buffer(-EDGE_M), *patch.cells())
-    high = _blobs(core & (np.nan_to_num(over, nan=1.0) > RAISED_M))
-    high &= _rim(np.where(high, np.nan_to_num(over, nan=0.1), np.nan_to_num(over))) > 0
+    near = np.ones(core.shape, bool)
+    if disc is not None:
+        near = shapely.contains_xy(disc.buffer(-EDGE_M), *patch.cells())
+    over = np.nan_to_num(over)
+    high = _blobs(core & (over > RAISED_M))
+    high &= _rim(np.where(high, over, 0.0), core) > 0
+    whole, _ = label(near & (binary_dilation(core & high) | (~core & (over > RAISED_M))))
+    much = np.bincount(whole.ravel())
+    inner = np.bincount(whole[core], minlength=len(much))
     runs, _ = label(high)
-    out = []
+    out, land = [], []
     for j, box in enumerate(find_objects(runs), start=1):
-        if (runs[box] == j).sum() * CELL_M**2 < ISLAND_LEAST_M2:
+        mine = runs[box] == j
+        if mine.sum() * CELL_M**2 < ISLAND_LEAST_M2:
             continue
+        to = out
+        at = whole[box][mine]
+        k = int(np.bincount(at[at > 0]).argmax()) if at.any() else 0
+        if k and inner[k] < FREE_SHARE * much[k]:
+            if np.median(over[box][mine]) < LAND_M:  # a side street over a lowered curb
+                continue
+            to = land
         i0, j0 = box[0].start, box[1].start
         mask = binary_fill_holes(np.pad(runs[box] == j, 2)).astype(float)
         for ring in _outlines(gaussian_filter(mask, 1.2)):
             q = patch.origin + (ring + (j0 - 2 + 0.5, i0 - 2 + 0.5)) * CELL_M
             poly = shapely.make_valid(shapely.Polygon(q))
-            out += [tidy(p) for p in shapely.get_parts(poly)
-                    if p.geom_type == "Polygon" and p.area > ISLAND_LEAST_M2]  # fmt: skip
-    return out
+            to += [tidy(p) for p in shapely.get_parts(poly)
+                   if p.geom_type == "Polygon" and p.area > ISLAND_LEAST_M2]  # fmt: skip
+    return out, land
 
 
 def tidy(island: shapely.Polygon) -> shapely.Polygon:
@@ -345,13 +376,6 @@ def _width(p: shapely.Polygon) -> float:
     """Of a long shape: its area over its length."""
     long = max(shapely.length(shapely.oriented_envelope(p)) / 2.0 - 1.0, 1.0)
     return p.area / long
-
-
-def at_the_edge(island: shapely.Polygon, paved: shapely.Geometry) -> bool:
-    """Whether an "island" is really land beside the road: much of its outline runs along the
-    edge of `paved`, which was drawn too wide there."""
-    beside = island.exterior.intersection(paved.boundary.buffer(BESIDE_M)).length
-    return beside > BESIDE_SHARE * island.exterior.length
 
 
 # Marching squares: by which corners of a cell are in (1 up left, 2 up right, 4 down right,

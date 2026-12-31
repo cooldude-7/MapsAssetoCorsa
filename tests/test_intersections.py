@@ -455,3 +455,21 @@ def test_no_stop_line_lies_over_another_roads_crosswalk():
     (left,) = _beside([line], walks)  # nor does a scrap stay between two crosswalks
     assert left.bounds == pytest.approx((4.0, 0.0, 7.0, 0.45))
     assert _beside([line], [])[0].equals(line)
+
+
+def test_a_worn_brick_crosswalk_beside_two_others_is_one_too():
+    from driftmaps.geometry.photo_road import Mouth
+
+    brick, bare = Mouth(kind="brick"), Mouth(clear=True, likely_clear=True)
+    assert ix._no_crosswalk([bare, brick, brick, brick]) == [False] * 4
+    assert ix._no_crosswalk([bare, Mouth(kind="lines"), brick]) == [True, False, False]
+
+
+def test_a_car_on_a_crosswalk_is_no_bars():
+    from driftmaps.geometry.photo_road import Mouth
+
+    plain, car = Mouth(scores=(0.026, 2.0, 0.0, 0.1)), Mouth(scores=(0.059, 3.4, 0.0, 0.1))
+    assert ix._no_bars([plain, plain, car, plain]) == [True] * 4
+    assert ix._no_bars([plain, car, car, None]) == [True, False, False, False]
+    bars = Mouth(kind="ladder", scores=(0.2, 3.0, 0.0, 0.0))
+    assert ix._no_bars([bars, plain, plain, car]) == [False, True, True, False]

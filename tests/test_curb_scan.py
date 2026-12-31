@@ -81,6 +81,23 @@ def test_a_parked_car_hides_the_curb_but_moves_nothing():
     assert np.nanmax(np.abs(got.right - HALF)) < 0.3
 
 
+def test_the_outline_goes_straight_on_behind_a_parked_car():
+    """The photo sees the car's side as the edge; the scan has a hole there."""
+    car = lambda x, z: (x > 1.9) & (x < 3.7) & (np.abs(z - 4) < 2.4)  # noqa: E731
+    foot = lambda x, z: 0.2 * ((x > 1.8) & (x <= 1.9) & (np.abs(z - 4) < 2.4))  # noqa: E731
+    reader = Reader(lambda x, z: street(x, z) + foot(x, z), gone=car)
+    patch = curb_scan.CurbScan(reader).patch((0.0, 0.0), 40.0)
+    built = shapely.box(-3.7, -60, 3.7, 60)
+
+    def photo(q):
+        road = (np.abs(q[:, 0]) < HALF) & ~car(q[:, 0], q[:, 1])
+        return np.where(road[:, None], [90.0, 92, 95, 80], [120.0, 150, 80, 220])
+
+    edges = read_edges(photo, built, (0, 0), 0.55, 20.0, 34.0, patch)
+    e = edges[0]
+    assert np.abs(e.move[np.abs(e.ring[:, 1]) < 18]).max() < 0.25
+
+
 def test_a_bank_behind_grass_is_no_curb():
     bank = lambda x, z: np.where(np.abs(x) > 6.0, CURB, 0.0)  # noqa: E731
     grass = lambda x, z: np.where(np.abs(x) > 3.5, BRIGHT, DARK)  # noqa: E731
@@ -101,12 +118,19 @@ def test_the_islands_that_stand_and_no_other():
         return street(x, z) + CURB * median + hump
 
     patch = curb_scan.CurbScan(Reader(height)).patch((0.0, 0.0), 40.0)
-    found = curb_scan.islands(patch, shapely.box(-HALF, -38, HALF, 38))
+    found, land = curb_scan.standing(patch, shapely.box(-HALF, -38, HALF, 38))
     assert len(found) == 1
     real = shapely.box(-0.9, 5, 0.9, 25)
     assert found[0].intersection(real).area > 0.9 * real.area
     assert found[0].difference(real.buffer(0.3)).area < 0.5
-    assert not curb_scan.at_the_edge(found[0], shapely.box(-HALF, -38, HALF, 38))
+    assert not land
+
+
+def test_land_beside_a_road_drawn_too_wide_is_no_island():
+    patch = curb_scan.CurbScan(Reader(street)).patch((0.0, 0.0), 40.0)
+    found, land = curb_scan.standing(patch, shapely.box(-HALF, -38, HALF + 1.8, 38))
+    assert not found
+    assert land and abs(shapely.union_all(land).bounds[0] - HALF) < 0.4
 
 
 def test_outline_onto_the_curb_past_a_median():

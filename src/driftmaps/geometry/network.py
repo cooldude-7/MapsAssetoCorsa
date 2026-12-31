@@ -2795,10 +2795,8 @@ def _photo_outline(
         more, less = op.redrawn(whole, edges)
         if scan is not None:
             road = _road_and_islands(whole.union(more).difference(less), medians, disc)
-            found = curb_scan.islands(scan, road)
-            land = [p for p in found if curb_scan.at_the_edge(p, road)]
-            stand.append((shapely.Point(x.centre).buffer(full),
-                          [p for p in found if not any(p is q for q in land)]))  # fmt: skip
+            found, land = curb_scan.standing(scan, road, disc)
+            stand.append((shapely.Point(x.centre).buffer(full), found))
             if land:  # up to the edge, with the gap between
                 gap = curb_scan.BESIDE_M + 0.2
                 land = _union(land).union(road.boundary.buffer(0.01)).buffer(gap).buffer(-gap)
