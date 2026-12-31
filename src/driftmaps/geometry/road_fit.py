@@ -54,7 +54,7 @@ from driftmaps.geometry.photo_road import (
     read_road,
 )
 from driftmaps.geometry.photo_road import offsets as read_offsets
-from driftmaps.geometry.steady import hold, steady
+from driftmaps.geometry.steady import steady_edge
 
 __all__ = ["FIT_CLASSES", "PhotoRoads", "RoadFit", "apply_layout", "fit_road", "join_fits",
            "merge_lines"]  # fmt: skip
@@ -755,7 +755,7 @@ def fit_road(
     h0 = at(half)
     # Between two views of the edges the street goes on as it was, and small short swings are
     # the reading's.
-    m_l, m_r = (steady(hold(np.where(known, m - h0, np.nan), r) + h0, r, dip=EDGE_DIP_M)
+    m_l, m_r = (steady_edge(np.where(known, m - h0, np.nan), h0, r, one, EDGE_DIP_M)
                 for m in (m_l, m_r))  # fmt: skip
     f_l, f_r = m_l, m_r
     f_l, f_r = _mean(f_l, r, FADE_M), _mean(f_r, r, FADE_M)

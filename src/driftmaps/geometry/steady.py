@@ -12,13 +12,27 @@ from __future__ import annotations
 import numpy as np
 from scipy.ndimage import grey_closing, grey_opening, label
 
-__all__ = ["DIP_M", "HOLD_M", "SHORT_M", "SWELL_M", "hold", "steady"]
+__all__ = ["DIP_M", "HOLD_M", "SHORT_M", "SWELL_M", "hold", "steady", "steady_edge"]
 
 SHORT_M = 90.0  # a change of one edge that is over again within this ...
 SWELL_M = 1.2  # ... is none if it goes out less than this: a turn lane is wider
 DIP_M = 3.0  # ... or in less than this: what hides the curb hides more of it
 HOLD_M = 150.0  # this far from the last clear view of an edge it still goes on as it was ...
 FADE_M = 100.0  # ... and over this much more it goes back to the map's
+
+
+def steady_edge(off: np.ndarray, expected: np.ndarray, s: np.ndarray, one: np.ndarray,
+                dip: float = DIP_M) -> np.ndarray:  # fmt: skip
+    """An edge's distance (N,) from its reading `off` (from where the map has it, `expected`;
+    NaN: not seen), held and steadied. Each stretch by itself where `one` (N,), one-way or
+    not, changes: half a street beside an island is not as wide as the whole one."""
+    out = np.asarray(expected, float).copy()
+    one = np.asarray(one, bool)
+    cuts = [0, *(np.flatnonzero(one[1:] != one[:-1]) + 1).tolist(), len(s)]
+    for a, b in zip(cuts[:-1], cuts[1:], strict=True):
+        c = slice(a, b)
+        out[c] = steady(hold(off[c], s[c]) + out[c], s[c], dip=dip)
+    return out
 
 
 def hold(v: np.ndarray, s: np.ndarray, reach: float = HOLD_M, fade: float = FADE_M) -> np.ndarray:

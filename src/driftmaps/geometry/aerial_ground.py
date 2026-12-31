@@ -86,7 +86,7 @@ from scipy.spatial import cKDTree
 
 from driftmaps.geo.aerial import AerialError, AerialSource, to_mercator
 from driftmaps.geo.project import LocalProjection
-from driftmaps.geometry.steady import hold, steady
+from driftmaps.geometry.steady import steady_edge
 from driftmaps.parallel import on_threads
 from driftmaps.rows import unique_rows
 
@@ -959,12 +959,13 @@ def fix_route(
     skip: np.ndarray,
     fix: EdgeFix,
     fixed: np.ndarray | None = None,
+    oneway: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """(new half widths (N,), lateral centre shifts (N,), + = left) of the route from the
     photo; `expected` (N,) the modelled pavement edge distance, `skip` stations not measured
     (bridges: as wide as the road before and behind them), `fixed` stations whose centre must
     not move (junctions: the side roads meet the route's OSM nodes there; the shift fades in
-    over `JUNCTION_FADE_M`)."""
+    over `JUNCTION_FADE_M`), `oneway` (N,) not 0 where the road is."""
     n = len(s)
     reach = expected + MAX_EDGE_MOVE_M + 2.0
     e_l, e_r = measure_edges(ground, centre_xz, left_xz, reach)
@@ -989,7 +990,8 @@ def fix_route(
     # Where the photo does not show both edges the street goes on as it was, and small short
     # swings are the reading's (`geometry.steady`). Then averaged over 25 m.
     both &= _moving_mean(both.astype(float), s, COVER_WINDOW_M) >= COVER_LEAST
-    c_l, c_r = (np.clip(steady(hold(np.where(both, e - expected, np.nan), s) + expected, s)
+    one = np.zeros(n, bool) if oneway is None else np.asarray(oneway) != 0
+    c_l, c_r = (np.clip(steady_edge(np.where(both, e - expected, np.nan), expected, s, one)
                         - expected, -MAX_EDGE_MOVE_M, MAX_EDGE_MOVE_M)
                 for e in (e_l, e_r))  # fmt: skip
     w = (c_l + c_r) / 2

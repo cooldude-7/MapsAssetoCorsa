@@ -2335,7 +2335,7 @@ def _route_edges(geo: TrackGeometry, aerial: AerialGround, fix: EdgeFix) -> None
         _, k = cKDTree(m.centre[:, [0, 2]]).query(_xz(geo.projection, np.array(pts)))
         fixed[k] = True
     new, shift = fix_route(aerial, m.s, m.centre[:, [0, 2]], m.left[:, [0, 2]], m.half_width,
-                           m.half_width, m.bridge, fix, fixed)  # fmt: skip
+                           m.half_width, m.bridge, fix, fixed, geo.oneway)  # fmt: skip
     if not (np.any(new != m.half_width) or np.any(shift != 0.0)):
         return
     centre = m.centre + m.left * shift[:, None]
