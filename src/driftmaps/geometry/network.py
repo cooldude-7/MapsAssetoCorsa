@@ -1258,6 +1258,7 @@ def build_network(
     route_lanes: object | None = None,
     photo_roads: PhotoRoads | None = None,
     route_paint: Sequence[PaintLine] | None = None,
+    bare: Callable[[np.ndarray, np.ndarray], bool] | None = None,
 ) -> RoadNetwork:
     """Build the network around the route `model` (see the module docstring).
 
@@ -1272,7 +1273,8 @@ def build_network(
     (`geometry.streetscape.UrbanContext`) tells urban side roads from rural ones.
     `width_fix(xz, half_width, shoulder, curbed) -> half_width` corrects a paved side road's
     width from the aerial photo (`geometry.aerial_ground.side_width_fn`). `lights`: signals in
-    the laser scan; `fixes`: what the user said of an intersection. `signs_seen`:
+    the laser scan; `bare(xz, half_width)`: does a service road run through pavement
+    (`geometry.plazas.bare_sides`)? `fixes`: what the user said of an intersection. `signs_seen`:
     photographed stop and yield signs and traffic lights; `route_lanes`: the route's lane
     layout (`geometry.lanes.RoadLanes`), for its stop lines; `route_paint`: its lines, which a
     turn lane's line joins (`RoadNetwork.turn_lines`)."""
@@ -1439,10 +1441,18 @@ def build_network(
     owners: list[CentreLine] = []
     built: dict[int, int] = {}
     curbed: list[np.ndarray | None] = [None] * len(raw)
+    level: set[int] = set()  # roads with pavement right beside them, no shoulder
     if urban is not None:
         curbed = area_urban  # free roam
         if area_urban is None:
             curbed = _urban_flags(raw, models0, graph, urban, route_xz, route_urban)
+        for k, (r, m0) in enumerate(zip(raw, models0, strict=True) if bare is not None else ()):
+            # a plaza's own road, pavement on both sides in the photo: no curbs, no boulevard
+            t = graph.ways[int(r["ways"][len(r["ways"]) // 2])].tags
+            if t.get("highway") == "service" and curbed[k] is not None and curbed[k].any() and (
+                    bare(m0.centre[:, [0, 2]], m0.half_width)):  # fmt: skip
+                curbed[k] = np.zeros(len(m0), bool)
+                level.add(k)
     for i in order:
         r, m0 = raw[i], models0[i]
         xz = m0.centre[:, [0, 2]]
@@ -1473,6 +1483,8 @@ def build_network(
         urban_flags = curbed[i]
         if urban_flags is not None and paved and float(np.mean(urban_flags)) > 0.5:
             shoulder = 0.0  # curbed: the urban section takes the shoulder's place
+        if i in level:
+            shoulder = 0.0
         ow = is_oneway(tags)
         along = bool(r["along"][len(r["along"]) // 2])
         oneway = 0 if ow == 0 else (ow if along else -ow)
@@ -3826,6 +3838,7 @@ def build_driveways(
     options: NetworkOptions | None = None,
     *,
     infer: bool = True,
+    mouths: Sequence[shapely.Geometry] = (),
 ) -> DrivewayResult:
     """OSM driveways and inferred ones (`footprints`: the placed buildings' (polygon,
     building kind) in AC XZ, or (polygon, kind, fronts) where `fronts` are the building's
@@ -3840,9 +3853,13 @@ def build_driveways(
     that road's edge, as wide as the door + `DRIVEWAY_DOOR_MARGIN_M`, unless an OSM driveway
     already serves the building, it would cross another building or most of another
     driveway, or its mouth falls in a junction. Rural houses (and buildings without doors)
-    get one driveway from the road nearest to them (`DRIVEWAY_MAX_M`)."""
+    get one driveway from the road nearest to them (`DRIVEWAY_MAX_M`).
+
+    `mouths`: more places where the curb and the sidewalk drop (the entrances of parking lots,
+    `geometry.plazas`); what is paved behind them is built elsewhere."""
     options = options or NetworkOptions()
     res = DrivewayResult()
+    lot_mouths = list(mouths)
     if not net.route_columns:
         return res
     roads = _roads_for_driveways(net)
@@ -4098,7 +4115,14 @@ def build_driveways(
         net.masks.cut_right = np.zeros(len(useg), bool)
     out_l = 0.5 * (left_outer[:-1, [0, 2]] + left_outer[1:, [0, 2]])
     out_r = 0.5 * (right_outer[:-1, [0, 2]] + right_outer[1:, [0, 2]])
-    mouths: list[shapely.Geometry] = []  # curb cuts on the side roads' urban section
+    mouths = lot_mouths  # curb cuts on the side roads' urban section
+    if lot_mouths and useg.any():
+        lot_cut = _union(lot_mouths)
+        for outs, cut_mask in ((out_l, net.masks.cut_left), (out_r, net.masks.cut_right)):
+            hit = useg & shapely.intersects(lot_cut, shapely.points(outs))
+            if hit.any():
+                cut_mask[hit] = True
+                res.masks_changed = True
     outer_cls = [CentreLine(cl.xz, cl.y, cl.hw + sh) for _, cl, sh in roads]
 
     section = _union([urban_strip, *(net.urban_bands or {}).values()])

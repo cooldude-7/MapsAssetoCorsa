@@ -227,6 +227,7 @@ from driftmaps.geo.overpass import (
     paved_streets,
 )
 from driftmaps.geo.places import Places, PlacesUnavailable, fetch_places  # recognized places
+from driftmaps.geo.plaza_osm import fetch_plaza_things  # hook: geometry.plazas
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.roadside_osm import RoadsideOsm, fetch_roadside_osm
 from driftmaps.geo.router import Continuation, Route, route_continuations, route_text
@@ -236,6 +237,7 @@ from driftmaps.geo.water import OsmWater, WaterUnavailable, fetch_water
 from driftmaps.geo.waterfront import ShoreFeature, WaterfrontUnavailable, fetch_waterfront
 from driftmaps.geometry import harbour as harbours  # hook: docks and boats
 from driftmaps.geometry import parked_cars  # hook: parked cars
+from driftmaps.geometry import plazas as plaza  # hook: driving into parking lots
 from driftmaps.geometry.aerial_ground import (
     DETAIL_M as AERIAL_DETAIL_M,
 )
@@ -291,6 +293,7 @@ from driftmaps.geometry.driveway_clearance import (
     free_spot,
     on_driveway,
 )
+from driftmaps.geometry.fuel_canopies import split_canopies
 from driftmaps.geometry.furniture import (
     FurnitureMesh,
     FurnitureOptions,
@@ -340,10 +343,12 @@ from driftmaps.geometry.network import (
     MATERIALS as NETWORK_MATERIALS,
 )
 from driftmaps.geometry.places import (  # recognized places
+    DRIVABLE_REACH_M,
     PlaceContext,
     PlaceOptions,
     PlacesBuild,
     add_places,
+    area_polygons,
     drivable_corridor,
     photo_jobs,
     plan_places,
@@ -374,7 +379,7 @@ from driftmaps.geometry.roundabouts import pavers_texture
 from driftmaps.geometry.seams import step_faces
 from driftmaps.geometry.shores import WaterGround
 from driftmaps.geometry.storefronts import add_storefronts
-from driftmaps.geometry.street_items import POLE_UTILITY, StreetItem
+from driftmaps.geometry.street_items import POLE_UTILITY, StreetItem, highway_rank
 from driftmaps.geometry.street_plan import plan_street_objects, street_surface, streets_of
 from driftmaps.geometry.street_trees import refine_trees, sign_views, trunk_colliders
 from driftmaps.geometry.streetscape import (
@@ -2365,6 +2370,7 @@ def _network(
     seen: Sequence[SignSeen] = (),
     photo_roads: PhotoRoads | None = None,
     lights: SignalArms | None = None,
+    bare: Callable | None = None,
 ) -> RoadNetwork:
     """Side roads, junctions and roundabouts around the route (`geometry.network`)."""
     proj = geo.projection
@@ -2438,6 +2444,7 @@ def _network(
         route_lanes=geo.lane_layout,
         photo_roads=photo_roads,
         route_paint=geo.paint,
+        bare=bare,
     )
 
 
@@ -2504,10 +2511,17 @@ def _driveways(
     roads: RoadMeshes,
     paint: list[PaintLine] | None = None,
     section: RouteSection | None = None,
+    lots: plaza.PlazaPlan | None = None,
 ) -> RoadMeshes:
     """OSM and inferred driveways (they need the placed buildings) with their mailboxes; the
     route meshes are rebuilt when driveway mouths cut its edge lines or shoulders."""
-    res = build_driveways(net, _driveway_footprints(sc.buildings), ground, options.network_options)
+    mouths = []
+    if lots is not None:  # a parking lot's own driveways are paved with it (geometry.places)
+        mine = {ln.id for ln in lots.lanes}
+        net.driveway_ways = [w for w in net.driveway_ways if int(w.id) not in mine]
+        mouths = [d.mouth() for d in lots.doors]
+    res = build_driveways(net, _driveway_footprints(sc.buildings), ground, options.network_options,
+                          mouths=mouths)  # fmt: skip
     net.driveways = res.driveways
     net.planned_items = _off_driveways(net.planned_items, net, res.mouths) + res.items
     net.stats.update(res.stats)
@@ -3000,6 +3014,11 @@ def _buildings(
 
     landcover = _landcover_fn(geo, options)
     paved = sc.network.paved if sc.network is not None else None
+    footprints = split_canopies(  # hook: geometry.fuel_canopies
+        res.footprints, [p for p, t in shops if t.get("amenity") == "fuel"],
+        lambda ll: _xz(geo.projection, ll),
+        lambda xz: np.stack(geo.projection.to_lonlat(xz[:, 0], -xz[:, 1]), axis=1),
+        canopy, aerial)  # fmt: skip
 
     sc.wall_px = detail_levels.wall_texture_px(options.detail)
 
@@ -3016,7 +3035,7 @@ def _buildings(
 
     def place(c: CanopyFn | None) -> list[Building]:
         return place_buildings(
-            res.footprints, geo.projection, geo.near_model, ground,
+            footprints, geo.projection, geo.near_model, ground,
             corridor=corridor, canopy=c, seed=track_id, roads=roads, landcover=landcover,
             paved=paved, report=sc.building_report, areas=areas, local_roads=local,
             roof_fit=roof_fit, options=b_opts,
@@ -3031,7 +3050,7 @@ def _buildings(
         warnings.warn(f"lidar unavailable for building heights ({_short(e)})", stacklevel=2)
         sc.buildings = place(None)
     if sc.buildings:
-        lines = res.attributions_for({b.id for b in sc.buildings})
+        lines = res.attributions_for({b.id.removesuffix(":canopy") for b in sc.buildings})
         sc.attributions += [a for a in lines if a not in sc.attributions]
 
 
@@ -3244,8 +3263,87 @@ def _landmarks(geo, terrain, ground, item_ground, centres, canopy, aerial, place
     )  # fmt: skip
 
 
+def _plaza_plan(
+    geo: TrackGeometry, osm: Places, osm_net, net: RoadNetwork | None, corridor: shapely.Geometry,
+    options: BuildOptions, area, near_xz: np.ndarray,
+) -> plaza.PlazaPlan:  # fmt: skip
+    """Hook: the plazas' lanes, entrances and drivable ground (`geometry.plazas`)."""
+    lots = [p for a, p in area_polygons(osm, geo.projection)
+            if a.kind == "parking" and a.tags.get("access") != "no"]  # fmt: skip
+    if area is not None:
+        region = shapely.box(*area.network.box).buffer(-2.0)
+    else:
+        region = shapely.LineString(near_xz).buffer(DRIVABLE_REACH_M)
+    shapely.prepare(region)
+    lots = [p for p in lots if region.intersects(p)]
+    ways = [] if osm_net is None else [
+        (w.id, _xz(geo.projection, w.lonlat), w.tags) for w in osm_net.ways
+        if w.tags.get("highway") == "service"]  # fmt: skip
+    plan = plaza.PlazaPlan(lanes=[ln for ln in plaza.plaza_lanes(ways, lots)
+                                  if region.intersects(ln.line)])  # fmt: skip
+    plan.zone = plaza.drive_zone(lots, plan.lanes, region, corridor)
+    m = geo.model
+    asphalt, plan.section = corridor_polygon(m, m.half_width), corridor_polygon(m, m.outer)
+    roads = [(m.centre[:, [0, 2]], float(np.median(m.half_width)), 6)]
+    if net is not None:
+        empty = shapely.Polygon()
+        asphalt = shapely.union(asphalt, net.polygons.get("asphalt", empty))
+        plan.section = shapely.union_all([plan.section, net.paved, net.footprint])
+        roads += [(sr.xz, float(np.median(sr.model.half_width)), highway_rank(sr.highway))
+                  for sr in net.side_roads if len(sr.xz) >= 2]  # fmt: skip
+    if geo.way_id is not None and len(geo.way_id):
+        kinds = [geo.route.ways.get(int(w), {}).get("highway", "") for w in np.unique(geo.way_id)]
+        roads[0] = (*roads[0][:2], max(map(highway_rank, kinds)))
+    streets = [(shapely.LineString(xz), hw, rank) for xz, hw, rank in roads]
+    if net is not None:
+        plan.doors = [d for d in plaza.entrances(plan.lanes, asphalt, plan.section)
+                      if region.contains(shapely.Point(d.edge))]  # fmt: skip
+
+    def rank_at(p: np.ndarray) -> int:
+        pt = shapely.Point(p)
+        return max((r for ln, hw, r in streets if ln.distance(pt) < hw + 1.5), default=0)
+
+    plan.door_rank = [rank_at(d.edge) for d in plan.doors]
+    # The service roads the network built itself are ways in too (for the signs beside them).
+    main = [shapely.buffer(ln, hw) for ln, hw, r in streets if r > 1]
+    if net is not None and main:
+        inner = [plaza.Lane(-1 - k, "aisle", np.asarray(sr.xz, float), sr.oneway != 0)
+                 for k, sr in enumerate(net.side_roads) if sr.highway == "service"
+                 and len(sr.xz) >= 2]  # fmt: skip
+        big = shapely.union_all(main)
+        plan.road_doors = [
+            dataclasses.replace(d, back_m=6.0, width=max(d.width, 9.0))
+            for d in plaza.entrances(inner, big, big)]  # fmt: skip
+        plan.road_rank = [rank_at(d.edge) for d in plan.road_doors]
+    try:
+        got = fetch_plaza_things(_route_lonlat(geo, wide=True), cache_dir=options.cache_dir,
+                                 offline=options.offline)  # fmt: skip
+    except _DATA_ERRORS as e:
+        log.info("details of plazas unavailable: %s", _short(e))
+        got = ()
+    plan.things = [(t.kind, _xz(geo.projection, t.lonlat), t.tags) for t in got]
+    plan.fuel = [(p, " ".join((t.get("name") or t.get("brand") or "").split()),
+                  t.get("fuel:diesel") == "yes") for p, t in _shops(geo, options)
+                 if t.get("amenity") == "fuel"]  # fmt: skip
+    out = [d for d, r in zip(plan.doors, plan.door_rank, strict=True) if r > 1]  # to a street
+    plan.stops = plaza.stop_marks(plan.lanes, plan.points("stop"), out)
+    return plan
+
+
+def _lot_stop_signs(plan: plaza.PlazaPlan, ground) -> list[StreetItem]:
+    marks = [s for s in plan.stops if s.sign is not None]
+    if not marks:
+        return []
+    xz = np.array([s.sign for s in marks])
+    y = np.asarray(ground(xz), np.float64)
+    return [StreetItem("sign:stop", (float(p[0]), float(h), float(p[1])),
+                       (float(s.facing[0]), float(s.facing[1])), "osm", ref="plaza")
+            for s, p, h in zip(marks, xz, y, strict=True) if np.isfinite(h)]  # fmt: skip
+
+
 def _places(
-    geo, terrain, ground, osm: Places, aerial, walks, lot_ids, options, sc, tick=None
+    geo, terrain, ground, osm: Places, aerial, walks, lot_ids, options, sc, tick=None,
+    lots: plaza.PlazaPlan | None = None,
 ) -> PlacesBuild:
     """Plan the recognized places on the final terrain (`geometry.places.plan_places`)."""
     m = geo.model
@@ -3259,7 +3357,10 @@ def _places(
         projection=geo.projection, terrain=terrain, ground=ground,
         route_xz=geo.near_model.centre[:, [0, 2]],
         paved=paved, surface=surface, aerial=aerial, buildings=[b.ring for b in sc.buildings],
-        walks=walks, reachable=lot_ids, water=sc.water,
+        walks=walks, reachable=lot_ids, water=sc.water, plaza=lots,
+        stores=[plaza.Store.of(b) for b in sc.buildings if b.use or b.shops or b.canopy],
+        posts=np.array([(i.position[0], i.position[2]) for i in sc.furniture.items]).reshape(-1, 2)
+        if sc.furniture is not None else None,
     )  # fmt: skip
     if aerial is None:
         return plan_places(osm, ctx, options.place_options)
@@ -3751,6 +3852,8 @@ def _tree_exclusion(geo: TrackGeometry, sc: _Scenery) -> shapely.Geometry | None
         polys += [*sc.harbour.footprints(), sc.harbour.yard()]
     if sc.landmarks is not None:  # nor on a railway or in a hydro tower
         polys.append(sc.landmarks.keep_clear)
+    if sc.places is not None:  # ... nor on a plaza's lane or against its signs
+        polys += [g.buffer(1.0 - TREE_BUILDING_BUFFER_M) for g in sc.places.no_trees]
     polys = [p for p in polys if p is not None and not p.is_empty]
     if not polys:
         return None
@@ -4168,6 +4271,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 crossings=_crossing_nodes(feats) if options.furniture else (),
                 seen=signs_seen(mly[0], geo.projection) if mly is not None else (),
                 photo_roads=photo_roads, lights=lights,
+                bare=plaza.bare_sides(aerial) if aerial is not None else None,
             )  # fmt: skip
             geo.model = net.model  # heights moved onto roundabout planes
             _clear_paint(geo, net)
@@ -4216,10 +4320,14 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         # Recognized places: their OSM data; the parking lots touching the drivable corridor
         # join the hidden walls' corridor (geometry.places.drivable_corridor).
         wall_corridor, lot_ids = corridor, frozenset()
+        lot_plan: plaza.PlazaPlan | None = None  # hook: geometry.plazas
         if places_osm is not None and options.place_options.drivable_lots:
+            lot_plan = _plaza_plan(geo, places_osm, osm_net, net, corridor, options, area,
+                                   near_model.centre[:, [0, 2]])  # fmt: skip
             wall_corridor, lot_ids = drivable_corridor(
-                places_osm, geo.projection, corridor, near_model.centre[:, [0, 2]]
+                places_osm, geo.projection, corridor, lot_plan.zone
             )
+            terrain = plaza.ease_ground(terrain, lot_plan)
         if area is not None:  # free roam: only ground a car can reach is physical
             area.reach(terrain, wall_corridor)
         lines = wall_lines(wall_corridor, fine_zone=fine_zone)
@@ -4285,6 +4393,11 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                        roof_fit=lidar.roof_fit() if lidar is not None else None,
                        aerial=aerial)
             sc.buildings = without_own(sc.buildings, sc.marks, geo.projection)
+            if lot_plan is not None:  # a car gets to the stores now: they are solid
+                shapely.prepare(lot_plan.zone)
+                for b in sc.buildings:
+                    if b.canopy is None and lot_plan.zone.intersects(b.polygon):
+                        b.collide = True
             if aerial is not None and options.aerial.roofs and sc.buildings:
                 t_part = time.perf_counter()
                 sc.aerial["roofs"] = roof_styles(sc.buildings, aerial, _roof_palette())
@@ -4318,7 +4431,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         # Signs and posts on a raised island stand on its top, not on the terrain under it.
         item_ground = ground if net is None else net.on_islands(ground)
         if net is not None:  # driveways need the placed houses
-            roads = _driveways(net, m, ground, options, sc, roads, geo.paint, geo.section)
+            roads = _driveways(net, m, ground, options, sc, roads, geo.paint, geo.section,
+                               lot_plan)  # fmt: skip
             street_items += net.street_items(item_ground)
             sc.pieces += net.urban_pieces  # sidewalks and curbs, with the driveways' curb cuts
             if geo.area is not None:  # free roam
@@ -4334,6 +4448,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 objects = area.clip_objects(objects)
         if options.furniture:
             progress("Adding signs, poles and lights", 0.62)
+            if lot_plan is not None:  # stop signs on the plazas' lanes
+                street_items += _lot_stop_signs(lot_plan, item_ground)
             _furniture(geo, item_ground, options, sc, street_items, feats, lidar, objects, mly)
         if places_osm is not None or len(water):  # recognized places (geometry.places)
             step = "Adding fields, tracks, parking lots, bus stops and ponds"
@@ -4341,6 +4457,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             sc.places = _places(
                 geo, terrain, ground, places_osm or Places(), aerial, walks, lot_ids, options, sc,
                 lambda n, of: progress(f"{step} (photo {n + 1} of {of})", 0.66 + 0.01 * n / of),
+                lots=lot_plan,
             )  # fmt: skip
         progress("Mooring boats", 0.67)  # hook: geometry.harbour
         sc.harbour = _harbour(geo, sc, ground, aerial, wall_corridor, options, track_id)
