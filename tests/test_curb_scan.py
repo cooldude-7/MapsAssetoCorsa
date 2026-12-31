@@ -214,3 +214,18 @@ def test_curbs_count_where_the_photo_is_not_trusted():
     assert np.allclose(fit.half + fit.shift, 3.3, atol=0.1)
     assert np.allclose(fit.half - fit.shift, 5.6, atol=0.1)
     assert not fitted(False).measured.any()  # the photo alone: as before
+
+
+def test_a_long_low_median_is_one_piece():
+    """Eight centimetres high at its curbs, five in its dished middle."""
+    n = int(60.0 / curb_scan.CELL_M)
+    at = (np.arange(n) + 0.5) * curb_scan.CELL_M - 30.0
+    across = np.abs(at)[:, None]
+    height = np.where(across < 1.1, 0.05 + 0.03 * np.clip(across / 1.1, 0, 1) ** 2, 0.0)
+    height = np.repeat(height, n, axis=1) + np.random.default_rng(1).normal(0, 0.004, (n, n))
+    patch = SimpleNamespace(height=height, origin=np.array([-30.0, -30.0]),
+                            cells=lambda: np.meshgrid(at, at))  # fmt: skip
+    disc = shapely.Point(0, 0).buffer(26)
+    found, land = curb_scan.standing(patch, shapely.box(-40, -9, 40, 9).intersection(disc), disc)
+    assert len(found) == 1 and not land
+    assert found[0].area > 0.8 * 2.2 * 50

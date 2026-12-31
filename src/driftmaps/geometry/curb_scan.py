@@ -248,7 +248,9 @@ NEAR_ROAD_M = 1.2
 CURB_SLOPE = 0.16  # no road is that steep over half a metre
 RIM_M = 0.45  # across an island's edge the ground ...
 RIM_STEP_M = 0.075  # ... rises by this much ...
+LONG_M, LONG_STEP_M = 15.0, 0.05  # a median: nothing on a road is this long and has two low steps
 RIM_SHARE = 0.6  # ... along this much of it
+DISHED_M, DISH_WIDE_M = 0.035, 1.8  # the middle of a low median, between its curbs
 RAISED_M = 0.055  # above the road beside it: something with a curb round it
 ISLAND_LEAST_M2 = 2.5
 ISLAND_THIN_M = 0.5
@@ -274,7 +276,7 @@ def raised(patch: Patch, paved: shapely.Geometry) -> tuple[np.ndarray, np.ndarra
         over = f - _surface(f, road)
         road = inside & ~steep & (over < RAISED_M)
     # A road is domed: near by it is known best, once what stands on it is left out.
-    solid = _blobs(inside & (over > RAISED_M) & (_rim(over, inside) > 0.0))
+    solid = _blobs(inside & _high(over) & (_rim(over, inside) > 0.0))
     solid = binary_dilation(solid, iterations=2)
     over = f - _surface(f, inside & ~steep & ~solid, NEAR_ROAD_M)
     return np.where(np.isfinite(h), over, np.nan), inside
@@ -291,6 +293,19 @@ def _surface(f: np.ndarray, road: np.ndarray, *first: float) -> np.ndarray:
     return out
 
 
+def _high(over: np.ndarray) -> np.ndarray:
+    """Which cells stand above the road: by a curb, or beside one and still up."""
+    high = np.nan_to_num(over) > RAISED_M
+    if not high.any():
+        return high
+    up = np.nan_to_num(over) > DISHED_M
+    near = binary_dilation(high, iterations=int(round(DISH_WIDE_M / CELL_M)))
+    grown = binary_dilation(high, mask=near & up, iterations=-1) | high
+    n = 3  # (without the noise's holes; then inwards only: outside is the curb's foot)
+    grown = binary_closing(np.pad(grown, n), iterations=n)[n:-n, n:-n]
+    return high | binary_erosion(grown, iterations=2)
+
+
 def _blobs(high: np.ndarray) -> np.ndarray:
     thin = int(round(0.5 * ISLAND_THIN_M / CELL_M))
     return binary_opening(binary_closing(high, iterations=2), iterations=thin)
@@ -300,7 +315,7 @@ def _rim(over: np.ndarray, inside: np.ndarray) -> np.ndarray:
     """1 for the cells of every raised blob that has a curb round most of it, else 0. Where it
     is cut off by the end of what is looked at (`inside`), it has none to show."""
     v = np.nan_to_num(over)
-    runs, _ = label(_blobs(v > RAISED_M))
+    runs, _ = label(_blobs(_high(v)))
     out = np.zeros(over.shape)
     n = int(round(RIM_M / CELL_M))
     cut = binary_dilation(~inside, iterations=n)
@@ -313,7 +328,8 @@ def _rim(over: np.ndarray, inside: np.ndarray) -> np.ndarray:
         inner = maximum_filter(np.where(blob, a, -np.inf), size)
         up = (inner - low)[edge]
         up = up[np.isfinite(up)]
-        if len(up) and np.mean(up > RIM_STEP_M) > RIM_SHARE:
+        long = max(b.stop - b.start for b in box) * CELL_M > LONG_M
+        if len(up) and np.mean(up > (LONG_STEP_M if long else RIM_STEP_M)) > RIM_SHARE:
             out[wide][blob] = 1.0
     return out
 
@@ -331,7 +347,7 @@ def standing(
     if disc is not None:
         near = shapely.contains_xy(disc.buffer(-EDGE_M), *patch.cells())
     over = np.nan_to_num(over)
-    high = _blobs(core & (over > RAISED_M))
+    high = _blobs(core & _high(over))
     high &= _rim(np.where(high, over, 0.0), core) > 0
     whole, _ = label(near & (binary_dilation(core & high) | (~core & (over > RAISED_M))))
     much = np.bincount(whole.ravel())
