@@ -567,8 +567,8 @@ class _Planner:
         shapely.prepare(walls)
         touch = self.ctx.paved.boundary
         for part in _polys(self.free(zone), 1.0):
-            # Right behind the walk, not across the street.
-            if part.distance(self.ctx.paved) > 0.1 or part.distance(strips) > 3.2:
+            # Behind the walk (or a corner's concrete), not across the street.
+            if part.distance(self.ctx.paved) > 0.1 or part.distance(strips) > 9.0:
                 continue
             g = part
             p = photo.patch(self.ctx.aerial, part, 0.0, 0.4)

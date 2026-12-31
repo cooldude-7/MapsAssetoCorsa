@@ -3209,7 +3209,15 @@ def _open_ground(geo, terrain, ground, aerial, corridor, options, sc) -> OpenGro
         taken += [d.polygon for d in (*net.driveways, *net.decks)]
     houses = [b.polygon for b in sc.buildings]
     if sc.footprints is not None:  # also those not drawn: the photo shows their roofs
-        houses += [_footprint_polygon(fp, geo.projection) for fp in sc.footprints.footprints]
+        # (a drawn one may be cut back from the sidewalk: its outline here would leave a gap)
+        drawn = shapely.STRtree(list(houses))
+        for fp in sc.footprints.footprints:
+            g = _footprint_polygon(fp, geo.projection)
+            if g is None or g.is_empty:
+                continue
+            on = sum(houses[i].intersection(g).area for i in drawn.query(g, "intersects"))
+            if on < 0.5 * g.area:
+                houses.append(g)
     return plan_open_ground(osm, GroundContext(
         projection=geo.projection, terrain=terrain, ground=ground,
         route_xz=geo.near_model.centre[:, [0, 2]], paved=paved,
