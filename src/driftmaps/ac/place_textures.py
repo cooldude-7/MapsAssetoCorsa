@@ -5,7 +5,7 @@ colour atlas for the props, and an alpha-tested wire mesh for fences and nets.
   natural grass pitch with mowing stripes (two 5 m stripes per tile, laid in the pitch's own
   frame), `dm_pl_artturf` artificial turf, `dm_pl_clay` infield dirt, `dm_pl_dirt` pale
   dirt (horse tracks), `dm_pl_rubber` running track, `dm_pl_brick` brick crossings,
-  `dm_pl_water` pond water.
+  `dm_pl_water` pond water, `dm_pl_lake` a lake's, `dm_pl_mouth` from the one to the other.
 - `dm_places` (256 px, BC1): 32 px colour swatches (`SWATCHES`, painted metal, wood,
   playground colours, court colours, mulch, concrete) and the bus stop sign face
   (`SIGN_RECT`): a white plate with a generic bus pictogram over "BUS STOP" (no transit agency
@@ -60,6 +60,7 @@ SURFACES = (
     "dm_pl_brick",
     "dm_pl_water",
     "dm_pl_lake",
+    "dm_pl_mouth",
     "dm_pl_rock",
     "dm_pl_sand",
 )
@@ -205,6 +206,21 @@ def _water(size: int = 256, colour=(62.0, 83.0, 84.0), seed: int = 25) -> Image.
     return _to_image(rgb)
 
 
+def _lake() -> Image.Image:
+    return _water(512, (70.0, 98.0, 110.0), 27)
+
+
+def _mouth() -> Image.Image:
+    """Where a river meets its lake: the lake's water at the top (V = 0), the river's below."""
+    lake = np.asarray(_lake().convert("RGB"), np.float32)
+    river = np.asarray(_water().convert("RGB"), np.float32)  # half the lake's tile
+    lake, river = np.tile(lake, (2, 1, 1)), np.tile(river, (4, 2, 1))
+    # (level at both ends: the smaller mipmaps would mix them in)
+    v = np.clip((np.linspace(0.0, 1.0, len(lake)) - 0.04) / 0.92, 0.0, 1.0)[:, None, None]
+    v = v * v * (3.0 - 2.0 * v)
+    return _to_image(lake * (1.0 - v) + river * v)
+
+
 def _mesh(size: int = 128) -> Image.Image:
     """Chain link: two diagonal wire families, 12 diamonds across, galvanised grey. The wires
     cover about a fifth of it, as real 50 mm mesh does, so a fence reads as a light haze."""
@@ -233,7 +249,8 @@ _PAINTERS = {
     "dm_pl_dirt": lambda: _plain(128, (170, 160, 138), 26, 2.0, 0.07, 0.10),
     "dm_pl_rubber": lambda: _plain(128, (150, 62, 48), 24, 1.5, 0.03, 0.08),
     "dm_pl_water": _water,
-    "dm_pl_lake": lambda: _water(512, (70.0, 98.0, 110.0), 27),
+    "dm_pl_lake": lambda: _lake(),
+    "dm_pl_mouth": lambda: _mouth(),
     "dm_pl_rock": _rock,
     "dm_pl_sand": lambda: _plain(256, (190, 174, 142), 29, 1.8, 0.05, 0.08),
     ATLAS: atlas_image,

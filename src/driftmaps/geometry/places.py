@@ -151,6 +151,7 @@ MATERIALS: dict[str, tuple[str, str, str]] = {
     "rubber": ("dm_pl_rubber", "dm_pl_rubber", "plain"),
     "water": ("dm_pl_water", "dm_pl_water", "water"),
     "lake": ("dm_pl_lake", "dm_pl_lake", "water"),
+    "mouth": ("dm_pl_mouth", "dm_pl_mouth", "water"),
     "rock": ("dm_pl_rock", "dm_pl_rock", "plain"),
     "sand": ("dm_pl_sand", "dm_pl_sand", "plain"),
     "plaza": (PLAZA_ATLAS, PLAZA_ATLAS, "texts"),
@@ -1348,7 +1349,8 @@ class _Planner:
             return
         g = plan.ground
         for kind, m in shores.water_surface(g, TILE_M["dm_pl_lake"], TILE_M["dm_pl_water"]):
-            self.emit(m, "lake" if kind in shores.OPEN else "water", "water")
+            self.emit(m, "lake" if kind in shores.OPEN else "mouth" if kind == "mouth" else "water",
+                      "water")  # fmt: skip
         near = self.o.lod_surface_m
         at = self.ctx.terrain.height_at
         for kind, material, land, wet, reach in (

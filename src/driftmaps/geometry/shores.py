@@ -52,6 +52,7 @@ STEPS = ((60.0, 2.0), (250.0, 3.5), (600.0, 9.0), (SEEN_M, 24.0))  # (route dist
 MOUTH_CLEAR_M = 1.0
 SHORE_CLEAR_M = 1.5  # no other ground point this near the shore
 OVERLAP_M = 0.6  # the surface goes on this far into the shore
+MOUTH_M = 60.0  # a river takes on its lake's colour over this distance
 
 
 def _coords(geom) -> list[np.ndarray]:
@@ -420,20 +421,49 @@ def _cells(geom: shapely.Geometry, size: float) -> list[shapely.Geometry]:
             if p.geom_type == "Polygon" and p.area > 0.01]  # fmt: skip
 
 
+def _mouth(poly: shapely.Geometry, lake: shapely.Geometry, height, tile_m: float):
+    """(the sheet of `poly` within `MOUTH_M` of `lake`, the rest of `poly`)."""
+    lake = lake.intersection(shapely.box(*poly.bounds).buffer(2 * MOUTH_M))
+    near = lake.buffer(MOUTH_M, quad_segs=8)
+    part = [p for p in shapely.get_parts(poly.intersection(near)) if p.geom_type == "Polygon"]
+    if not part:
+        return None, poly
+    m = _sheet(_triangles([c for p in part for c in _cells(p, 8.0)]), height, tile_m)
+    if m is None:
+        return None, poly
+    xz = m.positions[:, [0, 2]]
+    shapely.prepare(lake)
+    d = shapely.distance(lake, shapely.points(xz))
+    away = np.linalg.lstsq(np.c_[xz - xz.mean(axis=0), np.ones(len(xz))], d, rcond=None)[0][:2]
+    away = away / max(float(np.hypot(*away)), 1e-9)
+    along = (xz - xz.mean(axis=0)) @ np.array([-away[1], away[0]])
+    m.uvs = np.stack([along / tile_m, np.clip(d / MOUTH_M, 0.0, 1.0)], 1)
+    return m, poly.difference(near)
+
+
 def water_surface(
     ground: WaterGround, open_tile_m: float, tile_m: float
 ) -> list[tuple[str, MeshData]]:
     """The water's sheets: (body kind, mesh), cut under the roads on the ground. The texture
-    repeats every `open_tile_m` metres on lakes and harbours, `tile_m` on the rest."""
+    repeats every `open_tile_m` metres on lakes and harbours, `tile_m` on the rest. The last
+    `MOUTH_M` of what flows into a lake or harbour are a sheet of the kind "mouth", its texture's
+    V going from 0 at the lake to 1 (the lake's colour to the river's)."""
     near = ground.route.buffer(SEEN_M + 100.0, quad_segs=2)
     dry = ground.dry.buffer(0.3) if not ground.dry.is_empty else ground.dry
     out, taken = [], shapely.Polygon()
+    wide = [b.polygon for b in ground.plan.bodies if b.kind in OPEN]
     for b in ground.plan.bodies:
         far = b.polygon.difference(near) if not near.contains(b.polygon) else shapely.Polygon()
         poly = b.polygon.intersection(near).buffer(OVERLAP_M, quad_segs=1)
         poly = poly.difference(shapely.union(taken, dry))
         taken = shapely.union(taken, poly)
         falls = b.heights is not None and float(np.ptp(b.heights)) > 0.05
+        if b.kind not in OPEN and not poly.is_empty:
+            into = [w for w in wide if w.distance(b.polygon) < 2 * OVERLAP_M]
+            if into:
+                m, poly = _mouth(poly, shapely.union_all(into), b.height, open_tile_m)
+                if m is not None:
+                    out.append(("mouth", m))
         groups: dict[tuple, list] = {}
         if not poly.is_empty:
             for p in _cells(poly, 12.0 if falls else 125.0):
