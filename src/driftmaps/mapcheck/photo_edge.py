@@ -29,6 +29,8 @@ OFF_M = 0.5
 RUN_M = 3.0  # as long as that ...
 CAR_M = 7.0  # ... and a car at the curb looks like a curb further in, for its own length
 SEEN_LEAST = 0.4  # of the curb near an intersection
+THIN_M = 0.4
+GAP_M = 12.0
 KINDS = ("signal", "all_way", "stop", "yield")
 
 
@@ -65,10 +67,10 @@ def _spots(e: Edge, near: np.ndarray) -> list[Stretch]:
     for sign in (1.0, -1.0):
         with np.errstate(invalid="ignore"):
             wrong = near & (sign * e.seen > OFF_M)
-        # (a gap of a metre between two wrong stretches is no reason to pass both)
-        gap = int(1.0 / ALONG_M)
-        for g in runs(~wrong):
-            if len(g) <= gap and not np.isfinite(e.seen[g]).any():
+        # What lies unseen between two wrong stretches is wrong too: right at a corner that
+        # lacks its curve no curb can be measured.
+        for g in runs(np.isnan(e.seen) & near):
+            if len(g) * ALONG_M <= GAP_M and wrong[g[0] - 1] and wrong[(g[-1] + 1) % len(near)]:
                 wrong[g] = True
         for g in runs(wrong):
             length = len(g) * ALONG_M
@@ -103,8 +105,8 @@ def built(net, centre, reach_m: float) -> shapely.Geometry:
     disc = shapely.Point(centre).buffer(reach_m)
     quads = shapely.make_valid(quads[shapely.intersects(quads, disc)])
     road = shapely.union_all([net.polygons["asphalt"].intersection(disc), *quads])
-    if not net.route_cut.is_empty:
-        road = road.difference(net.route_cut)
+    if not net.route_cut.is_empty:  # (what is left of the strip beyond the cut lies under it)
+        road = road.difference(net.route_cut).buffer(-THIN_M).buffer(THIN_M)
     islands = net.polygons.get("islands")
     if islands is not None:
         road = road.union(islands.intersection(disc))

@@ -1,0 +1,85 @@
+"""The map check's inspection of curbs, over a made-up crossing with a laser scan."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import shapely
+
+from driftmaps.geometry import curb_scan
+from driftmaps.geometry.network import _islands_as_scanned
+from driftmaps.geometry.outline_photo import SMALL_M
+from driftmaps.mapcheck import photo_edge, street_edge
+
+HALF, CURB, GUTTER = 4.0, 0.14, 0.33
+ROADS = shapely.union_all([shapely.box(-90, -HALF, 90, HALF), shapely.box(-HALF, -90, HALF, 90)])
+REAL = ROADS.buffer(8.0, quad_segs=16).buffer(-8.0, quad_segs=16)
+
+
+class Reader:
+    def points(self, areas):
+        area = areas[0][0]
+        x0, z0, x1, z1 = area.bounds
+        rng = np.random.default_rng(int(abs(x0) * 7 + abs(z0) * 13))
+        xz = rng.uniform((x0, z0), (x1, z1), (int((x1 - x0) * (z1 - z0) * 20), 2))
+        xz = xz[shapely.contains_xy(area, xz)]
+        y = 100.0 + rng.normal(0.0, 0.012, len(xz)) + CURB * ~shapely.contains_xy(REAL, xz)
+        n = len(xz)
+        return SimpleNamespace(xz=xz, y=y, cls=np.full(n, 2), intensity=np.full(n, 12000))
+
+
+def ctx(outline, middle=0.0):
+    """A track with that asphalt; its street along z runs at x = `middle`."""
+    z = np.arange(-90.0, 91.0, 3.0)
+    centre = np.stack([z, 0 * z, 0 * z], axis=1)  # the driven road, along x
+    model = SimpleNamespace(centre=centre, half_width=np.full(len(z), HALF - GUTTER),
+                            bridge=np.zeros(len(z), bool))  # fmt: skip
+    line = np.stack([0 * z + middle, z], axis=1)
+    half = SimpleNamespace(half_width=np.full(len(z), HALF - GUTTER))
+    side = SimpleNamespace(xz=line, highway="residential", paved=True, length=180.0, model=half)
+    asphalt = outline.buffer(-GUTTER)
+    columns = [centre + (0, 0, w * (HALF - GUTTER)) for w in (-1, 1)]
+    net = SimpleNamespace(
+        photo_pixels=None, curbs=curb_scan.CurbScan(Reader()), polygons={"asphalt": asphalt},
+        urban_bands={"curb": outline.boundary.buffer(0.3)}, route_columns=columns,
+        masks=SimpleNamespace(hidden=np.zeros(len(z) - 1, bool)), route_cut=shapely.Polygon(),
+        side_roads=[side],
+        intersections=[SimpleNamespace(kind="stop", centre=np.zeros(2), nodes=[1],
+                                       arms=[SimpleNamespace(public=True)])],
+    )  # fmt: skip
+    where = lambda p: {"xz": [round(float(v), 1) for v in p]}  # noqa: E731
+    return SimpleNamespace(net=net, geo=SimpleNamespace(model=model, area=None), info={},
+                           where=where)  # fmt: skip
+
+
+def test_a_crossing_as_it_really_is_passes():
+    c = ctx(REAL)
+    assert "curb_off_photo" not in photo_edge.photo_edge(c)
+    assert street_edge.street_edge(c) == {}
+    assert c.info["photo_edge"]["within"] > 0.95 and c.info["street_edge"]["within"] > 0.95
+
+
+def test_a_corner_without_its_curve_is_found():
+    square = REAL.difference(shapely.box(HALF, HALF, 30, 30)).union(ROADS)
+    hits = photo_edge.photo_edge(ctx(square))["curb_off_photo"]
+    assert hits and all(h["xz"][0] > 0 and h["xz"][1] > 0 for h in hits)
+    assert max(h["xz"][0] for h in hits) < SMALL_M[0]
+
+
+def test_a_street_beside_its_curbs_is_found():
+    hits = street_edge.street_edge(ctx(REAL, middle=1.3))["street_off_curb"]
+    assert {round(h["metres"], 0) for h in hits} == {1.0, -1.0}
+    assert all(abs(h["xz"][1]) > street_edge.CLEAR_M for h in hits)
+
+
+def test_islands_stand_where_the_scan_has_them():
+    disc = shapely.Point(0, 0).buffer(30.0)
+    real = [shapely.box(4, 4, 8, 9), shapely.box(-10, -12, -6, -8)]
+    drawn = [(shapely.box(5, 5, 9, 10), "raised_grass"),  # a metre off
+             (shapely.box(12, -10, 14, -4), "raised_concrete"),  # not there
+             (shapely.box(60, 0, 62, 30), "raised_grass")]  # out of sight
+    got = _islands_as_scanned(drawn, [(disc, real)], shapely.Polygon(), shapely.Polygon(), None)
+    assert len(got) == 3
+    for q in real:
+        assert max(p.intersection(q).area / p.union(q).area for p, _ in got) > 0.9
+    assert next(k for p, k in got if p.intersects(real[0])) == "raised_grass"
+    assert any(p.equals(drawn[2][0]) for p, _ in got)
