@@ -234,6 +234,7 @@ from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.roadside_osm import RoadsideOsm, fetch_roadside_osm
 from driftmaps.geo.router import Continuation, Route, route_continuations, route_text
 from driftmaps.geo.sidewalks import SIDEWALK_SOURCES, fetch_sidewalks
+from driftmaps.geo.splits import close_route, close_splits
 from driftmaps.geo.street_features import StreetFeatures, fetch_street_features
 from driftmaps.geo.street_photos import fetch_cameras, fetch_images, photo_points
 from driftmaps.geo.water import OsmWater, WaterUnavailable, fetch_water
@@ -369,6 +370,7 @@ from driftmaps.geometry.places import (  # recognized places
     plan_places,
 )
 from driftmaps.geometry.primitives import MeshData, split, to_kn5_mesh
+from driftmaps.geometry.refuges import islands_of
 from driftmaps.geometry.road import (
     RoadMeshes,
     RoadModel,
@@ -2133,7 +2135,7 @@ def _urban_context(
     return UrbanContext(streets, sidewalks)
 
 
-def _route_lanes(geo: TrackGeometry, ctx: UrbanContext) -> None:
+def _route_lanes(geo: TrackGeometry, ctx: UrbanContext, osm: NetworkData | None = None) -> None:
     """The route's urban flags, lane layout and painted lines (`geometry.lanes`; North
     American roads only, elsewhere the default lines stay)."""
     m, route = geo.model, geo.route
@@ -2167,13 +2169,24 @@ def _route_lanes(geo: TrackGeometry, ctx: UrbanContext) -> None:
         lined=np.array([line_tag(t) for t in tags]),
     )  # fmt: skip
     geo.paint = tidy_lines(merge_lines(geo.paint, geo.photo_fit), m.s, m.half_width, geo.urban,
-                           np.asarray(geo.oneway), _nodes_s(geo))  # fmt: skip
+                           np.asarray(geo.oneway), _nodes_s(geo),
+                           _nodes_s(geo, _lesser_ways(osm)))  # fmt: skip
 
 
-def _nodes_s(geo: TrackGeometry) -> np.ndarray:
-    """The stations where other roads meet the route."""
+LESSER_ROADS = frozenset({"service", "track", "footway", "cycleway", "path", "pedestrian"})
+
+
+def _lesser_ways(osm: NetworkData | None) -> frozenset[int]:
+    """The driveways, parking lots' entrances and paths among the OSM ways."""
+    ways = osm.ways if osm is not None else ()
+    return frozenset(int(w.id) for w in ways if w.tags.get("highway") in LESSER_ROADS)
+
+
+def _nodes_s(geo: TrackGeometry, without: frozenset[int] = frozenset()) -> np.ndarray:
+    """The stations where other roads (but for the ways `without`) meet the route."""
     m, route = geo.model, geo.route
-    pts = [route.nodes[n] for n in {int(k) for k, _, _ in route.stubs} if n in route.nodes]
+    stubs = {int(k) for k, w, _ in route.stubs if int(w) not in without}
+    pts = [route.nodes[n] for n in stubs if n in route.nodes]
     if not pts:
         return np.zeros(0)
     return m.s[cKDTree(m.centre[:, [0, 2]]).query(_xz(geo.projection, np.array(pts)))[1]]
@@ -2440,6 +2453,7 @@ def _network(
     lights: SignalArms | None = None,
     bare: Callable | None = None,
     front: PavedFront | None = None,
+    refuges: Sequence[shapely.Polygon] = (),
 ) -> RoadNetwork:
     """Side roads, junctions and roundabouts around the route (`geometry.network`)."""
     proj = geo.projection
@@ -2515,6 +2529,7 @@ def _network(
         photo_roads=photo_roads,
         route_paint=geo.paint,
         bare=bare,
+        refuges=refuges,
     )
 
 
@@ -3639,6 +3654,19 @@ def _places_summary(pl: dict) -> str:
     )
 
 
+def _moved(feats: StreetFeatures | None, osm: NetworkData | None) -> StreetFeatures | None:
+    """The street features at the nodes that `geo.splits` moved."""
+    if feats is None or osm is None or osm.closing is None:
+        return feats
+    kind = {n.id: type(n) for n in feats.nodes}
+    if not {*osm.closing.alias, *osm.closing.at} & {*kind}:
+        return feats
+    nodes = osm.closing.moved([OsmNode(n.id, (n.lon, n.lat), dict(n.tags)) for n in feats.nodes])
+    first = next(iter(kind.values()))
+    return dataclasses.replace(feats, nodes=tuple(
+        first(id=n.id, lon=n.lonlat[0], lat=n.lonlat[1], tags=n.tags) for n in nodes))  # fmt: skip
+
+
 def _control_nodes(feats: StreetFeatures) -> tuple[OsmNode, ...]:
     """The street features' junction control nodes as the network's tagged nodes."""
     keep = ("stop", "give_way", "traffic_signals")
@@ -4400,6 +4428,9 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             osm_net = dataclasses.replace(osm_net, ways=paved_streets(
                 osm_net.ways, route.polyline(step_m=5.0).lonlat,
                 options.network_options.radius_m))  # fmt: skip
+            pins = (route.edges[0].way, route.edges[-1].way)
+            osm_net, closing = close_splits(osm_net, route.projection(), pins)
+            route = close_route(route, closing)
         ends: tuple[Continuation | None, Continuation | None] = (None, None)
         if osm_net is not None and options.real_run_ends and not route.closed:
             ends = route_continuations(
@@ -4411,7 +4442,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         geo.area = options.area
         walks, bike_paths, walk_credits = _sidewalk_lines(geo, options)
         urban_ctx = _urban_context(geo, osm_net, [*walks, *bike_paths])
-        _route_lanes(geo, urban_ctx)
+        _route_lanes(geo, urban_ctx, osm_net)
         walk_index = SidewalkIndex(walks, bike_paths) if walks or bike_paths else None
         _route_section(geo, walk_index)
         t_aerial = time.perf_counter()
@@ -4426,7 +4457,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             _route_edges(geo, aerial, edge_fix)
             geo.query_centre = geo.model.centre  # (downloads stay cached as the fit improves)
             photo_roads = _photo_roads(geo, aerial, osm_net, centre0)
-            _route_lanes(geo, urban_ctx)
+            _route_lanes(geo, urban_ctx, osm_net)
             _route_section(geo, walk_index)
         t_aerial = time.perf_counter() - t_aerial
         room: MedianRoom | None = None
@@ -4434,20 +4465,20 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             before = geo.model
             room = _median_room(geo, osm_net)
             if geo.model is not before:
-                _route_lanes(geo, urban_ctx)
+                _route_lanes(geo, urban_ctx, osm_net)
                 _route_section(geo, walk_index)
         feats: StreetFeatures | None | object = _NOT_FETCHED
         if osm_net is not None and options.network and not osm_net.nodes:
             # The tile fallback knows no tagged nodes: take the junction controls from the
             # street features (fetched once, for the furniture too), when they can be had.
-            feats = _street_features(geo, options)
+            feats = _moved(_street_features(geo, options), osm_net)
             if feats is not None:
                 osm_net = dataclasses.replace(osm_net, nodes=_control_nodes(feats))
         mly: tuple[list[MapFeature], np.ndarray | None] | None = None
         if osm_net is not None and options.network and options.furniture:
             # The junctions' control also goes by the photographed signs and the crossings.
             if feats is _NOT_FETCHED:
-                feats = _street_features(geo, options)
+                feats = _moved(_street_features(geo, options), osm_net)
             mly = _mapillary_layer(_route_lonlat(geo), options)
         street_items: list[StreetItem] = []
         net: RoadNetwork | None = None
@@ -4481,6 +4512,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 photo_roads=photo_roads, lights=lights,
                 bare=plaza.bare_sides(aerial) if aerial is not None else None,
                 front=_paved_front(geo, options, aerial),
+                refuges=() if osm_net.closing is None else islands_of(
+                    osm_net.closing.splits, geo.projection, aerial),
             )  # fmt: skip
             geo.model = net.model  # heights moved onto roundabout planes
             _clear_paint(geo, net)

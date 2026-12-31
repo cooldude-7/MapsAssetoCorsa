@@ -156,6 +156,7 @@ ONTARIO_WIDTH_M: dict[str, float] = {
     "track": 3.5,
     "link": 4.8,
 }
+REFUGE_LEAST_M2 = 3.0
 ONEWAY_WIDTH_M = 4.8  # one-way carriageway without tags (single-lane roundabout entry 4.3-4.9 m)
 MIN_SIDE_WIDTH_M = 3.0
 
@@ -1272,6 +1273,7 @@ def build_network(
     route_paint: Sequence[PaintLine] | None = None,
     bare: Callable[[np.ndarray, np.ndarray], bool] | None = None,
     front: PavedFront | None = None,
+    refuges: Sequence[shapely.Polygon] = (),
 ) -> RoadNetwork:
     """Build the network around the route `model` (see the module docstring).
 
@@ -1291,7 +1293,8 @@ def build_network(
     photographed stop and yield signs and traffic lights; `route_lanes`: the route's lane
     layout (`geometry.lanes.RoadLanes`), for its stop lines; `route_paint`: its lines, which a
     turn lane's line joins (`RoadNetwork.turn_lines`). `front` tells where the boulevard is
-    paved (`geometry.paved_front`)."""
+    paved (`geometry.paved_front`). `refuges`: islands in the middle of a two-way street
+    (`geometry.refuges`)."""
     from driftmaps.geometry import roundabouts as rbm
 
     options = options or NetworkOptions()
@@ -1741,6 +1744,11 @@ def build_network(
         photo_roads.crosswalk if photo_roads is not None else None, lights, fixes,
     )  # fmt: skip
     medians, nose_fill = _cut_noses(medians, net.intersections)
+    if refuges:
+        near = _union([ix.refuge_cut(a) for x in net.intersections for a in x.arms])
+        whole = _union(list(refuges)).difference(_union([near, *(p for p, _ in medians)]))
+        medians += [(q, "raised_concrete") for q in _polygons(whole, 0.05)
+                    if q.area >= REFUGE_LEAST_M2]  # fmt: skip
     if bay_paint:  # a turn lane's line ends where the median does
         mouths = _union([ix.nose_cut(a) for x in net.intersections for a in x.arms if a.divided])
         bay_paint = [q for g in bay_paint if not (q := g.difference(mouths)).is_empty]

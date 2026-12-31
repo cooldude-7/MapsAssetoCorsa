@@ -906,6 +906,19 @@ def nose_cut(arm: Arm) -> shapely.Geometry:
     return _rect(arm.origin, arm.axis, min(0.0, t1), t1, min(lat), max(lat))
 
 
+REFUGE_SIDE_M = 6.0
+
+
+def refuge_cut(arm: Arm) -> shapely.Geometry:
+    """`nose_cut` for the island in the middle of a two-way arm."""
+    if arm.divided or arm.axis is None:
+        return shapely.Polygon()
+    t1 = arm.clear_t + NOSE_GAP_M
+    if arm.crosswalk_t is not None:
+        t1 = arm.crosswalk_t + CROSSWALK_LEN_M / 2 + NOSE_GAP_M
+    return _rect(arm.origin, arm.axis, min(0.0, t1), t1, -REFUGE_SIDE_M, REFUGE_SIDE_M)
+
+
 ARROW_SETBACK_M = 6.0
 ARROW_LEN_M = 4.2
 ARROW_SHAFT_M = 0.2

@@ -68,10 +68,21 @@ def lines(ctx: Ctx) -> dict[str, list[dict]]:
             flag("line_jump", i, ln.offset[i], m=round(float(jump[i]), 2), colour=ln.colour)
         runs += [(ln, a, b) for a, b in _runs(keep, s, DASH_GAP_M)]
     starts = np.array([s[a] for _, a, _ in runs])
+
+    def goes_on(ln, i: int, at: int) -> bool:
+        """Another line of the colour carries straight on (`at` 1: starts, 2: ends) here."""
+        return any(q[0].colour == ln.colour and abs(s[q[at]] - s[i]) <= STEP_ALONG_M
+                   and abs(float(q[0].offset[q[at]] - ln.offset[i])) < STEP_M[0]
+                   for q in runs)  # fmt: skip
+
     for k, (ln, _, b) in enumerate(runs):
+        if goes_on(ln, b, 1):
+            continue
         for j in np.flatnonzero(np.abs(starts - s[b]) <= STEP_ALONG_M):
             other, a, _ = runs[j]
             step = abs(float(other.offset[a] - ln.offset[b]))
+            if goes_on(other, a, 2):
+                continue
             if j != k and other.colour == ln.colour and STEP_M[0] <= step <= STEP_M[1]:
                 flag("line_step", b, ln.offset[b], m=round(step, 2), colour=ln.colour)
     for k, (ln, keep) in enumerate(painted):

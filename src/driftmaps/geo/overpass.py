@@ -468,6 +468,7 @@ class NetworkData:
     nodes: tuple[OsmNode, ...] = ()
     osm_base: str | None = None
     nodes_known: bool = True
+    closing: object | None = None  # the short splits closed in `ways` (`splits.Closing`)
 
 
 def _line_latlon(route_lonlat: np.ndarray, tolerance_m: float) -> np.ndarray:

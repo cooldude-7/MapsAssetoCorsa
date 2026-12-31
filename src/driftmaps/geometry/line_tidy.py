@@ -9,6 +9,8 @@ rules, the aerial photo, or both): a driver sees whole lines, one where there sh
   a queue of cars (solid lines lead up to a junction, and none is in the way there);
 - a line too near the curb for a lane beside it (an edge or bike lane line) is broken only on
   the last metres before a junction;
+- where a turn lane begins the yellow line moves over in a taper, not in a step (at a junction it
+  stops on one side and starts again on the other);
 - a worn piece of a solid yellow line is solid too;
 - a line hidden for a while (cars, trees) goes on, unless a junction lies in between;
 - where one line takes over from another a little to the side, the two meet;
@@ -24,6 +26,7 @@ from collections.abc import Sequence
 
 import numpy as np
 import shapely
+from scipy.ndimage import uniform_filter1d
 
 from driftmaps.geometry.lanes import PaintLine
 
@@ -48,6 +51,11 @@ EDGE_M, OUT_M = 0.1, 0.6  # asphalt left beside a line; a line farther out than 
 STEP_M = 1.5  # a line that jumps this far aside is still the same one
 TWIN_M = 0.5  # the two halves of a double yellow line
 CENTRE_STEP_M = 2.5  # ... and there is only one centre line
+STEEP = 0.3  # sideways per metre along the road: a step, not a line that leans
+TAPER = 10.0  # metres along the road for each metre the yellow line moves over
+TAPER_M = (10.0, 45.0)
+POCKET_M = 1.0  # the yellow line this far to the left (as driven) makes room for a turn lane
+STREET_M = 12.0  # no taper this near another street: the turn lane ends at its stop line
 
 
 def painted_runs(keep: np.ndarray, s: np.ndarray, gap_m: float = DASH_JOIN_M):
@@ -76,9 +84,11 @@ def tidy_lines(
     curbed: np.ndarray,
     oneway: np.ndarray,
     nodes: Sequence[float] = (),
+    streets: Sequence[float] | None = None,
 ) -> list[PaintLine]:
     """`lines` of a road with stations `s` (N,), asphalt half widths `half`, `curbed` and
-    `oneway` per station; `nodes`: the stations where other roads join it."""
+    `oneway` per station; `nodes`: the stations where other roads join it, `streets`: those of
+    them that are more than a driveway (all of them if not given)."""
     s = np.asarray(s, np.float64)
     out = [
         dataclasses.replace(p, offset=np.array(p.offset, np.float64), keep=np.array(p.keep, bool))
@@ -91,6 +101,7 @@ def tidy_lines(
     _one_of_two(out, s)
     _stay_broken(out, s, half, np.asarray(oneway))
     _solid_edge(out, s, half)
+    _taper_centre(out, s, nodes if streets is None else np.asarray(streets, np.float64))
     _solid_centre(out, s)
     out = _go_on(out, s, nodes)
     _meet(out, s)
@@ -232,6 +243,44 @@ def _solid_edge(lines: list[PaintLine], s: np.ndarray, half: np.ndarray) -> None
         close()
 
 
+def _steps(p: PaintLine, s: np.ndarray) -> np.ndarray:
+    """(N - 1,) the segments in which the line would cross the lane in a slash."""
+    return np.abs(np.diff(p.offset)) > STEEP * np.maximum(np.diff(s), 1e-6)
+
+
+def _taper_centre(lines: list[PaintLine], s: np.ndarray, streets: np.ndarray) -> None:
+    for p in lines:
+        if p.colour != "yellow" or p.role != "centre":
+            continue
+        for a, b in painted_runs(p.keep, s):
+            at = a + np.flatnonzero(_steps(p, s)[a:b])
+            mid = 0.5 * (s[at] + s[at + 1])
+            if len(streets) and len(at):
+                far = np.abs(streets[None, :] - mid[:, None]).min(axis=1) > STREET_M
+            else:
+                far = np.ones(len(at), bool)
+            # ... unless no turn lane ends there: it is the next junction's that begins.
+            far |= (p.offset[at] < POCKET_M) & (p.offset[at + 1] > -POCKET_M)
+            cuts = [a, *(at[~far] + 1).tolist(), b + 1]  # stations; a step at a street stays one
+            p.keep[at[~far]] = False
+            for u, v in zip(cuts[:-1], cuts[1:], strict=True):
+                k = np.arange(u, v)
+                here = at[(at >= u) & (at + 1 < v)]
+                if not len(here):
+                    continue
+                # A mean over the taper's length: two steps close together make one taper.
+                old = np.array(p.offset[k])
+                wide = float(np.clip(TAPER * np.abs(old[here + 1 - u] - old[here - u]).max(),
+                                     *TAPER_M))  # fmt: skip
+                t = np.arange(s[u] - wide, s[v - 1] + wide, 0.5)
+                level = np.interp(t, s[k], old)
+                mean = uniform_filter1d(level, max(int(round(wide / 0.5)), 1), mode="nearest")
+                gap = np.abs(s[k][:, None] - 0.5 * (s[here] + s[here + 1])[None, :]).min(axis=1)
+                near = gap <= 0.5 * wide
+                p.offset[k] = np.where(near, np.interp(s[k], t, mean), old)
+                p.keep[here] = True
+
+
 def _solid_centre(lines: list[PaintLine], s: np.ndarray) -> None:
     for p in lines:
         if p.colour != "yellow":
@@ -243,7 +292,7 @@ def _solid_centre(lines: list[PaintLine], s: np.ndarray) -> None:
                 continue
             edges = [a, *(k for piece in solid for k in piece), b]
             for i, j in zip(edges[::2], edges[1::2], strict=True):  # between the solid pieces
-                if s[j] - s[i] <= WORN_M:
+                if s[j] - s[i] <= WORN_M and not _steps(p, s)[i:j].any():
                     p.keep[i:j] = True
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import shapely
 
+from driftmaps.geometry import line_tidy
 from driftmaps.geometry.lanes import PaintLine
 from driftmaps.geometry.line_tidy import (
     clear_of_islands,
@@ -202,3 +203,53 @@ def test_a_line_along_an_islands_curb_was_the_curb():
     across = white(np.interp(S, [0, 300], [0.0, 6.0]), solid())  # runs onto the island at 150 m
     (p,) = clear_of_islands([across], S, xz, left, island)
     assert p.keep[:140].all() and not p.keep[155:195].any() and p.keep[205:].all()
+
+
+def _centre(steps, n=301):
+    """A double yellow line, 1 m stations; `steps`: (station, its offset from there on)."""
+    s, off = np.arange(n, dtype=float), np.zeros(n)
+    for at, v in steps:
+        off[at:] = v
+    keep = np.abs(np.diff(off)) < 0.3  # (as `paint_lines` leaves it: open at every step)
+    return s, [PaintLine("yellow", off + g, 0.12, keep.copy(), "centre") for g in (0.12, -0.12)]
+
+
+def _tidy_centre(steps, **kw):
+    s, lines = _centre(steps)
+    n = len(s)
+    out = tidy_lines(lines, s, np.full(n, 8.0), np.ones(n, bool), np.zeros(n, int), **kw)
+    return s, [p for p in out if p.colour == "yellow"]
+
+
+def _slash(p):
+    return (p.keep & (np.abs(np.diff(p.offset)) > 0.3)).any()
+
+
+def test_the_yellow_line_moves_over_for_a_turn_lane_in_a_taper():
+    # one turn lane's end and the next one's start, 16 m apart
+    _, out = _tidy_centre([(140, -3.6), (200, 0.1), (216, 2.3)], nodes=[200.0], streets=[])
+    assert len(out) == 2
+    for p in out:
+        assert p.keep.all() and np.abs(np.diff(p.offset)).max() < 0.2
+    assert np.allclose(out[0].offset - out[1].offset, 0.24)  # still a double line
+    assert abs(out[0].offset[170] + 3.48) < 0.05 and abs(out[0].offset[260] - 2.42) < 0.05
+
+
+def test_a_turn_lane_ends_at_its_stop_line():
+    # back to back at a junction: straight up to it on both sides, nothing painted across it
+    _, out = _tidy_centre([(60, 2.7), (150, -3.9)], nodes=[150.0])
+    for p in out:
+        assert not _slash(p) and not p.keep[149]
+        assert abs(p.offset[145] - 2.7) < 0.15 and abs(p.offset[155] + 3.9) < 0.15
+
+
+def test_the_taper_passes_a_side_street_without_a_turn_lane():
+    _, out = _tidy_centre([(150, 2.7)], nodes=[150.0])
+    for p in out:
+        assert p.keep.all() and np.abs(np.diff(p.offset)).max() < 0.2
+
+
+def test_worn_paint_is_not_filled_in_across_a_step():
+    s, lines = _centre([(150, 2.7)])
+    line_tidy._solid_centre(lines, s)
+    assert not any(_slash(p) for p in lines)
