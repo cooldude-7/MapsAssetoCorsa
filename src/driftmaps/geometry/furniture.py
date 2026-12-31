@@ -794,6 +794,13 @@ class _Planner:
             what = name[len("arrow--") :]
             if what in ("straight", "left", "right"):
                 c = (l0 + l1) / 2
+                if self.lanes is not None:  # in its lane: the photo's place is metres off
+                    mids = self.lanes.lane_middles(i, mine)  # left to right, as driven
+                    if what == "straight":
+                        mids = sorted(mids, key=lambda m: abs(m - lat) if m == m else math.inf)
+                    c = mids[-1 if what == "right" else 0]
+                    if not np.isfinite(c):
+                        return
                 self.markings.append(
                     Marking(f"arrow:{what}", s, c - 0.5, c + 0.5, "mapillary", forward=mine)
                 )
