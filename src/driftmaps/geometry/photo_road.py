@@ -533,3 +533,147 @@ def _two_lines(lum: np.ndarray) -> tuple[float, int]:
         i = int(np.argmax(both))
         best = max(best, (float(both[i]), i + gap // 2))
     return best
+
+
+# --------------------------------------------------------------------------------------------
+# The whole mouth of a street at an intersection
+# --------------------------------------------------------------------------------------------
+
+MOUTH_TILTS = np.arange(-8, 9) * 0.05
+BARS_MIN = 0.074  # the bars' swing, in the weakest third of their length ...
+BARS_NONE = 0.045  # ... and what a car or a bike box reaches at most where there are none
+PAIR_MIN = 4.6  # two thin lines stand out of the scatter of the other rows by this ...
+PAIR_NONE = 3.0  # ... or by no more than this where there are none
+BAND_NONE = 0.02  # a strip of brick or pale concrete ...
+ISLAND_BAND = 0.045  # ... or an island in a driveway, which has no stop line
+STOP_MIN = 0.06  # brightness of a stop line over the asphalt before and behind it
+
+
+@dataclass
+class Mouth:
+    """What the photo shows across a street's mouth (rows of `px`, metres down the strip).
+    `kind`: the crosswalk's paint ("ladder", "lines"), None: none seen. `clear`: no trace of
+    one either; `likely_clear`: hardly any."""
+
+    kind: str | None = None
+    at: float | None = None
+    stop: float | None = None  # the stop line's middle, on the arriving half
+    clear: bool = False
+    likely_clear: bool = False
+    scores: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)  # bars, pair, band, stop
+
+
+def read_mouth(px: np.ndarray, rows: int = 210) -> Mouth:
+    """The crosswalk and the stop line in a strip across a street's mouth: `px` (T, L, 4) as for
+    `read_crosswalk`, the arriving lanes in the first columns. The crosswalk's middle lies in
+    the first `rows`."""
+    t, w = px.shape[:2]
+    if t < 60 or w < 32 or np.isfinite(px[..., 0]).mean() < 0.9:
+        return Mouth()
+    f = np.nan_to_num(px[..., :3]) / 255.0
+    c = np.arange(w)
+    bars, pair, band, stop = (0.0, 0), (0.0, 0), 0.0, (0.0, 0)
+    for tilt in MOUTH_TILTS:
+        i = np.clip(np.arange(t)[:, None] + np.round(tilt * (c - w / 2)).astype(int), 0, t - 1)
+        g = f[i, c[None, :]]
+        lum = g @ np.array([0.30, 0.59, 0.11])
+        bars = max(bars, _bars(lum[:rows]))
+        pair = max(pair, _pair(lum[:rows]))
+        band = max(band, _band(g[:rows]))
+        s, row = _stop_bar(lum)
+        stop = max(stop, (s, row + tilt * (0.22 * w - w / 2)))
+    scores = (bars[0], pair[0], band, stop[0])
+    out = Mouth(scores=scores, stop=stop[1] * COL_M if stop[0] > STOP_MIN else None)
+    if bars[0] > BARS_MIN:
+        out.kind, out.at = "ladder", bars[1] * COL_M
+        return out
+    kind, at, _ = read_crosswalk(px[:rows])
+    if kind == "lines":
+        out.kind, out.at = kind, at
+    elif pair[0] > PAIR_MIN:
+        out.kind, out.at = "lines", pair[1] * COL_M
+    out.clear = (out.kind is None and bars[0] < BARS_NONE and pair[0] < PAIR_NONE
+                 and band < (BAND_NONE if out.stop is not None else ISLAND_BAND))  # fmt: skip
+    # With a stop line, a car or the shadow of a wire hides less than a crosswalk shows.
+    out.likely_clear = out.clear or (
+        out.kind is None and out.stop is not None and bars[0] < 0.07 and pair[0] < 4.2
+        and band < BAND_NONE
+    )  # fmt: skip
+    return out
+
+
+def _bars(lum: np.ndarray) -> tuple[float, int]:
+    """(strength, row) of bars across the road that go on over 2.6 m along it, leaning or not:
+    the teeth of a bike box are shorter, a car is no regular pattern."""
+    t, w = lum.shape
+    half = int(np.clip(w // 3, 30, 60))
+    if w <= half or t < 30:
+        return 0.0, 0
+    flat = lum - uniform_filter1d(lum, 21, axis=1, mode="nearest")
+    band = np.clip(uniform_filter1d(flat, 8, axis=0, mode="nearest"), -0.12, 0.12)
+    x = np.arange(w) * COL_M
+    best = (0.0, 0)
+    for p in BAR_PERIODS_M:
+        wave = band * np.exp(-2j * np.pi * x / p)[None, :]
+        cum = np.concatenate([np.zeros((t, 1)), np.cumsum(wave, axis=1)], axis=1)
+        a = 2.0 * (cum[:, half:] - cum[:, :-half]) / half
+        third = np.stack([a[:-18], a[9:-9], a[18:]])
+        one, two = third[1] * np.conj(third[0]), third[2] * np.conj(third[1])
+        steady = ((np.abs(np.angle(one)) < 1.9) & (np.abs(np.angle(two)) < 1.9)
+                  & (np.abs(np.angle(two * np.conj(one))) < 0.9))  # fmt: skip
+        v = np.median(np.where(steady, np.abs(third).min(axis=0), 0.0), axis=1)
+        i = int(np.argmax(v))
+        best = max(best, (float(v[i]), i + 9))
+    return best
+
+
+def _pair(lum: np.ndarray) -> tuple[float, int]:
+    """(strength, middle row) of two thin bright rows 2.2-4 m apart over most of the road: how
+    far the fainter one stands out of the scatter of all rows."""
+    near, wide = uniform_filter1d(lum, 2, axis=0), uniform_filter1d(lum, 3, axis=0)
+    side = np.maximum(np.roll(wide, 5, axis=0), np.roll(wide, -5, axis=0))
+    ridge = np.clip(near - side, -0.03, 0.03)
+    quarter = np.sort([ridge[:, k].mean(axis=1)
+                       for k in np.array_split(np.arange(lum.shape[1]), 4)], axis=0)  # fmt: skip
+    # One quarter may be hidden by a car or a tree.
+    row = quarter[1:].mean(axis=0) if lum.shape[1] >= 60 else quarter.mean(axis=0)
+    row[:7], row[-7:] = -0.02, -0.02
+    mid = np.median(row)
+    z = (row - mid) / (1.48 * np.median(np.abs(row - mid)) + 0.0012)
+    z = maximum_filter1d(z, 3)
+    best = (0.0, 0)
+    for gap in range(22, 41, 2):
+        both = np.minimum(z[:-gap], z[gap:])
+        i = int(np.argmax(both))
+        best = max(best, (float(both[i]), i + gap // 2))
+    return best
+
+
+def _band(rgb: np.ndarray) -> float:
+    """How much a strip 2.4-3.6 m wide across the road is paler or redder than before and
+    behind it: a crosswalk of brick or concrete."""
+    best = 0.0
+    lum = rgb @ np.array([0.30, 0.59, 0.11])
+    for q, scale in ((lum, 0.6), (rgb[..., 0] - rgb[..., 2], 1.6)):
+        edge = uniform_filter1d(q, 8, axis=0)
+        for wide in (24, 30, 36):
+            h = wide // 2 + 7
+            mid = uniform_filter1d(q, wide - 6, axis=0)
+            d = scale * np.minimum(mid - np.roll(edge, h, axis=0), mid - np.roll(edge, -h, axis=0))
+            v = np.percentile(uniform_filter1d(d, 9, axis=1), 30, axis=1)
+            best = max(best, float(v[h + 4 : -h - 4].max(initial=0.0)))
+    return best
+
+
+def _stop_bar(lum: np.ndarray) -> tuple[float, int]:
+    """(strength, row) of the first bright bar about half a metre wide across the arriving
+    lanes."""
+    part = uniform_filter1d(lum[:, 2 : max(25, int(lum.shape[1] * 0.42))], 4, axis=0)
+    side = np.maximum(np.roll(part, 8, axis=0), np.roll(part, -8, axis=0))
+    ridge = uniform_filter1d(np.clip(part - side, -0.05, 0.25), 7, axis=1)
+    row = np.percentile(ridge, 30, axis=1)
+    row[:12], row[-12:] = 0.0, 0.0
+    top = float(row.max())
+    i = int(np.flatnonzero(row >= 0.7 * top)[0])
+    i += int(np.argmax(row[i : i + 6]))
+    return float(row[i]), i

@@ -338,8 +338,13 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
                 if is_signal and arm.public and not arm.link:
                     if lg.length < r["clear"] + 7.0:
                         continue
-                    if r["crosswalk"] is None and arm_rules(arm, "signal").crosswalk:
-                        flag("signals_without_crosswalk", road=road)
+                    if r["crosswalk"] is None and arm.photo == "seen":
+                        flag("crosswalk_only_in_photo", road=road)
+                    elif r["crosswalk"] is not None and arm.photo == "none":
+                        flag("crosswalk_not_in_photo", road=road)
+                    elif arm.photo is None and arm_rules(arm, "signal").crosswalk:
+                        flag("signals_without_crosswalk" if r["crosswalk"] is None
+                             else "crosswalk_guessed", road=road)  # fmt: skip
                     if lg.approach and r["bar"] is None:
                         flag("signals_without_line", road=road)
             if arm.divided and all(r["crosswalk"] for r in legs):

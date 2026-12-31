@@ -14,6 +14,8 @@ street goes on two-way at both ends. Longer or wider ones are real divided roads
 - The halves' nodes lie on the middle line, in order; a cross street that passed a node of each
   half passes one (`alias`), and the piece of it between the halves is gone.
 - The merged street keeps the halves' way ids, a new piece wherever the tags of either change.
+- A side street that splits round an island at its mouth stays split, but its halves often keep
+  the `lanes` of the whole street: `_share_lanes` gives each its part.
 - `close_route` does the same to a route that drives along a half. A route that begins or ends
   inside a split keeps it (its pins are measured along those very edges): pass its edges as
   `keep`."""
@@ -40,6 +42,10 @@ TURNS_APART_M = 6.0  # ... with turn lanes of its own a half is a carriageway, w
 SAME_M = 3.0  # nodes of the two halves this near along the street are one
 LINK_M = 9.0  # ... or this near, if a cross street joins them
 STRAIGHT_M = 1.5  # a middle line this close to straight is straight
+MOUTH_M = 45.0  # the longer half of a side street that splits round an island at its mouth
+MOUTH_CLASSES = CLASSES | {"living_street", "service"}
+APEX_M = 12.0  # its halves come together again within this
+FEET_M = 30.0  # ... and meet the main street this near each other
 
 
 @dataclass(frozen=True)
@@ -195,8 +201,58 @@ def _tags(a: Way, b: Way) -> dict[str, str]:
     return out
 
 
+def mouth_halves(ways: Sequence, xy_of) -> list[tuple[object, object]]:
+    """The pairs of one-way halves, one in and one out, of side streets that split round an
+    island at their mouth. `xy_of(way)`: its points in metres."""
+    ends: list[tuple[object, tuple[int, ...], np.ndarray]] = []
+    for w in ways:
+        if w.tags.get("highway") not in MOUTH_CLASSES or len(w.nodes) < 2:
+            continue
+        if not is_oneway(w.tags) or w.tags.get("junction") in ("roundabout", "circular"):
+            continue
+        xy = np.asarray(xy_of(w), float)
+        if _length(xy) <= MOUTH_M:
+            back = str(w.tags.get("oneway")) == "-1"
+            ends.append((w, tuple(w.nodes[::-1] if back else w.nodes), xy[::-1] if back else xy))
+    out = []
+    used: set[int] = set()
+    for a, na, pa in ends:  # out of the main street ...
+        for b, nb, pb in ends:  # ... and back into it
+            if a is b or {a.id, b.id} & used or a.tags.get("highway") != b.tags.get("highway"):
+                continue
+            if _key(a.tags) != _key(b.tags) or na[0] == nb[-1]:
+                continue
+            apex, feet = np.hypot(*(pa[-1] - pb[0])), np.hypot(*(pa[0] - pb[-1]))
+            meet = bool(set(na[1:]) & set(nb[:-1]))
+            # Side by side: two pieces of a big crossing's box meet at a right angle.
+            u, v = pa[-1] - pa[0], pb[-1] - pb[0]
+            if u @ v > -0.6 * np.hypot(*u) * np.hypot(*v):
+                continue
+            if meet and apex <= APEX_M and 3.0 <= feet <= FEET_M:
+                used |= {a.id, b.id}
+                out.append((a, b))
+    return out
+
+
+def _share_lanes(net: NetworkData, proj, keep: frozenset[int]) -> NetworkData:
+    """`net`, with the halves of `mouth_halves` that both carry the whole street's lanes
+    given their part of them."""
+    mine: dict[int, Way] = {}
+    for pair in mouth_halves(net.ways, lambda w: proj.to_xy(np.asarray(w.lonlat))):
+        lanes = {w.tags.get("lanes", "") for w in pair}
+        turns = any(k.startswith("turn:lanes") for w in pair for k in w.tags)
+        if len(lanes) != 1 or turns or keep & {w.id for w in pair}:
+            continue
+        (n,) = lanes
+        if n.isdigit() and int(n) >= 2:
+            for w in pair:
+                mine[w.id] = replace(w, tags={**w.tags, "lanes": str(int(n) // 2)})
+    return replace(net, ways=tuple(mine.get(w.id, w) for w in net.ways)) if mine else net
+
+
 def close_splits(net: NetworkData, proj, keep: Sequence[int] = ()) -> tuple[NetworkData, Closing]:
     """`net` with its short splits closed (module notes), but for those with a way in `keep`."""
+    net = _share_lanes(net, proj, frozenset(keep))
     pairs = _find(net.ways, proj, frozenset(keep))
     if not pairs:
         return net, Closing({}, frozenset(), {}, {}, ())

@@ -195,6 +195,7 @@ class SignalApproach:
     crosswalk: float | None = None  # its crosswalk's middle, from the junction centre
     median: tuple[float, float] | None = None  # (as `extent`)
     left_heads: int = 0  # heads for its left turn alone (`junction_rules`)
+    walk: bool = True  # people cross it: pedestrian signals (the photo may show no crosswalk)
 
     @property
     def name(self) -> str:
@@ -431,6 +432,8 @@ def plan_junction(
         host.side_lat.append(min(leg.lanes_span[0], pole.heads[0][0] - HEADS_APART_M))
     # Pedestrian signals and push buttons at both ends of a crosswalk across every leg.
     for k, leg in enumerate(legs):
+        if not leg.walk:
+            continue
         d = _unit(leg.direction)
         n = _right(d)
         others = [m for m in legs if m is not leg and abs(float(_unit(m.direction) @ d)) < 0.6]

@@ -22,6 +22,8 @@ from scipy.ndimage import (
     uniform_filter1d,
 )
 
+from driftmaps.geo.splits import mouth_halves
+
 __all__ = ["corner_islands", "islands_of", "read_island"]
 
 STEP_M = 0.5
@@ -45,6 +47,9 @@ CORNER_M2 = 8.0
 BARE = 0.45  # as much of an island's ground is no asphalt, at least
 BRICK = 1.08  # paler than the asphalt by this much: brick, old concrete
 LOOK_M = 0.3
+OFF_STREET = frozenset(
+    {"service", "track", "footway", "path", "cycleway", "steps", "pedestrian"}
+)
 LANES_M = 5.0  # what two lanes' middles are apart without an island, at least
 
 
@@ -129,20 +134,23 @@ def islands_of(splits: Sequence, projection, ground=None) -> list[shapely.Polygo
 def corner_islands(
     ways: Iterable, lanes: shapely.Geometry, ground=None
 ) -> list[tuple[shapely.Polygon, str]]:
-    """The islands between a right-turn lane (a `*_link`) and the corner it cuts, with their
+    """The islands between a right-turn lane (a `*_link`) and the corner it cuts, and between
+    the halves of a side street that splits at its mouth (`splits.mouth_halves`), with their
     kind: "raised_concrete" or "raised_grass". `ways`: the streets as OSM has them (`xz`, `tags`);
     `lanes`: the carriageways without the corners' curves. Where the photo shows bare asphalt
     there (a painted island) there is none."""
     lines, links = [], []
+    ways = list(ways)
+    halves = {w.id for pair in mouth_halves(ways, lambda w: w.xz) for w in pair}
     for w in ways:
         hw = w.tags.get("highway", "")
         if len(w.xz) < 2 or not hw or w.tags.get("bridge", "no") not in ("no", ""):
             continue
-        if hw in ("service", "track", "footway", "path", "cycleway", "steps", "pedestrian"):
+        if w.id not in halves and hw in OFF_STREET:
             continue
         line = shapely.LineString(w.xz)
         lines.append(line)
-        if hw.endswith("_link") and line.length <= LINK_M:
+        if w.id in halves or hw.endswith("_link") and line.length <= LINK_M:
             links.append(line)
     if not links:
         return []

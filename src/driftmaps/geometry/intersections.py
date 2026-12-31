@@ -63,6 +63,8 @@ SIGN_REACH_M = 32.0  # a photographed stop sign stands at most this far from its
 PAIR_COS = 0.7  # the two carriageways of one arm leave within 45 degrees of each other
 OPPOSITE_COS = -0.5  # two arms this opposed can be one road through the intersection
 CROSSING_NEAR_M = 14.0  # a mapped crosswalk this far past the crossed road is the arm's own
+BARE_PAIR = 2.0  # `Mouth.scores`: no trace of two lines
+STOP_SEEN_M = 14.0  # a photographed stop line this far behind the standard place is this arm's
 SIGNAL_CROSSING_NEAR_M = 22.0  # ... at signals (big corners; no second crosswalk that near)
 CORNER_WIDENS_M = 5.0  # ... and is painted this much wider where the curbs curve away
 CROSS_SCAN_M = 45.0
@@ -284,6 +286,7 @@ class Arm:
     ctrl: str | None = None
     all_way: bool = False
     source: str = "rule"
+    photo: str | None = None  # "seen" or "none": the photo decided on the crosswalk
     crosswalk: str | None = None  # what `lay_out` painted: "ladder", "zebra" or "lines"
     axis: np.ndarray | None = None  # unit XZ away from the intersection, square to the paint
     origin: np.ndarray | None = None
@@ -603,19 +606,33 @@ def _station_at(leg: Leg, origin: np.ndarray, axis: np.ndarray, t: float) -> flo
     return float(ds[i] + (t - v[i]) / max(v[i + 1] - v[i], 1e-9) * 0.5)
 
 
+def _no_crosswalk(reads: Sequence[object | None]) -> list[bool]:
+    """Which arms of a signal have no crosswalk by the photo (`reads`, one `Mouth` per arm).
+    It must be readable there: the paint of another arm's crosswalk shows. Where no arm shows
+    one, worn paint or brick is as likely as none, so all of them must be bare up to their
+    stop lines."""
+    got = [r for r in reads if r is not None]
+    if any(r.kind is not None for r in got):
+        return [r is not None and r.likely_clear for r in reads]
+    bare = [r.clear and r.scores[1] < BARE_PAIR for r in got]
+    sure = len(got) > 1 and all(bare) and any(r.stop is not None for r in got)
+    return [sure and r is not None for r in reads]
+
+
 def lay_out(
     x: Intersection,
     obstacles: Mapping[int, shapely.Geometry],
     crossings: Sequence[tuple[int, np.ndarray, str]] = (),
-    seen: Callable[[Arm], tuple[str, float] | None] | None = None,
+    seen: Callable[[Arm], object | None] | None = None,
 ) -> None:
     """Place every arm's crosswalk and stop line. `obstacles[k]`: the roads arm k crosses;
     `crossings`: mapped crosswalks (node id, XZ, "zebra" / "lines", and the pattern where the
     map names it: it wins over the photo; None: paint unknown): one on an arm near the
     intersection is painted at the arm's standard place, or where it is mapped when that is
     farther out (a big corner radius). At signals every arm has one, in the pattern known of the
-    others where nothing shows its own. `seen(arm)`: the crosswalk
-    the aerial photo shows (kind, distance along the axis), at signals and all-way stops.
+    others where nothing shows its own, unless the photo shows that it has none. `seen(arm)`:
+    what the aerial photo shows (`photo_road.Mouth`, along the arm's axis), at signals and
+    all-way stops.
 
     The paint is square to the arm's axis, at one distance for both carriageways of a divided
     road: the farther of their two clear points."""
@@ -623,6 +640,7 @@ def lay_out(
     bends = _route_turns(x.arms)
     unseen: list[Arm] = []  # at signals: crosswalks nothing tells the pattern of
     known: list[str] = []
+    placed = []
     for k, arm in enumerate(x.arms):
         ds = [_clear(lg, obstacles[k], gap) for lg in arm.legs]
         # (as the road runs where the paint goes: a route that turns here still bends before,
@@ -641,6 +659,13 @@ def lay_out(
             ts += [float((p + n * h - o) @ axis) for h in (lg.half(d), -lg.half(d))]
             lg.clear_s = lg.s0 + lg.sgn * d
         arm.clear_t = max(ts)
+        photo = None
+        if seen is not None and x.kind in ("signal", "all_way") and not arm.link:
+            photo = seen(arm)
+        placed.append((arm, ds, o, axis, side, photo))
+    reads = [p[-1] for p in placed]
+    none_there = _no_crosswalk(reads) if x.kind == "signal" else [False] * len(reads)
+    for (arm, ds, o, axis, side, photo), none in zip(placed, none_there, strict=True):
         mapped, sure, at = None, None, []
         near = SIGNAL_CROSSING_NEAR_M if x.kind == "signal" else CROSSING_NEAR_M
         for nid, p, how, *marks in crossings:
@@ -653,21 +678,21 @@ def lay_out(
                     at.append(float((p - o) @ axis))
                     x.crossings.add(nid)
         kind = "ladder" if arm_rules(arm, x.kind).crosswalk else mapped
-        photo = None
-        if seen is not None and x.kind in ("signal", "all_way") and arm.public and not arm.link:
-            photo = seen(arm)
-            if photo is not None:
-                kind = photo[0]
+        if photo is not None and photo.kind is not None:
+            kind, arm.photo = photo.kind, "seen"
+        elif none:
+            kind, arm.photo = None, "none"
         if sure == "zebra" and x.kind == "signal":
             sure = "ladder"  # mappers call both styles that; at signals bars have border lines
-        if sure is not None and not arm.link:  # the map names the pattern itself
+        # The map names the pattern itself; the photo, where it shows one, knows better.
+        if sure is not None and not arm.link and arm.photo != "seen":
             kind = sure
         t_stop = arm.clear_t + STOP_BAR_SETBACK_M
         if kind is not None:
             t_std = arm.clear_t + CROSSWALK_EDGE_M + CROSSWALK_LEN_M / 2
             t_far = max(t_std, float(np.median(at))) if at else t_std
-            if photo is not None:
-                t_far = float(np.clip(photo[1], t_std - 1.0, t_std + 9.0))
+            if arm.photo == "seen":
+                t_far = float(np.clip(photo.at, t_std - 1.0, t_std + 14.0))
             # Where it is mapped, unless the arm is too short for that (it splits just there).
             for t_cw in (t_far, t_std):
                 d_cw = [_station_at(lg, o, axis, t_cw) for lg in arm.legs]
@@ -680,7 +705,8 @@ def lay_out(
             if fits:
                 arm.crosswalk, arm.crosswalk_t = kind, t_cw
                 if x.kind == "signal" and not arm.link:
-                    (unseen.append(arm) if photo is None and sure is None else known.append(kind))
+                    told = arm.photo == "seen" or sure is not None
+                    (known if told else unseen).append(kind if told else arm)
                 lat = []
                 for lg, d in zip(arm.legs, d_cw, strict=True):
                     lg.crosswalk_s = lg.s0 + lg.sgn * d
@@ -688,6 +714,10 @@ def lay_out(
                     lat += [float((p + n * h - o) @ side) for h in (lg.half(d), -lg.half(d))]
                 arm.span = (min(lat), max(lat))
                 t_stop = t_cw + CROSSWALK_LEN_M / 2 + STOP_LINE_SETBACK_M + STOP_BAR_WIDTH_M / 2
+        if photo is not None and photo.stop is not None:  # where the photo has it
+            first = arm.clear_t if arm.crosswalk is None else t_stop - STOP_LINE_SETBACK_M
+            if first < photo.stop < t_stop + STOP_SEEN_M:
+                t_stop = photo.stop
         for lg in arm.legs:
             lg.ctrl = arm.ctrl if lg.approach else None
             lg.all_way, lg.source = arm.all_way, arm.source
@@ -907,6 +937,66 @@ def nose_cut(arm: Arm) -> shapely.Geometry:
 
 
 REFUGE_SIDE_M = 6.0
+
+
+def box_of(x: Intersection) -> shapely.Geometry:
+    """The middle of an intersection, between the mouths of its arms: no island stands there."""
+    at = [a.origin + a.axis * a.clear_t for a in x.arms if a.axis is not None]
+    return shapely.MultiPoint(at).convex_hull if len(at) > 2 else shapely.Polygon()
+
+
+THROUGH_DEG = (150.0, 212.0)  # between two arms with no road between them: one straight side
+SIDE_BAND_M = 7.0
+
+
+def through_sides(x: Intersection, pavement: shapely.Geometry | None = None) -> list[np.ndarray]:
+    """The sides of an intersection where no road leaves, each as the line (K, 2) its curb
+    follows from one arm's mouth to the next: straight, or one even bend. It begins and ends
+    on the edge of the `pavement` as built."""
+    arms = [a for a in x.arms if a.axis is not None]
+    arms.sort(key=lambda a: math.atan2(a.axis[1], a.axis[0]))
+    out = []
+    for i, a in enumerate(arms):
+        b = arms[(i + 1) % len(arms)]
+        if a is b:
+            continue
+        gap = math.degrees(math.atan2(b.axis[1], b.axis[0]) - math.atan2(a.axis[1], a.axis[0]))
+        if not THROUGH_DEG[0] <= gap % 360.0 <= THROUGH_DEG[1]:
+            continue
+        ends = []
+        for arm, lat in ((a, a.span[1]), (b, b.span[0])):
+            side = np.array([-arm.axis[1], arm.axis[0]])
+            t = arm.clear_t if arm.crosswalk_t is None else max(arm.crosswalk_t, arm.clear_t)
+            t += 3.0 if pavement is not None else 0.0
+            at = []
+            for more in (0.0, 4.0):
+                c = arm.origin + arm.axis * (t + more)
+                if pavement is None:
+                    at.append(c + side * lat)
+                    continue
+                way = 1.0 if lat > 0 else -1.0
+                ray = shapely.LineString([c, c + side * way * (abs(lat) + 5.0)])
+                on = [g for g in shapely.get_parts(ray.intersection(pavement))
+                      if g.distance(shapely.Point(c + side * (lat - way * 1.5))) < 1.0]  # fmt: skip
+                if on:
+                    far = max(shapely.get_coordinates(on[0]), key=lambda v: abs((v - c) @ side))
+                    at.append(np.asarray(far))
+            if len(at) < 2:
+                break
+            along = at[1] - at[0]
+            along = along / max(float(np.hypot(*along)), 1e-9)
+            ends.append((at[0], along if along @ arm.axis > 0.9 else arm.axis))
+        if len(ends) < 2:
+            continue
+        (p, da), (q, db) = ends
+        far = float(np.hypot(*(q - p)))
+        if far < 4.0:
+            continue
+        u = np.linspace(0.0, 1.0, max(int(far), 8))[:, None]
+        # (a cubic that leaves along one arm's edge and comes in along the other's)
+        out.append((2 * u**3 - 3 * u**2 + 1) * p + (u**3 - 2 * u**2 + u) * far * -da
+                   + (3 * u**2 - 2 * u**3) * q + (u**3 - u**2) * far * db)  # fmt: skip
+    return out
 
 
 def refuge_cut(arm: Arm) -> shapely.Geometry:

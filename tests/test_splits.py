@@ -160,7 +160,9 @@ class _Photo:
 
 def test_a_right_turn_lane_leaves_an_island_at_the_corner():
     def street(kind, *xz, **tags):
-        return SimpleNamespace(xz=np.array(xz, float), tags={"highway": kind, **tags})
+        nodes = tuple(range(len(xz)))
+        return SimpleNamespace(id=0, nodes=nodes, xz=np.array(xz, float),
+                               tags={"highway": kind, **tags})  # fmt: skip
 
     corner = [(-30, 0), (-22, 5), (-5, 22), (0, 30)]
     ways = [street("primary", (-90, 0), (-30, 0), (0, 0), (90, 0)),

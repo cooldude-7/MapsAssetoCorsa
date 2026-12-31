@@ -1118,7 +1118,7 @@ class _Planner:
                     green is not None and abs(float(arm.direction @ green)) > 0.7,
                     (lo, hi), (min(span), max(span)) if span else None, arm.crosswalk_t,
                     (max(beside), min(span)) if span and beside and max(beside) < min(span)
-                    else None, rules.left_heads,
+                    else None, rules.left_heads, arm.photo != "none" or arm.crosswalk is not None,
                 ))  # fmt: skip
             out.append((x.nodes, c, legs))
         return out

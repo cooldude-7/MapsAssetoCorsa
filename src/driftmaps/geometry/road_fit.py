@@ -48,9 +48,10 @@ from driftmaps.geometry.lanes import LANE_LINE_WIDTH_M, PaintLine, RoadLanes
 from driftmaps.geometry.photo_road import (
     COL_M,
     RES_M,
+    Mouth,
     RoadRead,
     Track,
-    read_crosswalk,
+    read_mouth,
     read_road,
 )
 from driftmaps.geometry.photo_road import offsets as read_offsets
@@ -1798,9 +1799,24 @@ class PhotoRoads:
             return np.zeros(len(xz), bool)
         return cKDTree(np.concatenate(pts)).query(xz)[0] < SITE_NEAR_M
 
-    def crosswalk(self, arm) -> tuple[str, float] | None:
-        """The crosswalk the photo shows on an `intersections.Arm`: (kind, metres along its
-        axis), or None."""
+    def mouth(self, arm) -> Mouth | None:
+        """The crosswalk and the stop line the photo shows on an `intersections.Arm`, in
+        metres along its axis; None where it shows nothing of the road."""
+        got = self.arm_strip(arm)
+        if got is None:
+            return None
+        px, t0 = got
+        read = read_mouth(px)
+        for name in ("at", "stop"):
+            v = getattr(read, name)
+            if v is not None:
+                setattr(read, name, float(t0 + v))
+        return read
+
+    def arm_strip(self, arm) -> tuple[np.ndarray, float] | None:
+        """The photo across the mouth of an `intersections.Arm`, every 0.1 m: rows away from
+        the intersection, columns from the arriving side's curb to the other; and the distance
+        of the first row along the arm's axis. None where the road was built after the photo."""
         if self._unbuilt_at(arm.origin + arm.axis * (arm.clear_t + 10.0)).any():
             return None
         side = np.array([-arm.axis[1], arm.axis[0]])
@@ -1809,15 +1825,14 @@ class PhotoRoads:
             d = abs(lg.clear_s - lg.s0)
             p, _, n = lg.at(d)
             lat += [float((p + n * h - arm.origin) @ side) for h in (lg.half(d), -lg.half(d))]
-        t = arm.clear_t - 5.0 + np.arange(0.0, 21.0, COL_M)
+        t = arm.clear_t - 5.0 + np.arange(0.0, 32.0, COL_M)
         a = np.arange(min(lat), max(lat), COL_M)
         q = arm.origin + t[:, None, None] * arm.axis + a[None, :, None] * side
         try:
             px = self.ground.sample_at(q.reshape(-1, 2), RES_M).reshape(len(t), len(a), 4)
         except AerialError:
             return None
-        kind, at, _ = read_crosswalk(px)
-        return None if kind is None else (kind, float(t[0] + at))
+        return px, float(t[0])
 
     def median_read(self, strip) -> median_photo.MedianRead | None:
         """The median the photo shows along a `divided.Strip`, or None: not photographed, or

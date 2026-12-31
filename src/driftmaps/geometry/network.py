@@ -1746,8 +1746,9 @@ def build_network(
     medians = [(p, kind) for p, kind in medians if kind != "paved"]
     net.intersections = _plan_intersections(
         junctions, here, graph, connectors, nodes, signs_seen, route_urban,
-        photo_roads.crosswalk if photo_roads is not None else None, lights, fixes,
+        photo_roads.mouth if photo_roads is not None else None, lights, fixes,
     )  # fmt: skip
+    _even_sides(net.intersections, junctions, sides, carriage, asphalt_q[~hidden_seg])
     medians, nose_fill = _cut_noses(medians, net.intersections)
     if refuges:
         near = _union([ix.refuge_cut(a) for x in net.intersections for a in x.arms])
@@ -1758,6 +1759,8 @@ def build_network(
         graph.ways.values(), _union([*carriage, *asphalt_q[~hidden_seg]]),
         photo_roads.ground if photo_roads is not None else None,
     )  # fmt: skip
+    boxes = _union([ix.box_of(x) for x in net.intersections])
+    corners = [(p, kind) for p, kind in corners if not boxes.contains(p.centroid)]
     if corners:
         whole = _union([*(p for p, _ in medians), *loop_islands, *(p.pavement for p in rb_parts)])
         medians += [(q, kind) for p, kind in corners for q in _polygons(p.difference(whole), 0.05)
@@ -2563,6 +2566,51 @@ def _line_inside(
     return np.where(near, np.interp(rows, rows[have], out[have]), np.nan)
 
 
+def _clean(g: shapely.Geometry) -> shapely.Geometry:
+    """`g` on a millimetre grid, valid, without scraps."""
+    return _union(_polygons(shapely.set_precision(shapely.make_valid(g), 0.001), 0.05))
+
+
+def _even_sides(
+    xs: Sequence[Intersection], junctions: Sequence[Junction], sides: Sequence[SideRoad],
+    carriage: list[shapely.Geometry], route_quads: np.ndarray,
+) -> None:  # fmt: skip
+    """The curb across from a T's stem runs on in one line (`intersections.through_sides`):
+    where the road is wider on one side of the junction than on the other, its edge jumped
+    in the middle. Changes `carriage` and the junctions' corner fills."""
+    by_node = {j.node: j for j in junctions}
+    for x in xs:
+        mine = [by_node[n] for n in x.nodes if n in by_node and by_node[n].fillets is not None]
+        if not mine:
+            continue
+        arms = {lg.road for a in x.arms for lg in a.legs if lg.kind == "side"}
+        whole = _union([*(carriage[k] for k in arms), *(j.fillets for j in mine),
+                        *route_quads[shapely.dwithin(route_quads, shapely.Point(x.centre), 60.0)]])
+        for line in ix.through_sides(x, whole.buffer(0.05).buffer(-0.05)):
+            c = np.asarray(x.centre, float)
+            d = line[-1] - line[0]
+            out = np.array([d[1], -d[0]]) / max(float(np.hypot(*d)), 1e-9)
+            if out @ (line[len(line) // 2] - c) < 0:
+                out = -out
+            beyond = shapely.make_valid(
+                shapely.Polygon(np.concatenate([line, (line + out * ix.SIDE_BAND_M)[::-1]])))
+            inside = shapely.make_valid(
+                shapely.Polygon(np.concatenate([line, (line - out * ix.SIDE_BAND_M)[::-1]])))
+            others = [g for k, g in enumerate(carriage) if k not in arms and g.intersects(beyond)]
+            if any(g.intersection(beyond).area > 1.0 for g in others):
+                continue  # a driveway leaves here
+            for k in arms:
+                carriage[k] = _clean(carriage[k].difference(beyond))
+            for j in mine:
+                j.fillets = _clean(j.fillets.difference(beyond))
+            near = route_quads[shapely.intersects(route_quads, inside)]
+            have = _union([*(carriage[k] for k in arms), *near, *(j.fillets for j in mine)])
+            gap = _polygons(inside.difference(have), 0.02)
+            if gap:
+                j = min(mine, key=lambda j: float(np.hypot(*(np.asarray(j.xz) - line.mean(0)))))
+                j.fillets = _clean(_union([j.fillets, *gap]).buffer(0.02).buffer(-0.02))
+
+
 def _cut_noses(
     medians: Sequence[tuple[shapely.Polygon, str]], xs: Sequence[Intersection]
 ) -> tuple[list[tuple[shapely.Polygon, str]], shapely.Geometry]:
@@ -2702,7 +2750,17 @@ def _urban_section(
         if k
     ]
     exclude = _union([taken, *asphalt_q[wide], *kept])
+    # The sidewalk does not turn into a street that has no curb: it would end at its shoulder.
     no_walk = []
+    reach = float(sts.section_width(sts.SIDEWALK_LOCAL_M)) + 0.5
+    for j in junctions:
+        open_legs = [carriage[k] for k, _ in j.legs if k not in uset
+                     and sides[k].highway not in ("service", "track")]  # fmt: skip
+        if open_legs and j.fillets is not None and not j.fillets.is_empty:
+            beside = _union([g.intersection(shapely.Point(j.xz).buffer(40.0)) for g in open_legs])
+            for p in _polygons(j.fillets, 0.05):
+                if p.distance(beside) < 0.05:
+                    no_walk.append(p.buffer(reach).intersection(beside.buffer(reach)))
     # Along the asphalt paths, per width added to the boulevard: (with a sidewalk, without).
     zones: dict[float, tuple[list, list]] = {}
 
@@ -3187,7 +3245,7 @@ def _plan_intersections(
     nodes: Sequence[NetNode],
     seen: Sequence[SignSeen],
     route_urban: np.ndarray | None,
-    crosswalk_seen=None,
+    mouth_seen=None,
     lights: SignalArms | None = None,
     fixes: Sequence[ControlFix] = (),
 ) -> list[Intersection]:
@@ -3259,7 +3317,7 @@ def _plan_intersections(
             )
         guess = signals_mapped < SIGNALS_MAPPED_MIN and fix is None
         x.kind = ix.decide_control(arms, node_ev, urban=urban, infer_signals=guess)
-        ix.lay_out(x, crossed_roads(arms, inner), own[at_group], crosswalk_seen)
+        ix.lay_out(x, crossed_roads(arms, inner), own[at_group], mouth_seen)
         out.append(x)
     for j in junctions:
         j.controls = [(lg.kind, lg.highway, lg.ctrl) for lg in j.road_legs]
