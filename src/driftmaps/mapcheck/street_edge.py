@@ -12,13 +12,14 @@ import shapely
 from scipy.ndimage import grey_closing, grey_opening, median_filter
 from scipy.spatial import cKDTree
 
-from driftmaps.geometry.road_fit import SMALL_CLASSES
+from driftmaps.geometry.road_fit import LAWN_MOST_M, LAWN_OVER_M, SMALL_CLASSES
 from driftmaps.geometry.street_curbs import (
     ASIDE_M,
     FACE_M,
     ROW_M,
     on_asphalt,
     read_curbs,
+    read_lawns,
 )
 from driftmaps.mapcheck.context import Ctx
 from driftmaps.mapcheck.photo_edge import FULL_M, KINDS, SMALL_M
@@ -314,6 +315,11 @@ def street_edge(ctx: Ctx) -> dict[str, list[dict]]:
             for k, sign in enumerate((1.0, -1.0)):
                 edge = shapely.points(p + sign * side[:, k, None] * normal)
                 off[shapely.dwithin(verges, edge, OFF_M), k] = 0.0
+        if not small and green is not None:  # (a road over the grass, without any curb)
+            for k, lawn in enumerate(read_lawns(scan, p, normal, green, LAWN_MOST_M)):
+                with np.errstate(invalid="ignore"):
+                    over = np.isnan(off[:, k]) & (side[:, k] > lawn + LAWN_OVER_M)
+                off[over, k] = (lawn - side[:, k])[over]
         free = np.ones(len(p), bool) if tree is None else tree.query(p)[0] > CLEAR_M
         if bridge.any():
             free &= cKDTree(xz[bridge]).query(p)[0] > 15.0

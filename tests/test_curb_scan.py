@@ -484,3 +484,22 @@ def test_a_street_the_map_has_on_the_lawns_is_found_beside():
     (row, long), = _on_grass(scan, np.stack([aside, z], axis=1), left, half, None)
     assert abs(z[row]) < 6.0 and long > 20.0
     assert _on_grass(scan, there, left, half, None) == []
+
+
+def test_a_road_ends_at_the_grass_also_in_the_shade_of_trees():
+    """Right the asphalt ends at 4.5 m without any step; the scan is dim there, only the photo
+    shows green. A curb seems to be 8.5 m out: the foot of a slope. Left a real curb, and a
+    parking lane of paler asphalt that is no lawn."""
+    z = np.arange(0.0, 80.0, street_curbs.ROW_M)
+    p, left = np.stack([0 * z, z], axis=1), np.tile([-1.0, 0.0], (len(z), 1))
+    ground = lambda x, z: CURB * (x < -7.0) + 0.3 * np.clip(x - 8.5, 0.0, 1.5)  # noqa: E731
+    light = lambda x, z: np.where((x < -4.8) & (x > -7.0), 1.3 * DARK, DARK)  # noqa: E731
+    green = lambda q: np.where(np.asarray(q)[:, 0] > 4.5, 0.32, 0.07)  # noqa: E731
+    scan = curb_scan.CurbScan(Reader(ground, light))
+    west, east = street_curbs.read_lawns(scan, p, left, green, 11.0)
+    middle = slice(20, -20)
+    assert np.isnan(west[middle]).all()
+    assert np.abs(east[middle] - 4.5).max() < 0.5
+    want = np.full(len(z), 7.3)
+    got = street_curbs.read_curbs(scan, p, left, want, want, green)
+    assert np.isnan(got.right[middle]).all() and np.isfinite(got.left[middle]).mean() > 0.9

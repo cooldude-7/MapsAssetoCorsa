@@ -41,6 +41,7 @@ ASIDE_ON = 0.8  # ... and the place beside it so much
 LAWN_LIGHT, LAWN_GREEN = (1.12, 1.35), (0.05, 0.16)  # from asphalt to grass: how much brighter
 # than the street's middle in the scan, how much greener in the photo
 LAWN_ALONE = (1.15, 1.35)  # ... without the photo saying the same: new asphalt is darker too
+LAWN_LUSH, GRASS_LUSH = (0.08, 0.2), 0.24
 LAWN_ROAD_M = 12.0
 LAWN_M = (2.2, 7.0)  # a street's edge is this far from its line
 LAWN_BESIDE_M = 0.9  # looked at on either side of the edge
@@ -97,6 +98,7 @@ def read_side(
             leaf = np.nanmean(green(at.reshape(-1, 2)).reshape(at.shape[:2]), axis=1)
             leaf = np.where(np.isfinite(leaf), leaf, 1.0)
             grass = (front > GRASS) & (_average(leaf) > GRASS_GREEN)
+            grass |= _average(leaf) > GRASS_LUSH
     seen &= ~grass
     run = np.ones(int(RUN_M / ROW_M), bool)
     seen = binary_opening(seen, run)
@@ -105,12 +107,14 @@ def read_side(
 
 def read_lawn(
     patch: Patch, p: np.ndarray, normal: np.ndarray, green: Green | None,
-    light: tuple[float, float] | None = None,
+    light: tuple[float, float] | None = None, most_m: float | None = None,
 ) -> np.ndarray:  # fmt: skip
     """How far (N,) the asphalt goes from `p` along `normal` to where the grass begins, which
-    shines back brighter in the scan and is green in the photo; NaN: no such edge there."""
+    shines back brighter in the scan and is green in the photo; NaN: no such edge there.
+    `most_m`: a wide road's edge is up to so far away."""
     n = len(p)
-    off = np.arange(0.0, LAWN_M[1] + LAWN_BESIDE_M + 0.01, ACROSS_M)
+    most_m = most_m or LAWN_M[1]
+    off = np.arange(0.0, most_m + LAWN_BESIDE_M + 0.01, ACROSS_M)
     at = p[:, None] + normal[:, None] * off[None, :, None]
     middle = p[:, None] + normal[:, None] * np.linspace(-1.0, 1.0, 7)[None, :, None]
     ramp = lambda v, lim: np.clip((v - lim[0]) / (lim[1] - lim[0]), 0.0, 1.0)  # noqa: E731
@@ -129,9 +133,13 @@ def read_lawn(
             leaf = green(at.reshape(-1, 2)).reshape(at.shape[:2])
             road = np.nanmedian(green(middle.reshape(-1, 2)))
             lawn.append(ramp(leaf - road, LAWN_GREEN))
+            lush = ramp(leaf - road, LAWN_LUSH)
+            lush = _average(np.nan_to_num(lush))  # (below trees the laser is too dim to tell)
         there = [np.isfinite(v) for v in lawn]
         many = _average(sum(t.astype(float) for t in there))
         lawn = _average(sum(np.nan_to_num(v) for v in lawn)) / many
+        if green is not None:
+            lawn = np.fmax(lawn, lush)
     lawn = np.where(many > 0.25 * len(there), lawn, 0.5)  # (0: asphalt, 1: grass)
     k = int(LAWN_BESIDE_M / ACROSS_M)
     total = np.concatenate([np.zeros((n, 1)), np.cumsum(lawn, axis=1)], axis=1)
@@ -141,10 +149,38 @@ def read_lawn(
     # (grass anywhere nearer to the middle: then this is not its first edge)
     worst = np.maximum.accumulate(np.pad(mean, ((0, 0), (k, 0)))[:, : lawn.shape[1]], axis=1)
     edge -= 0.5 * np.clip(worst - 0.3, 0.0, 1.0)
-    edge[:, (off < LAWN_M[0]) | (off > LAWN_M[1])] = -1.0
+    edge[:, (off < LAWN_M[0]) | (off > most_m)] = -1.0
     path = best_path(np.concatenate([edge, edge[::-1]]))[:n]
     seen = binary_opening(edge[np.arange(n), path] > LAWN_SURE, np.ones(int(RUN_M / ROW_M), bool))
     return np.where(seen, off[path], np.nan)
+
+
+def read_lawns(scan: CurbScan, p: np.ndarray, left: np.ndarray, green: Green | None,
+               most_m: float) -> list[np.ndarray]:  # fmt: skip
+    """Per side of a road (left, right) how far (N,) its asphalt goes to the grass
+    (`read_lawn`), which has to be green: a parking lane may be as bright."""
+    if green is None:
+        return [np.full(len(p), np.nan), np.full(len(p), np.nan)]
+    n = len(p)
+    out = [np.full(n, np.nan), np.full(n, np.nan)]
+    size, lap = int(PIECE_M / ROW_M), int(12.0 / ROW_M)
+    for a in range(0, n, size):
+        b = min(a + size, n)
+        c = slice(max(a - lap, 0), min(b + lap, n))
+        if c.stop - c.start <= 2 * lap:
+            continue
+        lo, hi = p[c].min(axis=0), p[c].max(axis=0)
+        patch = scan.patch(0.5 * (lo + hi), 0.5 * float((hi - lo).max()) + SIDE_M, beside(p[c]))
+        if patch is not None:
+            for v, sign in zip(out, (1.0, -1.0), strict=True):
+                got = read_lawn(patch, p[c], sign * left[c], green, most_m=most_m)
+                v[a:b] = got[a - c.start : b - c.start]
+    for v, sign in zip(out, (1.0, -1.0), strict=True):
+        at = np.nan_to_num(v)[:, None] + np.linspace(0.4, 1.9, 6)
+        leaf = green((p[:, None] + sign * left[:, None] * at[..., None]).reshape(-1, 2))
+        leaf = _average(np.nan_to_num(leaf).reshape(at.shape).mean(axis=1))
+        v[leaf <= GRASS_GREEN] = np.nan
+    return out
 
 
 def _or_lawn(curb: np.ndarray, lawn: np.ndarray) -> np.ndarray:

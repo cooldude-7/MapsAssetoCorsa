@@ -78,6 +78,7 @@ FIT_CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassif
 PINNED = 100.0
 VERGE_LINE_M, VERGE_PAVED_M = 0.12, 0.35  # to the edge line's middle; from there to the edge
 VERGE_LINE_LONG_M = 15.0
+LAWN_MOST_M, LAWN_OVER_M = 11.0, 1.0  # looked for so far; so much of a road may lie on grass
 VERGE_CURB_M = 0.9
 LINE_ENDS = 12  # stations
 # What the scan has beyond a road's bare edge is a curb (with a parking lane before it) where
@@ -1897,6 +1898,7 @@ class PhotoRoads:
             return None
         self._lay_curbs(read, s, xz, left, half, curbed)
         self._lay_verges(read, s, curbed)
+        self._lay_lawns(read, s, xz, left, curbed)
         how = dict(curbed=curbed, oneway=oneway, clear=clear, highway=highway)
         fit = fit_road(read, s, half, **how)
         self._to_walks(fit, read, s, xz, left, curbed)
@@ -1941,6 +1943,7 @@ class PhotoRoads:
             return None
         self._lay_curbs(read, s, there, left, half, how["curbed"])
         self._lay_verges(read, s, how["curbed"])
+        self._lay_lawns(read, s, there, left, how["curbed"])
         fit = fit_road(read, s, half, **how)
         self._to_walks(fit, read, s, there, left, how["curbed"])
         fit.shift = fit.shift + move
@@ -1972,6 +1975,29 @@ class PhotoRoads:
             if out is not None:
                 setattr(read, f"outside_{side}", np.where(seen, 0.0, out))
             self.stats["curbs_km"] += 0.5 * float(seen.mean()) * (s[-1] - s[0]) / 1000.0
+
+    def _lay_lawns(self, read: RoadRead, s, xz, left, curbed) -> None:
+        """No road goes on over the grass: without a curb or an edge line its asphalt ends where
+        that begins. (In the shade of trees the photo shows no edge, or a wrong one.)"""
+        if self.scan is None:
+            return
+        p, n = (np.stack([np.interp(read.s, s, v[:, k]) for k in (0, 1)], axis=1)
+                for v in (xz, left))  # fmt: skip
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+        back = CURB_BACK_M * (np.interp(read.s, s, np.asarray(curbed, float)) > 0.5)
+        lawns = street_curbs.read_lawns(self.scan, p, n, self._green, LAWN_MOST_M)
+        for side, lawn in zip(("left", "right"), lawns, strict=True):
+            known, edge = getattr(read, f"curb_{side}"), getattr(read, side)
+            known = np.zeros(len(edge), bool) if known is None else known
+            with np.errstate(invalid="ignore"):
+                here = np.isfinite(lawn) & ~known & ~(edge - back < lawn + LAWN_OVER_M)
+            if not here.any():
+                continue
+            setattr(read, side, np.where(here, lawn + back, edge))
+            setattr(read, f"curb_{side}", known | here)
+            out = getattr(read, f"outside_{side}")
+            if out is not None:
+                setattr(read, f"outside_{side}", np.where(here, 0.0, out))
 
     def _lay_verges(self, read: RoadRead, s, curbed) -> None:
         """A road without curbs ends where its asphalt meets bare ground, a hand's width beyond

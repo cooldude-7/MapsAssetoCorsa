@@ -243,7 +243,9 @@ def read_edges(
             sure, soft = np.where(lost, 1.0, sure), soft | lost
         home = np.zeros(n) if first is None else _back_home(p, normal, first, 2 * reach)
         near = np.clip((none_m - far) / (none_m - full_m), 0.0, 1.0)
-        hold = np.where(np.isfinite(home) & ~lost, HOLD, 0.0) + HOLD_END * (1.0 - near) ** 5
+        free = lost | (np.isfinite(seen) & (sure > SOFT))  # (a curb that is seen needs no hold)
+        hold = np.where(free, 0.0, np.where(np.isfinite(home), HOLD, 0.0))
+        hold += HOLD_END * (1.0 - near) ** 5
         move = as_laid(want, np.minimum(2.0 * near, 1.0) * sure, p, normal, ring.length / n,
                        home=np.nan_to_num(home), hold=hold)  # fmt: skip
         move[far > none_m] = 0.0
