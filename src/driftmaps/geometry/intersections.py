@@ -65,6 +65,7 @@ OPPOSITE_COS = -0.5  # two arms this opposed can be one road through the interse
 CROSSING_NEAR_M = 14.0  # a mapped crosswalk this far past the crossed road is the arm's own
 BARE_PAIR = 2.0  # `Mouth.scores`: no trace of two lines
 STOP_SEEN_M = 14.0  # a photographed stop line this far behind the standard place is this arm's
+STOP_CLEAR_M, STOP_CLEAR = 20.0, 0.12  # ... or this far, where it is as clear as this
 SIGNAL_CROSSING_NEAR_M = 22.0  # ... at signals (big corners; no second crosswalk that near)
 CORNER_WIDENS_M = 5.0  # ... and is painted this much wider where the curbs curve away
 CROSS_SCAN_M = 45.0
@@ -293,6 +294,7 @@ class Arm:
     clear_t: float = 0.0  # along `axis` from `origin`: past every crossed road ...
     crosswalk_t: float | None = None  # ... the crosswalk's middle, the stop line's middle
     stop_t: float | None = None
+    stop_seen: bool = False  # the photo shows the stop line there
     unlined: bool = False  # a private road whose stop line the photo does not have
     span: tuple[float, float] = (0.0, 0.0)  # across, + to the right of `axis`
     # Paint that is not square to the axis: metres farther out per metre to the right, and how
@@ -744,8 +746,9 @@ def lay_out(
             at = strip[0] + STOP_READ_AT * (strip[-1] - strip[0])
             here = arm.stop_lean[0] * (at - arm.stop_lean[1])
             first = arm.clear_t if arm.crosswalk is None else t_stop - STOP_LINE_SETBACK_M
-            if first < photo.stop - here < t_stop + STOP_SEEN_M:
-                t_stop = photo.stop
+            far = STOP_CLEAR_M if photo.scores[3] > STOP_CLEAR else STOP_SEEN_M
+            if first < photo.stop - here < t_stop + far:
+                t_stop, arm.stop_seen = photo.stop, True
                 arm.stop_lean = (photo.stop_lean, at)
         arm.unlined = (not arm.public and arm.crosswalk is None and photo is not None
                        and photo.likely_clear and photo.stop is None)  # fmt: skip

@@ -9,6 +9,7 @@ from __future__ import annotations
 import collections
 
 import numpy as np
+import shapely
 
 from driftmaps.mapcheck.context import Ctx
 
@@ -26,8 +27,6 @@ def _main(x) -> list:
 
 def _groups(ctx):
     """[(intersection, crossed roads per arm)] from the network, without any decision."""
-    import shapely
-
     from driftmaps.geometry import network as nw
     from driftmaps.geometry.network import _connectors, _quads, _RoadsHere
 
@@ -43,10 +42,23 @@ def _groups(ctx):
                       geo.route.ways, segs, {}, geo.lane_layout)  # fmt: skip
     out = []
     for x, inner in nw.group_junctions(net.junctions, here, _connectors(net.side_roads, ow, m)):
+        _photo_said(x, net.intersections)
         polys = nw.crossed_roads(x.arms, inner)
         shapely.prepare(list(polys.values()))
         out.append((x, polys, inner))
     return out
+
+
+def _photo_said(x, decided) -> None:
+    """What the photo showed at `x` when the network was laid out."""
+    for y in decided:
+        if set(y.nodes) != set(x.nodes):
+            continue
+        for a in x.arms:
+            near = [b for b in y.arms if a.key & b.key and float(a.direction @ b.direction) > 0.9]
+            if near:
+                b = max(near, key=lambda b: float(a.direction @ b.direction))
+                a.photo, a.stop_seen = b.photo, b.stop_seen
 
 
 SKEWS = sorted(np.tan(np.radians(np.arange(-16.0, 16.1, 2.0))), key=abs)
@@ -67,7 +79,7 @@ def _along(leg, ds):
     return p[:, [0, 2]], f * leg.sgn, left, np.interp(s, m.s, m.half_width)
 
 
-def _probe(leg, paint, straight=None, reach=REACH):
+def _probe(leg, paint, straight=None, reach=REACH, islands=None):
     """White paint on the leg, on a lattice: (distances, lateral positions, hits, arriving
     lanes). `straight`: along the straight line through the leg this far out instead (the
     route's line cuts the corner where the route turns, and a carriageway bends round a
@@ -92,6 +104,8 @@ def _probe(leg, paint, straight=None, reach=REACH):
         if sp:
             q = lats[group == g]
             arr[group == g] = (q > sp[0] + 0.25) & (q < sp[1] - 0.25)
+    if islands is not None:  # no lane, and no line, on an island
+        arr &= ~shapely.contains_xy(islands, pts[..., 0], pts[..., 1])
     hit = np.isfinite(paint.reduce(pts.reshape(-1, 2), "max")).reshape(lats.shape)
     return ds, lats, hit, arr, (p, t)
 
@@ -124,7 +138,7 @@ def _crosswalk(ds, full, clear):
     return None
 
 
-def measure(leg, paint, clear, reach=REACH):
+def measure(leg, paint, clear, reach=REACH, islands=None):
     """What is painted on one leg: {"bar": d or None, "crosswalk": (d0, d1) or None,
     "skew": degrees off square of the paint, "middle": the
     crosswalk's (XZ, direction)}. Paint up to 16 degrees off square to the leg
@@ -133,12 +147,12 @@ def measure(leg, paint, clear, reach=REACH):
     out = {"bar": None, "crosswalk": None, "skew": 0.0}
     if min(reach, leg.length) <= STEP:
         return out
-    out = _read(leg, _probe(leg, paint, reach=reach), clear)
+    out = _read(leg, _probe(leg, paint, reach=reach, islands=islands), clear)
     if (leg.kind == "side" and not leg.oneway
             or out["crosswalk"] and (out["bar"] or not leg.approach)):  # fmt: skip
         return out
     for far in (clear + 6.0, clear + 14.0):
-        more = _read(leg, _probe(leg, paint, far, reach), clear)
+        more = _read(leg, _probe(leg, paint, far, reach, islands), clear)
         if bool(more["crosswalk"]) + bool(more["bar"]) > bool(out["crosswalk"]) + bool(out["bar"]):
             out = more
     return out
@@ -225,6 +239,8 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
     from driftmaps.geometry.street_items import highway_rank
 
     paint = ctx.locator(WHITE, up_only=False)
+    islands = shapely.union_all(list(getattr(ctx.net, "islands", None) or [])).buffer(0.3)
+    shapely.prepare(islands)
     items = ctx.items
     control = [it for it in items if it.kind in ("sign:stop", "sign:yield", "sign:all_way")]
     control_xz = np.array([(i.position[0], i.position[2]) for i in control]).reshape(-1, 2)
@@ -261,7 +277,7 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
             for lg in arm.legs:
                 clear = _clear(lg, crossed[k], gap)
                 reach = _until_next(lg, x.nodes, others)
-                r = measure(lg, paint, clear, min(REACH, reach))
+                r = measure(lg, paint, clear, min(REACH, reach), islands)
                 beside = _signs(lg, control, control_xz, min(30.0, reach)) if lg.approach else []
                 r.update(clear=clear, leg=lg, signs=beside)
                 legs.append(r)
@@ -333,7 +349,7 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
                         flag("stop_far_from_line", road=road, m=round(s["d"] - r["bar"], 1))
                 if r["bar"] is not None:
                     back = r["bar"] - max(r["clear"], r["crosswalk"][1] if r["crosswalk"] else 0)
-                    if not 0.4 <= back <= 8.0:
+                    if back < 0.4 or back > 8.0 and not arm.stop_seen:
                         flag("line_misplaced", road=road, m=round(back, 1))
                 if is_signal and arm.public and not arm.link:
                     if lg.length < r["clear"] + 7.0:
