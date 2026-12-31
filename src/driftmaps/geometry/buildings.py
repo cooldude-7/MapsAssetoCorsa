@@ -453,6 +453,7 @@ _STORE_MIN_M2 = 40.0
 _STORE_SOFT_M2 = 400.0
 _STORE_TOWER_M = 14.0
 _CAR_M = 5.0  # a front garage needs this much between its wall and the pavement
+_DRIVE_M = 3.0  # ... or this much, where the photo shows a driveway
 _AMONG_M, _AMONG_SHOPS = 40.0, 2  # so many shops this near: a main street (ASSUMED)
 _ROW_M = 14.0  # a main street's shops stand this close to the middle of the street (ASSUMED)
 _BY_SHOPS = "driftmaps:by_shops"  # a tag: typed from the shops in it (`as_store`)
@@ -1420,15 +1421,20 @@ def _front_edge(ring: np.ndarray, towards: np.ndarray) -> int:
 
 
 def _car_room(b: Building, on_road: Callable[[np.ndarray], np.ndarray]) -> bool:
-    """Whether a car fits between the front wall and the pavement, or the photo shows a driveway
-    there. A strip as wide as the front is the sidewalk itself, not a driveway."""
+    """Whether a home's car fits between the front wall and the pavement, or the photo shows a
+    driveway there. A strip as wide as the front is the sidewalk itself, not a driveway."""
+    if b.kind in ("church", "chapel", "dormitory"):
+        return False  # drawn like a house, but none
     if b.front_edge is None or b.front_normal is None:
         return True
     p, q = b.ring[b.front_edge], b.ring[(b.front_edge + 1) % len(b.ring)]
     out = np.linspace(0.5, _CAR_M, 10)[:, None, None] * b.front_normal
     pts = p + np.array([0.2, 0.5, 0.8])[None, :, None] * (q - p) + out
-    if on_road(pts.reshape(-1, 2)).reshape(10, 3).any(axis=0).sum() < 2:
+    on = on_road(pts.reshape(-1, 2)).reshape(10, 3)
+    if on.any(axis=0).sum() < 2:
         return True
+    if on[np.linspace(0.5, _CAR_M, 10) <= _DRIVE_M].any(axis=0).sum() >= 2:
+        return False
     strips = b.drives.strips if b.drives is not None else ()
     front = float(np.ptp(b.ring @ np.array([-b.front_normal[1], b.front_normal[0]])))
     return bool(strips) and sum(v - u for u, v in strips) <= 0.6 * front
@@ -1991,7 +1997,7 @@ def place_buildings(
         # Hook: a roof measured from the lidar point cloud (geometry.lidar_detail).
         is_roof = fp.kind == "roof"
         fit = roof_fit(fp, poly, (centre, L, S, hl, hw)) if roof_fit and not is_roof else None
-        long_ = 2.0 * max(hl, hw) >= o.row_min_length_m
+        long_ = 2.0 * max(hl, hw) >= o.row_min_length_m and poly.area >= o.row_min_area_m2
         street_row = town and on_main_street(fp, poly, d_edge, long_, fit)
         if street_row:
             tall = fp.peak_m is not None and fp.peak_m >= _STORE_TOWER_M
@@ -2138,7 +2144,7 @@ def place_buildings(
         if found.strips:  # it may be on the other street of a corner house
             out[i].front_edge = _front_edge(out[i].ring, found.out)
     for b in out:
-        if b.town and b.category in ("house", "townhouse"):
+        if b.category in ("house", "townhouse"):
             b.car_room = _car_room(b, on_road)
         b.wall_u0 = _wall_starts(b, seed)
     if o.doors:

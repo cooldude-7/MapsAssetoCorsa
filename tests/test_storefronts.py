@@ -448,4 +448,7 @@ def test_a_garage_needs_room_for_a_car_before_it():
     assert row(8.0) > 0 and row(2.5) == 0
     wide = tuple((-40.0 * i - 20.0, -40.0 * i + 20.0) for i in range(-4, 5))
     assert row(8.0, wide) > 0 and row(2.5, wide) == 0  # the sidewalk, seen as one wide strip
-    assert row(2.5, ((-106.5, -103.5),)) > 0  # a driveway between lawns
+    lane = ((-106.5, -103.5),)  # a driveway between lawns
+    assert row(4.0, lane) > 0 and row(2.5, lane) == 0
+    church = _fp("t:ch", _rect(-15, 14, 30, 14), {"building": "church"}, peak_m=9.0)
+    assert not _garages(_place([church, *town])["t:ch"])
