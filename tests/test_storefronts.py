@@ -383,3 +383,25 @@ def test_shops_side_by_side_wear_different_walls():
     fps[4].tags.update({"building": "retail", "building:colour": "red"})
     got = _place(fps, shops=shops)
     assert got["t:3"].wall_style == got["t:4"].wall_style  # as mapped
+
+
+def test_piers_stop_at_the_shop_floor_of_a_tall_store():
+    def pier_top(peak_m):
+        tags = {"building": "retail"}
+        b = _place([_fp("t:s", _rect(-30, 40, 60, 9), tags, peak_m=peak_m)], shops=SHOPS)["t:s"]
+        got = pilasters(b)  # none under upper floors: each shop has a drawn front of its own
+        return 0.0 if got is None else got.positions[:, 1].max() - b.ground_y
+
+    assert pier_top(6.0) > 5.0
+    assert pier_top(12.0) < 4.0
+
+
+def test_a_building_reaching_a_little_into_the_street_is_trimmed_not_lost():
+    # The drivable edge is at z = 4: a small house 0.6 m into it, one half on the road.
+    near, on = _rect(-6, 3.4, 12, 10), _rect(40, -4, 12, 12)
+    around = [_fp(f"t:{i}", _rect(-150 + 14 * i, 40, 10, 9), peak_m=7.0) for i in range(20)]
+    got = _place([_fp("t:near", near, peak_m=7.0), _fp("t:on", on, peak_m=7.0), *around])
+    assert "t:on" not in got
+    ring = got["t:near"].ring
+    assert ring[:, 1].min() >= 4.0 + BuildingOptions().town_clearance_m - 1e-6
+    assert shapely.Polygon(ring).area > 0.75 * 120.0

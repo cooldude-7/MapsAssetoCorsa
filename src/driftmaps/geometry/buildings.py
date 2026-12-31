@@ -521,12 +521,14 @@ class BuildingOptions:
     max_area_m2: float = 250_000.0
     # Landmarks (`_landmark`): OSM institutional / commercial / industrial buildings, named
     # buildings of at least `landmark_named_m2`, and any footprint of `landmark_area_m2`,
-    # placed whatever the budget; where one overlaps the road or a paved side road it is cut
-    # back (when at least `landmark_keep` of it remains) instead of dropped.
+    # placed whatever the budget. Where one overlaps the road or a paved side road it is cut
+    # back (when at least `landmark_keep` of it remains) instead of dropped; so is any other
+    # building of `trim_min_m2` in a town.
     landmark_min_m2: float = 400.0
     landmark_named_m2: float = 1000.0
     landmark_area_m2: float = 5000.0
     landmark_keep: float = 0.75
+    trim_min_m2: float = 40.0
     max_buildings: int = 6000  # hard cap (nearest first); the byte budget usually binds first
     # Context (`_town_context`): footprints of `min_neighbour_m2` or more within
     # `context_radius_m`; a town from `town_neighbours` (mostly not barn-sized, with some urban
@@ -1193,6 +1195,11 @@ def _styles(
     return wall_style, roof_style
 
 
+def _is_church(fp: Footprint) -> bool:
+    return (fp.kind in ("church", "chapel", "cathedral")
+            or fp.tags.get("amenity") == "place_of_worship")  # fmt: skip
+
+
 def _heights(
     fp: Footprint, cat: str, area: float, perimeter: float, half_width: float, aspect: float,
     lid: tuple[float, float] | None, eroded: float, o: BuildingOptions, seed: object,
@@ -1200,6 +1207,8 @@ def _heights(
 ) -> tuple[str, float, float, str, str]:  # fmt: skip
     """(height source, eave, rise, roof shape, category) by the module docstring's steps 4-5."""
     peak, eave_m, msrc = _measured(fp)
+    if peak is not None and lid is not None and _is_church(fp) and peak > lid[1] + 4.0:
+        peak, eave_m = lid[1] + 0.5, None  # the peak is the steeple's (geometry.landmarks)
     spread = (lid[1] - lid[0]) if lid is not None else None
     if peak is not None and spread is not None and area < 400.0:
         # A house with a measured peak: only a clearly flat DSM makes its roof flat (a low
@@ -1744,7 +1753,7 @@ def place_buildings(
         return d_c, d_c - float(outer[j])
 
     def route_cut(poly: shapely.Polygon, clear: float) -> shapely.Polygon | None:
-        """A landmark cut back to `clear` beyond the route's drivable edge (None: too much)."""
+        """A building cut back to `clear` beyond the route's drivable edge (None: too much)."""
         x0, z0, x1, z1 = poly.bounds
         reach = 0.5 * math.hypot(x1 - x0, z1 - z0) + float(np.max(outer)) + clear + 5.0
         c = poly.centroid
@@ -1753,8 +1762,13 @@ def place_buildings(
             return poly
         js = np.asarray(sorted(js))
         pts = shapely.points(tree.data[js])
-        road = shapely.union_all(shapely.buffer(pts, outer[js] + clear, quad_segs=4))
-        return _clip_off(poly, road, o.landmark_keep)
+        # The discs are scalloped between the stations: a little more, until it really is clear.
+        for more in (0.05, 0.3, 0.8):
+            road = shapely.union_all(shapely.buffer(pts, outer[js] + clear + more, quad_segs=8))
+            cut = _clip_off(poly, road, o.landmark_keep)
+            if cut is None or edge_distance(cut)[1] >= clear:
+                return cut
+        return None
 
     shop_pts = [(np.asarray(p, np.float64).reshape(2), t) for p, t in shops or ()]
     shop_tree = cKDTree(np.array([p for p, _ in shop_pts])) if shop_pts else None
@@ -1816,7 +1830,8 @@ def place_buildings(
         ):
             rep["far"] += 1
             continue
-        if d_edge < min(o.clearance_m, o.town_clearance_m) and lm:
+        # Our road may be drawn a little wide, or the footprint a little off: trimmed, not lost.
+        if d_edge < min(o.clearance_m, o.town_clearance_m) and (lm or poly.area >= o.trim_min_m2):
             cut = route_cut(poly, o.town_clearance_m)
             if cut is not None:
                 poly = cut
@@ -1833,7 +1848,7 @@ def place_buildings(
             cand.append((d_edge, fp, poly, int(ctx), lm))  # lanes run under a canopy
             continue
         if ctx >= 1 or urban >= o.urban_clearance:
-            if lm and paved_out is not None:
+            if (lm or poly.area >= o.trim_min_m2) and paved_out is not None:
                 cut = _clip_off(poly, paved_out, o.landmark_keep)  # a lane under its canopy
                 poly = cut if cut is not None else poly
             if d_edge < o.town_clearance_m - 1e-6 or (
@@ -1854,7 +1869,9 @@ def place_buildings(
     cand.sort(key=lambda t: (not t[4], t[0], t[1].id))  # landmarks first, then the nearest
     rep["candidates"] = len(cand)
     rep["town"] = sum(1 for c in cand if c[3] >= 1)
-    longer = max(1.0, float(model.s[-1] - model.s[0]) / 1000.0 / o.budget_km)
+    steps = np.linalg.norm(np.diff(model.centre[:, [0, 2]], axis=0), axis=1)
+    driven = float(steps[steps < TOUR_JUMP_M].sum())  # an area's streets follow each other
+    longer = max(1.0, driven / 1000.0 / o.budget_km)
     most = int(o.max_buildings * longer)
     if len(cand) > most:
         log.info("building cap: keeping the %d nearest of %d", most, len(cand))

@@ -57,6 +57,9 @@ SURFACES = (
     "dm_pl_dirt",
     "dm_pl_rubber",
     "dm_pl_water",
+    "dm_pl_lake",
+    "dm_pl_rock",
+    "dm_pl_sand",
 )
 TILE_M = {  # metres per texture repeat
     "dm_pl_turf": 10.0,
@@ -64,7 +67,10 @@ TILE_M = {  # metres per texture repeat
     "dm_pl_clay": 4.0,
     "dm_pl_dirt": 6.0,
     "dm_pl_rubber": 3.0,
-    "dm_pl_water": 12.0,
+    "dm_pl_water": 16.0,
+    "dm_pl_lake": 32.0,
+    "dm_pl_rock": 3.0,
+    "dm_pl_sand": 5.0,
     MESH: 0.6,  # 50 mm chain link: 12 diamonds per repeat
 }
 ATLAS_PX = 256
@@ -171,11 +177,28 @@ def _artturf(size: int = 128) -> Image.Image:
     return _to_image(img * stripe[None, :, None])
 
 
-def _water(size: int = 128) -> Image.Image:
-    rng = _rng(25)
-    ripple = _spectral_noise((size, size), rng, beta=1.6, min_cycles=2.0)
-    base = np.array([44.0, 62.0, 58.0], np.float32)
-    rgb = base * (1 + 0.08 * ripple[..., None]) + np.clip(ripple, 1.6, None)[..., None] * 10
+def _rock(size: int = 256, stones: int = 42) -> Image.Image:
+    """Broken armour stone: grey angular blocks with dark gaps (repeats seamlessly)."""
+    from scipy.spatial import cKDTree
+
+    rng = _rng(28)
+    at = rng.uniform(0, size, (stones, 2))
+    nine = np.concatenate([at + np.array([dx, dy]) * size for dx in (-1, 0, 1)
+                           for dy in (-1, 0, 1)])  # fmt: skip
+    y, x = np.mgrid[0:size, 0:size].astype(np.float32) + 0.5
+    d, i = cKDTree(nine).query(np.stack([x.ravel(), y.ravel()], axis=1), k=2)
+    gap = np.clip((d[:, 1] - d[:, 0]) / 7.0, 0.0, 1.0).reshape(size, size)
+    tone = rng.uniform(0.78, 1.15, stones)[i[:, 0] % stones].reshape(size, size)
+    grain = _spectral_noise((size, size), rng, beta=0.9)
+    lum = (0.38 + 0.62 * gap) * tone * (1 + 0.07 * grain)
+    return _to_image(np.array([142.0, 139.0, 132.0], np.float32) * lum[..., None])
+
+
+def _water(size: int = 256, colour=(62.0, 83.0, 84.0), seed: int = 25) -> Image.Image:
+    rng = _rng(seed)
+    ripple = _spectral_noise((size, size), rng, beta=1.6, min_cycles=5.0)
+    base = np.array(colour, np.float32)
+    rgb = base * (1 + 0.08 * ripple[..., None]) + np.clip(ripple - 1.8, 0.0, None)[..., None] * 9
     return _to_image(rgb)
 
 
@@ -199,6 +222,9 @@ _PAINTERS = {
     "dm_pl_dirt": lambda: _plain(128, (170, 160, 138), 26, 2.0, 0.07, 0.10),
     "dm_pl_rubber": lambda: _plain(128, (150, 62, 48), 24, 1.5, 0.03, 0.08),
     "dm_pl_water": _water,
+    "dm_pl_lake": lambda: _water(512, (70.0, 98.0, 110.0), 27),
+    "dm_pl_rock": _rock,
+    "dm_pl_sand": lambda: _plain(256, (190, 174, 142), 29, 1.8, 0.05, 0.08),
     ATLAS: atlas_image,
 }
 

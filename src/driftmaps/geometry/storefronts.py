@@ -65,6 +65,7 @@ BIG_SIGN_H_M = 1.6  # the one sign of a large single store
 UNIT_M = 7.5  # a strip plaza's unit is about this wide
 BIG_BOX_M2 = 2500.0  # a store this large without any mapped shop is one store
 PILASTER_M = (0.5, 0.3)  # the pier between two units: wide, deep
+PLAZA_WALL_M = 8.0  # a store's wall up to this tall is one storey and its parapet
 UNIT_MIN_M2 = 150.0  # smaller flat roofs carry no unit
 UNIT_PER_M2 = 140.0  # one rooftop unit per this much roof
 UNIT_MAX = 40
@@ -204,12 +205,15 @@ def _signs_of(b: Building) -> list[tuple[str, np.ndarray, np.ndarray, float, flo
 
 def pilasters(b: Building, atlas_size: int = ATLAS_SIZE) -> MeshData | None:
     """The piers between a strip plaza's units, in the wall's own material, from the ground
-    to the top of the parapet."""
+    to the top of the parapet (of the shop floor, where there are floors above it)."""
     spots = _units_of(b)[1]
     if not spots:
         return None
     parts = []
-    tall = b.eave_y + 0.12 - b.base_y
+    top = b.eave_y + 0.12
+    if b.eave_h > PLAZA_WALL_M:  # floors over the shops: the piers stop below their windows
+        top = b.ground_y + GROUND_STOREY_M
+    tall = top - b.base_y
     u0 = WINDOW_ZONE_M + 1.0 if b.wall_style in WINDOWED else 0.6  # wall without windows
     n = max(1, round(tall / STOREY_M))  # storey by storey, so brick stays brick
     for xz, n2 in spots:
