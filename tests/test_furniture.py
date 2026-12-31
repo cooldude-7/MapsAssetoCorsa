@@ -590,3 +590,22 @@ def test_the_same_goes_for_every_street_of_a_free_roam_map():
     marks.append(fu.Marking("stop_bar", 190.0, -3.0, 0.0, "osm"))
     kept = _without_lines(marks, STRAIGHT, SimpleNamespace(intersections=[x]))
     assert [mk.s for mk in kept] == [60.0, 190.0]
+
+
+def test_a_light_beside_a_bridge_stands_on_its_edge():
+    from dataclasses import replace
+
+    from driftmaps.geometry.furniture import onto_decks
+    from driftmaps.geometry.street_items import LIGHT_STREET, StreetItem
+
+    m = _model(np.column_stack([np.arange(0.0, 201.0), np.zeros(201)]))
+    m = replace(m, bridge=(m.s > 50) & (m.s < 150))
+    at = lambda x, z, y, kind=LIGHT_STREET, source="rule": StreetItem(  # noqa: E731
+        kind, (x, y, z), (0.0, 1.0), source, "", "")
+    river = at(100.0, 5.6, -6.0)
+    others = [at(20.0, 5.6, -6.0), at(100.0, 5.6, -0.3), at(100.0, 9.0, -6.0),
+              at(100.0, 5.6, -6.0, "sign:speed_limit", "mapillary")]  # fmt: skip
+    out = onto_decks([river, *others], [m])
+    x, y, z = out[0].position
+    assert (x, y) == (100.0, 0.0) and abs(z - (m.outer[100] + 0.15)) < 1e-6
+    assert out[1:] == others  # on land, on the deck already, away from it, for the road below

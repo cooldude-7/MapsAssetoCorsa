@@ -306,6 +306,7 @@ from driftmaps.geometry.furniture import (
     FurniturePlan,
     furniture_meshes,
     marking_meshes,
+    onto_decks,
     parse_speed,
     plan_furniture,
     signs_seen,
@@ -3818,6 +3819,8 @@ def _street_objects(geo: TrackGeometry, plan: FurniturePlan, surface: DrivableSu
         boxes=sc.details is None,  # the detailed models make their own (detail.scene._boxes)
         hydrants=True,
     )  # fmt: skip
+    models = [geo.model, *(sr.model for sr in (net.side_roads if net is not None else ()))]
+    plan.items = onto_decks(plan.items, models)
 
 
 def _detail_street(geo: TrackGeometry, sc: _Scenery, roads: RoadMeshes) -> None:

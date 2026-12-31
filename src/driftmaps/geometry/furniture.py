@@ -70,7 +70,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import shapely
@@ -1538,6 +1538,37 @@ def plan_furniture(
 
 
 ON_MEDIAN_M = 0.5
+DECK_SIDE_M = 2.5  # a light this close to a bridge deck's side belongs on it ...
+DECK_DROP_M = 1.5  # ... if the ground there lies this far below
+
+
+def onto_decks(items: Sequence[StreetItem], models: Sequence[RoadModel]) -> list[StreetItem]:
+    """The street lights and rule-made signs beside a bridge deck stand on its edge (behind the
+    parapet), not in the river or on the road below."""
+    out = list(items)
+    kinds = [k for k, it in enumerate(out)
+             if it.kind == LIGHT_STREET or (it.source == "rule" and _is_sign(it.kind))]  # fmt: skip
+    if not kinds:
+        return out
+    xz = np.array([(out[k].position[0], out[k].position[2]) for k in kinds])
+    for m in models:
+        deck = np.flatnonzero(np.asarray(m.bridge, bool))
+        if not len(deck):
+            continue
+        d, at = cKDTree(m.centre[deck][:, [0, 2]]).query(xz)
+        for k, p, d_, i in zip(kinds, xz, d, deck[at], strict=True):
+            c, left = m.centre[i], m.left[i][[0, 2]]
+            side = (p - c[[0, 2]]) @ left
+            edge = float(m.outer[i])
+            if abs(d_ * d_ - side * side) > 2.0**2 or not edge - 0.5 <= abs(side):
+                continue  # beyond the bridge's end, or on the road
+            if abs(side) > edge + DECK_SIDE_M or out[k].position[1] > c[1] - DECK_DROP_M:
+                continue
+            q = p + left * (np.sign(side) * (edge + 0.15) - side)
+            out[k] = replace(out[k], position=(float(q[0]), float(c[1]), float(q[1])))
+    return out
+
+
 PHOTO_LINE_M = 45.0  # a photographed stop line this near a controlled junction is that one's
 POLE_CLUSTER_M = 4.0  # signal posts closer than this are one pole
 
