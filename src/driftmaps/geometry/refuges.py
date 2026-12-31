@@ -46,6 +46,10 @@ ROUND_M = 0.8
 CORNER_M2 = 8.0
 BARE = 0.45  # as much of an island's ground is no asphalt, at least
 BRICK = 1.08  # paler than the asphalt by this much: brick, old concrete
+RIM_M, BRICK_LEAST_M2 = 0.55, 2.0  # an island's curb; its top inside that
+# Red pavers there: redder than the road (red less green 0.15; bare soil 0.07: that is brown),
+# not green (NDVI; grass from 0.17 on), and no pale concrete.
+BRICK_RED, BRICK_LEAF, BRICK_PALE = 0.11, 0.16, 1.5
 LOOK_M = 0.3
 OFF_STREET = frozenset(
     {"service", "track", "footway", "path", "cycleway", "steps", "pedestrian"}
@@ -194,6 +198,32 @@ def kind_of(island: shapely.Polygon, lanes, ground) -> str:
     """"raised_grass" or "raised_concrete", for an island that is known to stand there."""
     kind = _as_seen(island, lanes, ground)[1]
     return kind or "raised_concrete"
+
+
+def bricked(island: shapely.Polygon, lanes, pixels) -> bool:
+    """Whether the photo (`pixels`: red, green, blue, infrared at points) shows a top of red
+    pavers inside the island's curb: redder than the road beside it, and nothing growing."""
+    inner = island.buffer(-RIM_M)
+    if inner.is_empty or inner.area < BRICK_LEAST_M2:
+        return False
+
+    def look(area) -> np.ndarray:
+        x0, z0, x1, z1 = area.bounds
+        step = max(LOOK_M, float(np.sqrt((x1 - x0) * (z1 - z0) / 2e5)))
+        xz = np.stack(np.meshgrid(np.arange(x0, x1, step), np.arange(z0, z1, step)), axis=-1)
+        xz = xz.reshape(-1, 2)
+        px = np.asarray(pixels(xz[shapely.contains_xy(area, *xz.T)]), float).reshape(-1, 4)
+        return px[np.isfinite(px).all(axis=1)]
+
+    top, road = look(inner), look(island.buffer(5.0).difference(island.buffer(1.0))
+                                  .intersection(lanes))  # fmt: skip
+    if len(top) < 20 or len(road) < 20:
+        return False
+    top, road = np.median(top, axis=0), np.median(road, axis=0)
+    red = top[:3] / top[:3].mean() - road[:3] / road[:3].mean()
+    leaf = (top[3] - top[0]) / (top[3] + top[0] + 1.0)
+    return bool(red[0] - red[1] > BRICK_RED and leaf < BRICK_LEAF
+                and top[:3].mean() < BRICK_PALE * road[:3].mean())  # fmt: skip
 
 
 def _as_seen(island: shapely.Polygon, lanes, ground) -> tuple[shapely.Geometry, str | None]:

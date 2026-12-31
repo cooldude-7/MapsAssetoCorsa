@@ -56,6 +56,8 @@ class Curbs:
 
     left: np.ndarray
     right: np.ndarray
+    lawns: tuple[np.ndarray, np.ndarray] | None = None  # which of them are a lawn's edge (left,
+    # right)
 
 
 def _average(a: np.ndarray) -> np.ndarray:
@@ -187,5 +189,6 @@ def read_curbs(scan: CurbScan, p: np.ndarray, left: np.ndarray, want_l: np.ndarr
         if b == n:
             break
     if lawns:
-        out = Curbs(_or_lawn(out.left, lawn.left), _or_lawn(out.right, lawn.right))
+        both = [_or_lawn(c, g) for c, g in ((out.left, lawn.left), (out.right, lawn.right))]
+        out = Curbs(*both, lawns=(both[0] != out.left, both[1] != out.right))
     return out

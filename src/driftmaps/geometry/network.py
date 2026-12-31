@@ -90,7 +90,7 @@ from driftmaps.geometry.line_tidy import (
 )
 from driftmaps.geometry.paved_front import PavedFront
 from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tangents, merge
-from driftmaps.geometry.refuges import corner_islands
+from driftmaps.geometry.refuges import bricked, corner_islands
 from driftmaps.geometry.road import (
     PAINT_LIFT_M,
     RoadModel,
@@ -761,6 +761,7 @@ MATERIALS: dict[str, tuple[str, str, str, dict]] = {
     "seam": ("seam_net", "road", "asphalt", {}),
     "island_grass": ("1GRASS_isl", "grass", "grass", {}),
     "island_concrete": ("1ROAD_isl", "concrete", "concrete", {}),
+    "island_brick": ("1ROAD_islb", "pavers", "pavers", {}),
 }
 
 
@@ -1829,7 +1830,8 @@ def build_network(
                 x.lane_walks.append(own)
     if curbs is not None:
         medians = _whole_medians(medians, curbs)
-        medians = [(median_sides.to_curbs(p, curbs) if k != "grass" else p, k) for p, k in medians]
+        medians = [(q, k) for p, k in medians
+                   for q in ([p] if k == "grass" else median_sides.as_standing(p, curbs))]
     if bay_paint:  # a turn lane's line ends where the median does
         mouths = _union([ix.nose_cut(a) for x in net.intersections for a in x.arms if a.divided])
         bay_paint = [q for g in bay_paint if not (q := g.difference(mouths)).is_empty]
@@ -2049,6 +2051,8 @@ def build_network(
         urban_meshes = umeshes
     for isl, kind in raised:  # curbed medians: drivable over the curb, no hidden walls
         top = "island_concrete" if kind == "raised_concrete" else "island_grass"
+        if photo_roads is not None and bricked(isl, asphalt, photo_roads.pixels):
+            top = "island_brick"
         for key, mesh in rbm.island_meshes(isl, height, options.cell_m, top=top):
             batch.add(key, mesh)
             meshes.append(mesh)

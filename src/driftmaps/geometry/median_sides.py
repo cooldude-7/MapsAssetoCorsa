@@ -3,7 +3,8 @@
 Near an intersection `curb_scan.standing` finds what stands on the road as a whole. Along a
 street that is too much to ask: a low or planted median falls apart in it. But where a median is
 known, each of its curbs is one long step in the ground, clear once averaged along the street,
-however low it is. Only the sides move: a median is never taken away or cut here."""
+however low it is. The sides move, and where the ground is flat for a while (a driveway's
+opening) the median is cut; it is never taken away as a whole here."""
 
 from __future__ import annotations
 
@@ -32,6 +33,9 @@ ROUND_M = 0.5
 END_ROWS = 4  # metres
 GAP_M, GAP_LEAST_M = 30.0, 0.3  # two medians with no more between them may be one
 UP_M = 0.05
+FLAT_M, OPEN_LEAST_M, OPEN_MOST = 0.035, 2.5, 0.6  # an opening: so flat, so long; not the most
+PART_LEAST_M2 = 2.0
+OPEN_MORE_M = 2.0  # the averaging along the street hides that much of each of its ends
 
 
 def _axis(p: shapely.Polygon) -> np.ndarray | None:
@@ -158,6 +162,59 @@ def to_curbs(p: shapely.Polygon, scan: CurbScan) -> shapely.Polygon:
     return shapely.Polygon(out.exterior).simplify(0.03)
 
 
+def openings(p: shapely.Polygon, scan: CurbScan) -> list[tuple[shapely.Polygon, float]]:
+    """Where the median `p` as drawn covers flat road: (what to cut out of it, metres long)."""
+    line = _axis(p)
+    if line is None:
+        return []
+    normal = _normals(line)
+    half = [_drawn(p, line, normal, sign) for sign in (1, -1)]
+    most = max(float(v.max()) for v in half)
+    if most > 0.25 * len(line) * ROW_M or most > 20.0:
+        return []
+    d = np.arange(-most - 1.4, most + 1.41, COL_M)
+    h = _heights(scan, line, normal, d)
+    beside = [_mean_of(h, (sign * d[None] > v[:, None] + 0.4) & (sign * d[None] < v[:, None] + 1.3))
+              for sign, v in zip((1, -1), half, strict=True)]  # fmt: skip
+    at = [half[0] + 0.85, -half[1] - 0.85]
+    slope = (beside[0] - beside[1]) / (at[0] - at[1])
+    bump = h - (beside[1][:, None] + slope[:, None] * (d[None] - at[1][:, None]))
+    size = int(0.4 / COL_M)
+    bump = np.apply_along_axis(lambda v: np.convolve(v, np.ones(size) / size, "same"), 1, bump)
+    bump = np.where((d[None] < half[0][:, None] + 0.2) & (d[None] > -half[1][:, None] - 0.2),
+                    bump, np.nan)  # fmt: skip
+    known = np.isfinite(bump).mean(axis=1) > 0.5 * np.mean(
+        (d[None] < half[0][:, None] + 0.2) & (d[None] > -half[1][:, None] - 0.2), axis=1)
+    top = np.max(np.nan_to_num(bump, nan=-1.0), axis=1)
+    flat = known & (top < FLAT_M)
+    if not flat.any() or flat.sum() > OPEN_MOST * len(flat):
+        return []
+    out = []
+    edge = np.diff(np.concatenate([[0], flat.astype(int), [0]]))
+    more = int(OPEN_MORE_M / ROW_M)
+    wide = np.array([most + 1.0, -most - 1.0])
+    for a, b in zip(np.flatnonzero(edge > 0), np.flatnonzero(edge < 0), strict=True):
+        if (b - a) * ROW_M < OPEN_LEAST_M:
+            continue
+        a, b = max(a - more, 0), min(b - 1 + more, len(line) - 1)
+        way = line[[a, b]] + np.stack([normal[a], normal[b]])[:, None] * wide[:, None, None]
+        cut = shapely.Polygon(np.concatenate([way[0], way[1][::-1]])).convex_hull
+        if a == 0 or b == len(line) - 1:  # (an end: with what lies beyond the middle line's)
+            end = line[a if a == 0 else b]
+            cut = cut.union(shapely.Point(end).buffer(most + 0.5)).convex_hull
+        out.append((cut, (b - a) * ROW_M))
+    return out
+
+
+def as_standing(p: shapely.Polygon, scan: CurbScan) -> list[shapely.Polygon]:
+    """The median `p` without its `openings`, its sides on the curbs of the scan."""
+    cut = [g for g, _ in openings(p, scan)]
+    if not cut:
+        return [to_curbs(p, scan)]
+    rest = p.difference(shapely.union_all(cut)).buffer(-0.2).buffer(0.2, quad_segs=6)
+    return [to_curbs(q, scan) for q in shapely.get_parts(rest) if q.area > PART_LEAST_M2]
+
+
 def gaps(medians: Sequence[shapely.Polygon], scan: CurbScan) -> list[shapely.Polygon]:
     """What is missing between medians that are one in the scan: in line, near each other, and
     the ground between them as high as they are."""
@@ -212,4 +269,4 @@ def _mean_of(h: np.ndarray, where: np.ndarray) -> np.ndarray:
         k.sum(axis=1), 1), np.nan)  # fmt: skip
 
 
-__all__ = ["gaps", "to_curbs"]
+__all__ = ["as_standing", "gaps", "openings", "to_curbs"]

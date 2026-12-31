@@ -1959,10 +1959,12 @@ class PhotoRoads:
         found = street_curbs.read_curbs(self.scan, p, n, want, want, self._green, lawns)
         # (`fit_road` takes the gutter and the curb off what the photo shows of a curbed road)
         back = CURB_BACK_M * (np.interp(read.s, s, np.asarray(curbed, float)) > 0.5)
-        for side, at, out in (("left", found.left, n), ("right", found.right, -n)):
+        for k, (side, at, out) in enumerate((("left", found.left, n), ("right", found.right, -n))):
             seen = np.isfinite(at)
-            if not lawns:  # (where a lawn begins is no sharp line)
-                self.curb_points.append((p + out * at[:, None])[seen & (back > 0.0)])
+            here = seen & (back > 0.0)
+            if found.lawns is not None:  # (where a lawn begins is no sharp line)
+                here &= ~found.lawns[k]
+            self.curb_points.append((p + out * at[:, None])[here])
             edge = at - street_curbs.FACE_M + back
             setattr(read, side, np.where(seen, edge, getattr(read, side)))
             setattr(read, f"curb_{side}", seen)

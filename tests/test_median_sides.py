@@ -92,3 +92,20 @@ def test_pieces_that_touch_become_one_even_median():
     w = widths(median_sides.to_curbs(whole, curbs), ALONG)
     assert kind == "raised_concrete"
     assert abs(w - 2.2).max() < 0.25 and abs(np.diff(w)).max() < 0.1
+
+
+def test_a_median_is_cut_where_the_road_is_flat():
+    real = shapely.box(-1, -200, 1, -5).union(shapely.box(-1, 4, 1, 200))  # a driveway's way in
+    scan = CurbScan(Reader(real))
+    drawn = shapely.box(-1.1, -80, 1.1, 80)
+    ((_, long),) = median_sides.openings(drawn, scan)
+    assert abs(long - 9.0) < 1.5
+    got = sorted(median_sides.as_standing(drawn, scan), key=lambda q: q.bounds[1])
+    assert len(got) == 2
+    assert abs(got[0].bounds[3] + 5) < 0.9 and abs(got[1].bounds[1] - 4) < 0.9
+    assert all(median_sides.openings(q, scan) == [] for q in got)
+    # A low, dished or planted one is whole; and a scan that shows nothing takes nothing.
+    whole = shapely.box(-1, -200, 1, 200)
+    dished = whole.difference(shapely.box(-0.5, -200, 0.5, 200))
+    for ground in (Reader(whole, 0.07), Reader(dished, 0.1), Reader(shapely.box(500, 0, 501, 1))):
+        assert median_sides.openings(drawn, CurbScan(ground)) == []

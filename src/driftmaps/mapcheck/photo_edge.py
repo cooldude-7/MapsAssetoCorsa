@@ -16,6 +16,7 @@ import shapely
 import shapely.ops
 
 from driftmaps.geometry.curb_scan import standing
+from driftmaps.geometry.median_sides import openings
 from driftmaps.geometry.outline_photo import (
     ALONG_M,
     FULL_M,
@@ -218,6 +219,12 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
         for s in got.spots:
             off.append({**ctx.where(s.at), "metres": round(s.off, 1), "length": s.length,
                         "node": x.nodes[0]})  # fmt: skip
+    if curbs is not None:  # a median where the ground is flat, anywhere on the map
+        islands = net.polygons.get("islands")
+        for p in [] if islands is None else shapely.get_parts(islands):
+            extra += [{**ctx.where(p.intersection(cut).centroid.coords[0]), "metres": long,
+                       "m2": round(p.intersection(cut).area, 1)}
+                      for cut, long in openings(p, curbs) if p.intersects(cut)]  # fmt: skip
     if metres:
         m = np.abs(np.concatenate(metres))
         ctx.info["photo_edge"] = {"median_m": round(float(np.median(m)), 2) if len(m) else None,

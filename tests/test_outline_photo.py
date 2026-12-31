@@ -157,3 +157,21 @@ def test_the_rainbow_over_a_turn_lane():
     assert band.area == pytest.approx(5.0 * arm.crosswalk_wide, rel=0.02)
     grey = lambda q: np.tile([*GREY, 120.0], (len(q), 1))  # noqa: E731
     assert lane_walks.find([x], [lane], grey) == []
+
+
+def test_an_island_of_red_pavers_is_no_lawn():
+    from driftmaps.geometry.refuges import bricked
+
+    island, lanes = shapely.box(-2, -8, 2, 8), shapely.box(-10, -20, 10, 20)
+    asphalt = np.array([90.0, 92, 95, 100])
+    tops = {"pavers": [105.0, 90, 80, 125], "lawn": [80.0, 85, 60, 150],
+            "winter": [100.0, 88, 78, 150], "concrete": [180.0, 178, 168, 185],
+            "soil": [118.0, 112, 98, 136]}  # fmt: skip
+
+    def photo(top):
+        inner = island.buffer(-0.5)
+        return lambda q: np.where(shapely.contains_xy(inner, *q.T)[:, None], top, asphalt)
+
+    got = {k: bricked(island, lanes, photo(v)) for k, v in tops.items()}
+    assert got == {"pavers": True, "lawn": False, "winter": False, "concrete": False,
+                   "soil": False}  # fmt: skip

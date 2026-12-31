@@ -18,7 +18,7 @@ from driftmaps.mapcheck.context import Ctx
 from driftmaps.mapcheck.photo_edge import FULL_M, KINDS, SMALL_M
 
 OFF_M = 0.7
-RUN_M = 12.0  # shorter ones are a bay or a widened mouth, that a street of a width goes past
+RUN_M = 5.0  # (cars at the curb are out of the scan; shorter ones are a driveway's corner)
 PINCH_M = 0.6
 PINCH_REACH_M = 60.0  # what is wider or narrower for longer than this is a lane more or less
 PINCH_LEAST_M = 3.0
