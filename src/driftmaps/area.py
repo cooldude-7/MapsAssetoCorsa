@@ -13,7 +13,7 @@ import numpy as np
 
 from driftmaps.ac.kn5 import read_kn5
 from driftmaps.build import GRID_TAIL_M, BuildOptions, BuildResult, build_track, grid_length_m
-from driftmaps.geo.area import AreaPlan, AreaSpec, parse_area, plan_area
+from driftmaps.geo.area import GROW_M, AreaPlan, AreaSpec, parse_area, plan_grown_area
 from driftmaps.geo.named_places import fetch_named_places
 from driftmaps.geo.overpass import NetworkData, OverpassError
 from driftmaps.geometry.area import AreaBuild
@@ -107,15 +107,18 @@ def build_area(
     options: BuildOptions | None = None,
     *,
     osm: NetworkData | None = None,
+    grow_m: float = GROW_M,
 ) -> BuildResult:
-    """Build `<out_dir>/<track_id>/` for the area. `osm`: its streets (None: fetched)."""
+    """Build `<out_dir>/<track_id>/` for the area. `osm`: its streets (None: fetched).
+    `grow_m`: how much bigger the box may get to find a street for the start line."""
     options = options or BuildOptions()
     if options.progress is not None:
         options.progress("Finding the streets of the area", 0.0)
-    plan = plan_area(
-        spec, behind_m=grid_length_m(options.pits) + GRID_TAIL_M, cache_dir=options.cache_dir,
-        offline=options.offline, osm=osm,
+    plan = plan_grown_area(
+        spec, grow_m=grow_m, behind_m=grid_length_m(options.pits) + GRID_TAIL_M,
+        cache_dir=options.cache_dir, offline=options.offline, osm=osm,
     )  # fmt: skip
+    spec = plan.spec
     opts = area_options(options, plan)
     if osm is None:
         try:

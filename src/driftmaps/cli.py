@@ -296,6 +296,11 @@ def build(
         help="Free roam: build every street of this area instead of a route from A to B. Two "
         "corners LAT,LON,LAT,LON, or a middle and a size: LAT,LON,2km.",
     ),
+    exact_area: bool = typer.Option(
+        False,
+        "--exact-area",
+        help="Never make the area bigger to find a street long enough for the start line.",
+    ),
     name: str = typer.Option(..., help="Track name shown in the game."),
     track_id: str = typer.Option(
         None, "--id", help="Track folder id (a-z, 0-9, _). Default: from the name."
@@ -552,7 +557,7 @@ def build(
         from driftmaps.geo.area import AreaError
 
         try:
-            result = build_area(area_spec, out, options)
+            result = build_area(area_spec, out, options, **({"grow_m": 0.0} if exact_area else {}))
         except AreaError as e:
             typer.echo(f"error: {e}", err=True)
             raise typer.Exit(1) from None

@@ -40,11 +40,13 @@ __all__ = [
     "pair_ends",
     "parse_area",
     "plan_area",
+    "plan_grown_area",
     "strokes",
 ]
 
 M_PER_DEG = 111_320.0
 MIN_SIDE_M = 400.0
+GROW_M, GROW_STEP_M = 800.0, 200.0  # `plan_grown_area`
 MAX_AREA_KM2 = 6.25  # refused above this: everything is loaded at once
 TOWN_KM_PER_KM2 = 4.0  # residential streets: a town, not farmland
 WARN_AREA_KM2 = 4.2  # 2 x 2 km is what the size budget is made for
@@ -67,6 +69,10 @@ _RANK = {"motorway": 7, "trunk": 6, "primary": 5, "secondary": 4, "tertiary": 3,
 
 class AreaError(ValueError):
     """The area cannot be built; the message says why in plain words."""
+
+
+class AreaTooSmall(AreaError):
+    """No street in the area can hold the start line and pits; a bigger area may have one."""
 
 
 def street_rank(highway: str) -> int:
@@ -120,7 +126,7 @@ class AreaSpec:
         ):
             raise AreaError("the area's corners are not a valid box")
         w, h = self.size_m
-        if min(w, h) < MIN_SIDE_M:
+        if min(w, h) < MIN_SIDE_M - 1.0:  # (a box of just that size, in rounded degrees)
             raise AreaError(
                 f"the area is {w / 1000:.2f} x {h / 1000:.2f} km; each side must be at least "
                 f"{MIN_SIDE_M / 1000:.1f} km"
@@ -700,6 +706,31 @@ def _own_ends(spine: Spine, ways: list[Way], proj: LocalProjection) -> tuple[Spi
     return spine, ways
 
 
+def plan_grown_area(spec: AreaSpec, *, grow_m: float = GROW_M, **kw) -> AreaPlan:
+    """`plan_area`, with the box made bigger (by up to `grow_m`, in steps) when no street in it
+    can hold the start line and pits: any place on the map gives a track."""
+    grown = 0.0
+    while True:
+        lat = grown / 2.0 / M_PER_DEG
+        dlon = lat / max(math.cos(math.radians(spec.centre[0])), 0.1)
+        box = AreaSpec(spec.south - lat, spec.west - dlon, spec.north + lat, spec.east + dlon)
+        try:
+            plan = plan_area(box if grown else spec, **kw)
+        except AreaTooSmall:
+            bigger = grown + GROW_STEP_M
+            w, h = spec.size_m
+            if bigger > grow_m or (w + bigger) * (h + bigger) / 1e6 > MAX_AREA_KM2:
+                raise
+            grown = bigger
+            continue
+        if grown:
+            w, h = box.size_m
+            note = (f"No street in the area you chose was long enough for the start line and pits, "
+                    f"so it was made bigger: {w / 1000:.1f} x {h / 1000:.1f} km.")  # fmt: skip
+            plan = replace(plan, warning=" ".join(x for x in (note, plan.warning) if x))
+        return plan
+
+
 def plan_area(
     spec: AreaSpec,
     *,
@@ -735,10 +766,10 @@ def plan_area(
         ways.append(NetWay(w.id, w.nodes, xy * np.array([1.0, -1.0]), w.tags))
     chains = area_chains(ways)
     if not any(inside(c.xy).any() for c in chains):
-        raise AreaError("there are no public streets in this area")
+        raise AreaTooSmall("there are no public streets in this area")
     spines = find_spines(chains, strokes(chains), inside, behind_m)
     if not spines:
-        raise AreaError(
+        raise AreaTooSmall(
             "this area has no straight-on two-way street long enough for the start line and "
             f"pits (about {SPINE_MIN_M:.0f} m); move it or make it bigger"
         )

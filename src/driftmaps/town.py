@@ -221,7 +221,7 @@ def subprocess_runner(
     `command`: another program to run instead (tests)."""
 
     def build_command(sq: Square, track_id: str) -> list[str]:
-        return [sys.executable, "-m", "driftmaps", "build", "--area", sq.area_arg,
+        return [sys.executable, "-m", "driftmaps", "build", "--area", sq.area_arg, "--exact-area",
                 "--name", f"{name} {sq.key}", "--id", track_id, "--out", str(out_dir),
                 *build_args]  # fmt: skip
 

@@ -27,7 +27,7 @@ from driftmaps.app.server import ApiError, _parse_area
 from driftmaps.area import build_area
 from driftmaps.build import BuildOptions
 from driftmaps.elevation.sources import CogSource, SourceInfo
-from driftmaps.geo.area import AreaError, AreaSpec, parse_area, plan_area
+from driftmaps.geo.area import AreaError, AreaSpec, parse_area, plan_area, plan_grown_area
 from driftmaps.geo.named_places import parse_named_places
 from driftmaps.geo.overpass import NetworkData, OsmNode, Way, paved_within
 from driftmaps.geo.project import LocalProjection
@@ -165,6 +165,25 @@ def test_sweep_leaves_nothing_out():
     d = b - a
     t = np.clip(((q[:, None] - a) * d).sum(-1) / np.maximum((d * d).sum(-1), 1e-9), 0.0, 1.0)
     assert np.linalg.norm(q[:, None] - a - t[..., None] * d, axis=-1).min(axis=1).max() < 26.0
+
+
+def test_a_box_without_a_street_for_the_start_line_grows():
+    lon, lat = PROJ.to_lonlat(600.0, 300.0)
+    small = AreaSpec.around(float(lat), float(lon), 400.0)
+    for plan in (plan_area, lambda *a, **kw: plan_grown_area(*a, grow_m=0.0, **kw)):
+        with pytest.raises(AreaError, match="long enough"):
+            plan(small, behind_m=150.0, osm=town())
+    plan = plan_grown_area(small, behind_m=150.0, osm=town())
+    assert 599.0 < plan.spec.size_m[0] < 1201.0
+    assert plan.spec.centre == pytest.approx(small.centre)
+    assert "made bigger" in plan.warning
+    same = plan_grown_area(SPEC, behind_m=150.0, osm=town())
+    assert same.spec == SPEC and not same.warning  # a box that works stays as it is
+
+
+def test_the_smallest_box_is_not_refused_for_its_rounding():
+    for lat in np.linspace(43.0, 46.0, 40):
+        AreaSpec.around(float(lat), -80.0, 400.0).check()
 
 
 def test_plan():
