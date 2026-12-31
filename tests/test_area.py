@@ -12,6 +12,7 @@ import math
 import warnings
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -34,9 +35,10 @@ from driftmaps.geo.overpass import NetworkData, OsmNode, Way, paved_within
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.roadside_osm import RoadsideOsm
 from driftmaps.geometry import area as area_mod
-from driftmaps.geometry.area import AreaBuild
+from driftmaps.geometry.area import AreaBuild, join_driveways
 from driftmaps.geometry.area_network import AreaNetwork
 from driftmaps.geometry.lidar_objects import Crowns, Lamp, Pole, StreetObjects
+from driftmaps.geometry.primitives import MeshData
 from driftmaps.geometry.surface_check import Street, check_streets
 
 ORIGIN = (43.8075, -79.9870)
@@ -538,3 +540,20 @@ def test_cli(monkeypatch, tmp_path: Path):
     assert res.exit_code == 2 and len(seen) == 1
     res = CliRunner().invoke(cli.app, [*base, "--area", "43.8,-79.9,1km", "--loop"])
     assert res.exit_code == 2 and len(seen) == 1
+
+
+def test_a_driveway_across_a_gravel_shoulder_stays_above_it():
+    def plate(x0, x1, y, step):
+        x, z = np.meshgrid(np.arange(x0, x1 + 1e-6, step), np.arange(0.0, 4.1, step))
+        n, m = x.shape
+        k = (np.arange(n - 1)[:, None] * m + np.arange(m - 1)).ravel()
+        tri = np.stack([k, k + m, k + 1, k + 1, k + m, k + m + 1], 1).ravel()
+        pos = np.stack([x.ravel(), np.full(x.size, y), z.ravel()], 1)
+        up, along = (np.tile(v, (len(pos), 1)) for v in ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]))
+        return MeshData(pos, up, pos[:, [0, 2]], along, tri)
+
+    shoulder = plate(0.0, 1.0, 0.0, 0.5)
+    drive = SimpleNamespace(name="1ROAD_dw000", mesh=plate(0.0, 6.0, 0.06, 0.5))
+    assert join_driveways([drive], [shoulder]) > 0
+    p = drive.mesh.positions
+    assert p[p[:, 0] <= 1.0, 1].min() >= 0.0079 and p[p[:, 0] == 0.5, 1][1:-1].min() >= 0.0129

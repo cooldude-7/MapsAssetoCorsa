@@ -55,7 +55,7 @@ AREA_RINGS = ((8.0, 4.0), (60.0, 8.0), (150.0, 14.0), (900.0, 40.0))
 AREA_NEAR_M = 14.0
 REACH_M = 0.75
 STREET_MESHES = ("1ROAD_", "1KERB_", "1GRAVEL_", "1GRASS_bv")
-JOIN_M, PROBE_M, EDGE_LIFT_M = 1.2, 0.03, 0.005
+JOIN_M, PROBE_M, EDGE_LIFT_M, OVER_LIFT_M = 1.2, 0.03, 0.008, 0.013
 EDGE_MERGE_M = 0.05  # the ground joins the streets' edges at points at least this far apart
 FINE_CELL_M = 4.0
 CORNER_DEG, CORNER_M = 10.0, 3.0  # the ground follows a corner this sharp, this far around
@@ -491,6 +491,8 @@ def join_driveways(pieces: Sequence, surfaces: Sequence) -> int:
         at = level[k[near]]
         pos[near, 1] = at + (pos[near, 1] - at) * (d[near] / JOIN_M)
         pos[edge, 1] = level + EDGE_LIFT_M
+        over = np.flatnonzero(seen.all(axis=1))  # (on a gravel shoulder: it flickered through)
+        pos[over, 1] = np.maximum(pos[over, 1], h[over].max(axis=1) + OVER_LIFT_M)
         joined += len(edge)
         piece.mesh = compute_normals(dataclasses.replace(piece.mesh, positions=pos))
     return joined
