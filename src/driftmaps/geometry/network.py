@@ -2691,6 +2691,7 @@ CURB_BACK_M = 0.55  # gutter and curb, between the asphalt and what the photo sh
 PHOTO_CORNER_M2 = 1.5  # smaller fills are seams, not corners
 ISLAND_MOST_M2 = 900.0  # a bigger hole in the pavement is a block, not an island
 JOG_M, JOG_MOST_M2 = 6.0, 4.0
+SCAN_BEYOND_M = 12.0
 SCAN_ISLAND_LEAST_M2 = 2.0
 PHOTO_CORNER_KINDS = ("signal", "all_way", "stop", "yield")
 
@@ -2930,6 +2931,7 @@ def _islands_as_scanned(medians, stand, own, lanes, ground) -> list[tuple[shapel
     for disc, found in stand:
         found = [q for q in found if q.intersects(disc) and not q.intersects(flat)]
         after = []
+        beyond = disc.buffer(SCAN_BEYOND_M)
         for p, k in raised:
             if not p.intersects(disc):
                 after.append((p, k))
@@ -2937,8 +2939,10 @@ def _islands_as_scanned(medians, stand, own, lanes, ground) -> list[tuple[shapel
             mine = [q for q in found if q.intersection(p).area > 0.25 * min(q.area, p.area)]
             found = [q for q in found if not any(q is m for m in mine)]
             rest = p.difference(disc.buffer(0.01))
+            # (its last metres beyond the disc: the scan has them too)
+            rest = _union([q for q in _polygons(rest, 0.0) if not beyond.contains(q)])
             reach = disc.union(rest.buffer(1.0)) if not rest.is_empty else None
-            now = [m if reach is None else m.intersection(reach) for m in mine]
+            now = [m if reach is None else m.intersection(reach.union(p)) for m in mine]
             whole = _union([rest, *now]).buffer(0.4).buffer(-0.8).buffer(0.4)
             after += [(_without_jog(q, disc), k) for q in _polygons(whole, 0.05)
                       if q.area >= SCAN_ISLAND_LEAST_M2]  # fmt: skip
