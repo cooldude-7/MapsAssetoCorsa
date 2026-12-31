@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import shapely
 
-from driftmaps.geometry.curb_line import as_laid, middle_of, steady_width
+from driftmaps.geometry.curb_line import as_laid, middle_of, steady_width, wider_in_bends
 from driftmaps.mapcheck.edges import wobbles
 
 
@@ -88,3 +88,20 @@ def test_one_curb_and_the_width_are_enough_for_the_middle():
 def test_what_is_smooth_stays():
     p, normal, step = corner(10.0)
     assert np.abs(as_laid(np.zeros(len(p)), np.ones(len(p)), p, normal, step)).max() < 0.12
+
+
+def test_a_street_is_wider_in_a_tight_bend_where_both_curbs_say_so():
+    s = np.arange(0.0, 200.0)
+    way = np.interp(s, [90, 110], [0.0, np.pi / 2])  # a corner of 13 m radius
+    seen = 8.4 + 1.8 * np.exp(-(((s - 100) / 7.0) ** 2))
+    seen += 1.8 * ((s > 40) & (s < 46))  # a reading gone wrong on the straight
+    sure = np.ones(len(s))
+    sure[97:101] = 0.02  # a parked car
+    steady = steady_width(seen, sure, 1.0)
+    got = wider_in_bends(steady, seen, sure, way, 1.0)
+    assert 9.6 < got[95:106].max() < 10.4
+    straight = abs(s - 100) > 25
+    assert np.abs(got - 8.4)[straight].max() < 0.1
+    assert np.abs(np.diff(got)).max() < 0.25
+    unsure = np.full(len(s), 0.02)
+    assert np.array_equal(wider_in_bends(steady, seen, unsure, way, 1.0), steady)

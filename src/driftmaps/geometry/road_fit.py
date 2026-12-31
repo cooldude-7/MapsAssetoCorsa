@@ -48,7 +48,13 @@ from scipy.spatial import cKDTree
 from driftmaps.geo.aerial import AerialError
 from driftmaps.geometry import lanes as lanes_mod
 from driftmaps.geometry import median_photo, street_curbs
-from driftmaps.geometry.curb_line import STREET_STEP_M, UNSEEN, middle_of, steady_width
+from driftmaps.geometry.curb_line import (
+    STREET_STEP_M,
+    UNSEEN,
+    middle_of,
+    steady_width,
+    wider_in_bends,
+)
 from driftmaps.geometry.curb_scan import CurbScan
 from driftmaps.geometry.lanes import LANE_LINE_WIDTH_M, PaintLine, RoadLanes
 from driftmaps.geometry.photo_road import (
@@ -2476,7 +2482,7 @@ class PhotoRoads:
         ok = [f is not None and not any(r.get("deck", (False, False)))
               for f, r in zip(fits, raw, strict=True)]  # fmt: skip
         for chain in _streets(fits, geo, ends, split, ok):
-            seen, weight, at, pins = [], [], [], []
+            seen, weight, at, way = [], [], [], []
             for k, turned in chain:
                 f, s = fits[k], geo[k][0]
                 w, m = _seen_width(f)
@@ -2485,11 +2491,14 @@ class PhotoRoads:
                 w, m = np.interp(r, s, w), np.interp(r, s, m)
                 if turned:
                     w, m = w[::-1], m[::-1]
+                t = np.stack([np.interp(r, s, geo[k][2][:, i]) for i in (0, 1)])
+                way.append(np.arctan2(*(-t[:, ::-1] if turned else t)))
                 at.append((sum(map(len, seen)), n))
                 seen.append(w)
                 weight.append(m)
-                pins.append(f.pin is not None)
-            width = steady_width(np.concatenate(seen), np.concatenate(weight), STREET_STEP_M)
+            seen, weight = np.concatenate(seen), np.concatenate(weight)
+            width = steady_width(seen, weight, STREET_STEP_M)
+            width = wider_in_bends(width, seen, weight, np.concatenate(way), STREET_STEP_M)
             for (k, turned), (a, n) in zip(chain, at, strict=True):
                 f, s, left = fits[k], geo[k][0], geo[k][3]
                 w = width[a : a + n][::-1] if turned else width[a : a + n]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 from scipy.linalg import solveh_banded
+from scipy.ndimage import binary_dilation, gaussian_filter1d, median_filter
 from scipy.sparse import csc_matrix, diags
 from scipy.sparse.linalg import spsolve
 
@@ -22,6 +23,9 @@ WIDTH_SLOPE = 1.5  # what a metre of change of the width costs, against (metres 
 WIDTH_BEND = 0.5
 WIDTH_LEAST = 1e-3
 BAND = 3
+BEND_M, BEND_RADIUS_M = 12.0, 50.0  # a street's tight bend, which is wider than the street
+BEND_LEAST_M, BEND_SMOOTH_M = 6.0, 3.0
+BEND_MORE_M, BEND_MORE_LEAST_M = 4.0, 0.35
 
 
 def _third(n: int, closed: bool) -> csc_matrix:
@@ -102,6 +106,37 @@ def steady_width(seen: np.ndarray, weight: np.ndarray, step: float) -> np.ndarra
         slope = 1.0 / np.maximum(np.abs(d), WIDTH_LEAST)
         bend = 1.0 / np.maximum(np.abs(np.diff(d)), WIDTH_LEAST)
         trust = 1.0 / np.maximum(np.abs(out - seen) / NOISE_M, 1.0)
+    return out
+
+
+def wider_in_bends(
+    width: np.ndarray, seen: np.ndarray, sure: np.ndarray, turned: np.ndarray, step: float
+) -> np.ndarray:
+    """The steady `width` (N,) of a street, and in its tight bends as much more as both curbs
+    were `seen` (N,) apart there (`sure`: 1 where they were). `turned` (N,): its direction."""
+    n, k = len(width), int(BEND_M / step)
+    if n < 2 * k:
+        return width
+    turned = np.unwrap(turned)
+    i = np.arange(n)
+    a, b = np.maximum(i - k // 2, 0), np.minimum(i + k // 2, n - 1)
+    bend = np.abs(turned[b] - turned[a]) / np.maximum((b - a) * step, step) > 1.0 / BEND_RADIUS_M
+    if not bend.any():
+        return width
+    out = width.copy()
+    near = binary_dilation(bend, iterations=k // 2)
+    edge = np.flatnonzero(np.diff(np.r_[0, near.astype(int), 0]))
+    for a, b in edge.reshape(-1, 2):
+        know = np.flatnonzero(sure[a:b] >= 1.0)
+        if len(know) * step < BEND_LEAST_M:
+            continue
+        more = median_filter((seen - width)[a:b][know], int(BEND_LEAST_M / step) | 1,
+                             mode="nearest")  # fmt: skip
+        full = np.zeros(n)
+        full[a:b] = np.interp(np.arange(b - a), know, np.clip(more, 0.0, BEND_MORE_M))
+        full = gaussian_filter1d(np.where(near, full, 0.0), BEND_SMOOTH_M / step)
+        if full.max() > BEND_MORE_LEAST_M:
+            out += full
     return out
 
 
