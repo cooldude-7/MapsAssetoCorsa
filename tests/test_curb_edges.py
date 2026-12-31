@@ -91,10 +91,11 @@ def test_an_outline_is_moved_until_it_fits():
             top = (ring[:, 1] > 0) & (np.abs(ring[:, 0]) < 30)
             self.ring, self.normal = ring, np.tile([0.0, 1.0], (len(ring), 1))
             self.move = np.where(top, 0.5 * (6.0 - ring[:, 1]), 0.0)
+            self.wrong = float(np.abs(self.move).sum())
 
     road = shapely.box(-40, -4, 40, 4)
     more, less = _until_it_fits(road, [Edge(road)], shapely.Point(0, 0).buffer(60),
-                                lambda now: [Edge(now)])  # fmt: skip
+                                lambda now, steep=2: [Edge(now)])  # fmt: skip
     assert less.area < 0.1
     top = more.bounds[3]
     assert 5.7 < top <= 6.01

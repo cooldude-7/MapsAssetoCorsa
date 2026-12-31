@@ -388,3 +388,53 @@ def test_a_corner_level_with_the_road_is_where_its_concrete_begins():
     before, after = (g.symmetric_difference(want).intersection(shapely.box(3, 3, 14, 14)).area
                      for g in (built, now))  # fmt: skip
     assert before > 6.0 and after < 0.3 * before
+
+
+def test_a_corner_that_juts_far_out_is_found_and_never_passes_unseen(monkeypatch):
+    """The real corner reaches 4 m further into the road than the one drawn. The reading
+    followed the edge too slowly to get there, saw nothing, and the check had no complaint."""
+    from driftmaps.geometry import outline_photo
+    from driftmaps.mapcheck import photo_edge
+
+    wide, slim = (shapely.box(-60, -h, 60, h).union(shapely.box(-h, -60, h, 60))
+                  for h in (7.0, 4.0))  # fmt: skip
+    middle = shapely.box(-13, -13, 13, 13)  # (the parking lanes end before the crossing)
+    real = slim.buffer(5.0).buffer(-5.0).union(wide.difference(middle))
+    real = real.buffer(1.5).buffer(-3.0).buffer(1.5)
+    shapely.prepare(real)
+
+    def ground(x, z):  # a curb along the streets, but ramps all round the corners
+        flush = np.maximum(np.abs(x), np.abs(z)) < 13.0
+        return 0.01 * x + CURB * (~shapely.contains_xy(real, x, z) & ~flush)
+
+    light = lambda x, z: np.where(shapely.contains_xy(real, x, z), DARK, 1.5 * DARK)  # noqa: E731
+    patch = curb_scan.CurbScan(Reader(ground, light)).patch((0.0, 0.0), 45.0)
+    built = wide.buffer(5.0).buffer(-5.0).intersection(shapely.box(-50, -50, 50, 50))
+    read = partial(read_edges, None, centre=(0, 0), behind_m=0.52, full_m=24.0, none_m=36.0,
+                   scan=patch, first=built)  # fmt: skip
+    more, less = _until_it_fits(built, read(built), shapely.Point(0, 0).buffer(50.0), read,
+                                outline_photo.TIMES)  # fmt: skip
+    now = built.union(more).difference(less)
+    here = shapely.box(3, 3, 14, 14)
+    before, after = (g.symmetric_difference(real.buffer(-0.3)).intersection(here).area
+                     for g in (built, now))  # fmt: skip
+    assert before > 15.0 and after < 0.3 * before
+
+    slow = outline_photo.best_path
+    monkeypatch.setattr(outline_photo, "best_path", lambda score, *_: slow(score, 1))
+    spots = photo_edge.measure(None, built, (0, 0), 0.52, True, patch).spots
+    assert any(s.off < -2.0 and np.hypot(*(s.at - 7.0)) < 5.0 for s in spots)
+
+
+def test_a_wall_behind_the_sidewalk_is_no_missed_curb():
+    """Corners level with the road, a wall 2.5 m behind them: the curb is where it was drawn."""
+    from driftmaps.mapcheck import photo_edge
+
+    cross = shapely.box(-60, -4, 60, 4).union(shapely.box(-4, -60, 4, 60))
+    real = cross.buffer(6.0).buffer(-6.0).intersection(shapely.box(-50, -50, 50, 50))
+    garden = shapely.box(-50, -50, 50, 50).difference(real.buffer(2.5))
+    shapely.prepare([real, garden])
+    ground = lambda x, z: 0.01 * x + 0.5 * shapely.contains_xy(garden, x, z)  # noqa: E731
+    light = lambda x, z: np.where(shapely.contains_xy(real, x, z), DARK, 1.5 * DARK)  # noqa: E731
+    patch = curb_scan.CurbScan(Reader(ground, light)).patch((0.0, 0.0), 45.0)
+    assert photo_edge.measure(None, real.buffer(-0.3), (0, 0), 0.52, True, patch).spots == []

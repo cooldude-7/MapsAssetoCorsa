@@ -42,7 +42,8 @@ ISLAND_LESS = 0.6
 NOTCH_WIDE_M, NOTCH_DEEP_M = 2.0, 0.45  # (a square corner is 0.41 "deep")
 NOTCH_MOST_M2 = 1.5  # bigger: a lane that tapers off, the tip of the grass between two roads
 AGAIN_M = 0.3  # edges that moved more are measured again from where they are ...
-TIMES = 3  # ... this often at most
+TIMES = 6  # ... this often at most, and that time counts which fits best
+WRONG_M, BETTER_M2 = (0.3, 2.0), 0.5
 CURB_TOP_M = 0.22  # the step is the curb's face, its top is behind it
 SCAN_REACH_M = 5.5
 SHIFT_COST = 0.15  # per step of `ACROSS_M` sideways within `ALONG_M`
@@ -60,6 +61,11 @@ PALE, PALE_SURE = 0.6, 0.4  # concrete level with the road: weighs less than a c
 TURN_WITHIN_M, TURN = 4.0, 0.82  # (cosine: 35 degrees over 8 m)
 PALE_WIDE_M, PALE_STEP, PALE_LEAF = (0.25, 1.1), (0.1, 0.24), 0.13
 VERGE_WIDE_M, VERGE_LIGHT = (1.0, 1.9), 1.15
+# So many `ACROSS_M` sideways within `ALONG_M`; the second (50 degrees: a corner that juts out)
+# only if the first leaves something wrong.
+STEEP, STEEP_COST = (2, 4), 0.06
+MISSED = 0.4
+WALK_LIGHT, WALK_SEEN, WALK_WIDE_M = 1.3, 1.2, 0.75
 OPEN_M = 9.0  # an edge with more road this close behind it is a median's
 
 
@@ -73,6 +79,17 @@ class Edge:
     move: np.ndarray
     soft: np.ndarray  # where that is no curb, but where grass begins
     grassy: np.ndarray  # where the ground just inside the outline is grass: that is no road
+    missed: np.ndarray | None = None  # where nothing was `seen`: a clear edge farther off
+    near: np.ndarray | float = 1.0  # 0-1: how much it counts so far from the intersection
+
+    @property
+    def wrong(self) -> float:
+        """Metres off, over the length of the ring (m2), beyond what is noise."""
+        off = np.nan_to_num(self.seen)
+        if self.missed is not None:
+            off = np.where(np.isfinite(self.seen), off, np.nan_to_num(self.missed))
+        off = np.clip(np.abs(off) - WRONG_M[0], 0.0, WRONG_M[1])
+        return float((off * self.near).sum()) * ALONG_M
 
 
 def _normals(p: np.ndarray, poly: shapely.Polygon) -> np.ndarray:
@@ -96,7 +113,7 @@ def _back_home(p: np.ndarray, normal: np.ndarray, first: shapely.Geometry, reach
     return out
 
 
-def best_path(score: np.ndarray, most: int = 1) -> np.ndarray:
+def best_path(score: np.ndarray, most: int = 1, cost: float | None = None) -> np.ndarray:
     """The column per row of `score` (N, K), rows round a closed ring, that together score most
     while the column changes by at most `most` from row to row, each change at a price. So the edge
     moves sideways no faster than a real curb does: past a parked car there is no time to swing
@@ -106,7 +123,7 @@ def best_path(score: np.ndarray, most: int = 1) -> np.ndarray:
     came = np.zeros((2 * n, k), np.int8)
     total = twice[0].copy()
     wide, by = np.full(k + 2 * most, -np.inf), np.arange(-most, most + 1)
-    price = SHIFT_COST * np.abs(by)[:, None]
+    price = (SHIFT_COST if cost is None else cost) * np.abs(by)[:, None]
     take = np.arange(k)[None] + by[:, None] + most
     for r in range(1, 2 * n):
         wide[most : most + k] = total
@@ -126,13 +143,15 @@ def read_edges(
     sample: Callable[[np.ndarray], np.ndarray] | None, asphalt: shapely.Geometry, centre,
     behind_m: float, full_m: float = FULL_M, none_m: float = NONE_M, scan: Patch | None = None,
     first: shapely.Geometry | None = None, verges: shapely.Geometry | None = None,
+    steep: int = 2,
 ) -> list[Edge]:  # fmt: skip
     """The outer edges of the `asphalt` round `centre` and how far each has to move.
     `behind_m`: gutter and curb, which the photo's edge includes and the asphalt does not.
     Up to `full_m` from the centre an edge moves all the way, from `none_m` on not at all.
     `first`: the asphalt before it was moved at all; where nothing is seen its edge counts.
     `scan`: the laser's ground there; its curbs count, the photo helps where it has none.
-    `verges`: where edges without a curb were seen along the road; built from that, they stay."""
+    `verges`: where edges without a curb were seen along the road; built from that, they stay.
+    `steep`: how fast the real edge may leave the built one (`best_path`), with a `scan`."""
     centre = np.asarray(centre, float)
     alike = _alike_grid(sample, asphalt, centre, full_m, none_m) if sample is not None else None
     if alike is None and scan is None:
@@ -178,11 +197,19 @@ def read_edges(
             turn = np.abs(np.roll(verge, -2) - np.roll(verge, 2)) / (4 * ALONG_M)
             known = np.nan_to_num(turn, nan=1.0) < ALONGSIDE  # (not a corner that leaves it)
             score[known] = -np.abs(across - behind_m)
-        path = best_path(score - HOME_COST * np.abs(across), 1 if scan is None else 2)
+        if scan is not None and steep > STEEP[0]:
+            score -= PASSED * _over_the_walk(scan, sample, p, normal, across)
+        path = best_path(score - HOME_COST * np.abs(across), 1 if scan is None else steep,
+                         STEEP_COST if steep > STEEP[0] else SHIFT_COST)  # fmt: skip
         want = across[path] + 0.5 * ACROSS_M - behind_m
+        missed = None
         if scan is not None:
             near = (np.arange(n)[:, None],
                     np.clip(path[:, None] + [-1, 0, 1], 0, len(across) - 1))  # fmt: skip
+            over = _over_the_walk(scan, sample, p, normal, across)
+            clear = np.where(over, 0.0, np.maximum(curb, PALE * pale) - PASSED * passed)
+            missed = np.where(clear.max(axis=1) > MISSED,
+                              across[clear.argmax(axis=1)] - (behind_m - CURB_TOP_M), np.nan)
             there = curb[near].max(axis=1) > CURB_SURE
             there |= pale[near].max(axis=1) > PALE_SURE
             if there.sum() * ALONG_M < 8.0 and (sure > 0.0).sum() * ALONG_M < 8.0:
@@ -211,7 +238,10 @@ def read_edges(
         move = as_laid(want, np.minimum(2.0 * near, 1.0) * sure, p, normal, ring.length / n,
                        home=np.nan_to_num(home), hold=hold)  # fmt: skip
         move[far > none_m] = 0.0
-        out.append(Edge(p, normal, seen, np.clip(move, -reach, reach), soft & ~known, grassy))
+        if missed is not None:
+            missed[np.isfinite(seen)] = np.nan
+        out.append(Edge(p, normal, seen, np.clip(move, -reach, reach), soft & ~known, grassy,
+                        missed, np.minimum(2.0 * near, 1.0)))  # fmt: skip
     return out
 
 
@@ -415,6 +445,28 @@ def _pale_edge(scan, sample, p, normal, across) -> np.ndarray:
     v = np.clip((rise - PALE_STEP[0]) / (PALE_STEP[1] - PALE_STEP[0]), 0.0, 1.0)
     side = np.pad(rise, ((0, 0), (1, 1)), constant_values=-np.inf)
     return v * ok * ((rise >= side[:, :-2]) & (rise > side[:, 2:]))
+
+
+def _over_the_walk(scan, sample, p, normal, across) -> np.ndarray:
+    """(N, K) the places beyond `p` with a strip of concrete or grass before them: a garden's
+    wall behind the sidewalk is no curb. (The stripes of a crosswalk are not that bright.)"""
+    inside = p[:, None] - normal[:, None] * np.linspace(*ROAD_IN_M, 6)[None, :, None]
+    at = p[:, None] + normal[:, None] * across[None, :, None]
+
+    def pale(look, least: float) -> np.ndarray:
+        road, light = look(inside), look(at)
+        if not np.isfinite(road).any():
+            return np.zeros(light.shape, bool)
+        know = np.isfinite(light)
+        light = _along(np.where(know, light, 0.0)) / np.maximum(_along(know.astype(float)), 1e-6)
+        return light > least * max(float(np.nanmedian(road)), 1e-3)
+
+    out = pale(scan.lights, WALK_LIGHT)
+    if sample is not None:  # (below a tree the laser is dim)
+        seen = lambda q: np.asarray(  # noqa: E731
+            sample(q.reshape(-1, 2)), float)[:, :3].mean(axis=1).reshape(q.shape[:2])
+        out |= pale(seen, WALK_SEEN)
+    return np.cumsum(out & (across > 0.0), axis=1) * ACROSS_M > WALK_WIDE_M
 
 
 def _alike_grid(sample, asphalt, centre, full_m: float, none_m: float) -> np.ndarray | None:

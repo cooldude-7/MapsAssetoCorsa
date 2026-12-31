@@ -2982,15 +2982,29 @@ def _until_it_fits(
     and at last without spurs and dents."""
     from driftmaps.geometry import outline_photo as op
 
-    now, moves = whole, 0
-    for k in range(times):
-        more, less = op.redrawn(now, edges)
-        now = _clean(_union([now, more]).difference(less))
-        moves += 1
-        moved = max((float(np.abs(e.move).max()) for e in edges), default=0.0)
-        if k == times - 1 or moved < op.AGAIN_M:
+    best = None
+    for steep in op.STEEP if times > 1 else (None,):
+        now = whole
+        if steep != op.STEEP[0] and best is not None:
+            edges = read(whole, steep=steep)
+        for k in range(times):
+            more, less = op.redrawn(now, edges)
+            now = _clean(_union([now, more]).difference(less))
+            moved = max((float(np.abs(e.move).max()) for e in edges), default=0.0)
+            if times == 1:
+                best = (0.0, now, more, less, 1)
+                break
+            # (moving on can also go too far: the time counts that fits best)
+            edges = read(now, steep=steep)
+            # (always by the same measure: a line that may go anywhere finds itself right)
+            wrong = sum(e.wrong for e in (edges if steep == op.STEEP[0] else read(now)))
+            if best is None or wrong < best[0] - op.BETTER_M2:
+                best = (wrong, now, more, less, k + 1)
+            if moved < op.AGAIN_M:
+                break
+        if best[0] < op.BETTER_M2:
             break
-        edges = read(now)
+    _, now, more, less, moves = best
     core = disc.buffer(-3.0)  # (at the disc's rim the roads are cut off)
     spurs, dents = op.notches(_road_and_islands(now, medians, disc))
     spurs, dents = ([p.buffer(0.02) for p in g if core.contains(p)] for g in (spurs, dents))

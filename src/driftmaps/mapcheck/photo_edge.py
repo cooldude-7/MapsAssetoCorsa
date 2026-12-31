@@ -36,6 +36,7 @@ CAR_M = 7.0  # ... and a car at the curb looks like a curb further in, for its o
 SEEN_LEAST = 0.4  # of the curb near an intersection
 THIN_M = 0.4
 GAP_M = 12.0
+STEADY_M = 0.5
 MOUTH_M, MOUTH_BESIDE_M = 14.0, 4.0  # a driveway's first metres, and its corners
 ISLAND_SHARE = 0.75  # of a real island has to be built
 ISLAND_M2, ISLAND_MOST_M2 = 4.0, 900.0
@@ -86,6 +87,14 @@ def _spots(e: Edge, near: np.ndarray) -> list[Stretch]:
             if length < RUN_M or (sign < 0 and length < CAR_M and off < -1.2):
                 continue
             out.append(Stretch(e.ring[g[len(g) // 2]], off, length))
+    # A clear edge that the reading could not follow so far off is no corner "not seen".
+    if e.missed is not None:
+        with np.errstate(invalid="ignore"):
+            wrong = near & (np.abs(e.missed) > OFF_M)
+        for g in runs(wrong):
+            off = float(np.median(e.missed[g]))
+            if len(g) * ALONG_M >= RUN_M and np.median(np.abs(e.missed[g] - off)) < STEADY_M:
+                out.append(Stretch(e.ring[g[len(g) // 2]], off, len(g) * ALONG_M))
     return out
 
 
@@ -105,6 +114,8 @@ def measure(
             at = shapely.contains_xy(driveways, *e.ring.T)
             with np.errstate(invalid="ignore"):
                 e.seen = np.where(at & (e.seen < 0.0), np.nan, e.seen)
+            if e.missed is not None:
+                e.missed = np.where(at, np.nan, e.missed)
         # Grass on the road is wrong also where nothing shows the right edge.
         e.seen = np.where(e.grassy & np.isnan(e.seen), GRASSY_M, e.seen)
         points.append(e.ring[near])
