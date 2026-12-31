@@ -821,3 +821,8 @@ def test_a_curb_beyond_a_parking_lane_is_the_edge_but_a_ditch_is_not():
     assert not _steady_beyond(np.full(len(s), np.nan), bare, s).any()
     bank = np.where((s > 60) & (s < 95), 2.4, np.nan)  # along a part of it like a curb
     assert not _steady_beyond(bank, bare, s).any()
+    # A curb at the edge line itself nearly all along: a street with curbs, also where it widens.
+    wide = np.where(s < 60, 3.0, np.where(s % 20 < 17, 0.2, np.nan))
+    assert _steady_beyond(np.where(bare, wide, np.nan), bare, s)[bare].all()
+    some = np.where(bare & (s % 20 < 8), 0.2, np.nan)  # (here and there: a flower bed)
+    assert not _steady_beyond(some, bare, s).any()
