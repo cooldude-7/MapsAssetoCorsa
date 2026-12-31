@@ -13,6 +13,7 @@ KINDS: dict[str, str] = {
     "surface_zfight": "Two road surfaces lie in each other and may flicker.",
     "curb_kink": "The curb at an intersection has a kink or a notch in it.",
     "curb_off_photo": "The curb at an intersection is not where the real one is.",
+    "street_off_curb": "The edge of this street is not where its real curb is.",
     "curb_not_seen": "The real curbs of this intersection are hidden, so they are a guess.",
     # Things in the way
     "building_on_road": "A building stands on the road.",

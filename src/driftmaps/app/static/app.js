@@ -4166,7 +4166,8 @@ function renderAhead(st) {
   const start = $("btn-ahead-start");
   start.hidden = running || (st.state === "done" && !missing);
   start.textContent = st.state === "none" ? `Download both towns (about ${Math.round(st.total_gb)} GB)`
-    : st.state === "done" ? "Try the rest again" : "Continue";
+    : st.state === "more" ? `Get the rest (about ${Math.round(st.total_gb)} GB)`
+      : st.state === "done" ? "Try the rest again" : "Continue";
   $("btn-ahead-stop").hidden = !running;
   $("ahead-progress").hidden = !running;
   $("ahead-bar").style.width = `${(Number(st.progress) || 0) * 100}%`;
@@ -4174,6 +4175,8 @@ function renderAhead(st) {
     : running ? `${st.done_gb} of ${st.total_gb} GB · ${aheadTimeLeft(st.minutes_left)}` : "";
   $("ahead-text").textContent = running
     ? "Keep the app open and the laptop plugged in with its lid open. Windows won't put it to sleep meanwhile. If you stop or close the app, click Continue later: nothing downloads twice."
+    : st.state === "more"
+      ? "Both towns are on this PC, but this version also uses the full laser scan of every road, to put curbs, islands and medians exactly where they are. Get that part too and new maps don't wait for it."
     : st.state === "done"
       ? `Photos, laser scans and heights of both towns are on this PC. New maps there no longer wait for them.${missing ? ` ${missing} pieces did not arrive; maps that need them download them.` : ""}`
       : "Most of the wait for a new map is downloading photos and laser scans. Get them once for both towns, for example overnight, and new maps there skip that wait.";

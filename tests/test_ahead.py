@@ -232,3 +232,14 @@ def test_api(tmp_path, monkeypatch):
         assert app._update_blocker() is None
     finally:
         app.close()
+
+
+def test_a_complete_download_of_an_older_app_offers_the_rest(tmp_path):
+    a = Pieces()
+    (tmp_path / "ahead.json").write_text('{"state": "done", "missing": 0, "date": "2026-12-01"}')
+    m = manager(tmp_path, a)
+    st = m.status()
+    assert st["state"] == "more" and 0 < st["total_gb"] < 20
+    assert not a.asked  # nothing starts by itself
+    m.start()
+    assert m.wait(10) and m.status()["state"] == "done"

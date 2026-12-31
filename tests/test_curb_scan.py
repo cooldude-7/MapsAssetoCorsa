@@ -144,3 +144,18 @@ def test_outline_onto_the_curb_past_a_median():
     x0, _, x1, _ = now.bounds
     face = 0.55 - 0.22  # the asphalt ends at the gutter
     assert abs(x0 + HALF - face) < 0.3 and abs(x1 - HALF + face) < 0.3
+
+
+def test_the_check_finds_a_street_off_its_curbs():
+    from driftmaps.mapcheck import street_edge
+
+    scan = curb_scan.CurbScan(Reader(street))
+    z = np.arange(0.0, 121.0, 5.0)
+    xz = np.stack([np.where(z < 60, 1.2, 0.0), z], axis=1)  # jumps aside halfway
+    p, off = street_edge.off_curbs(scan, xz, np.full(len(z), HALF - street_curbs.FACE_M))
+    free = np.abs(p[:, 1] - 60) > 6
+    found = [street_edge.stretches(off[:, k], free) for k in (0, 1)]
+    assert [len(f) for f in found] == [1, 1]
+    # Too far east (the left, heading south): the left curb is nearer, the right one further.
+    assert abs(found[0][0][1] + 1.2) < 0.2 and abs(found[1][0][1] - 1.2) < 0.2
+    assert all(p[f[0][0], 1] < 60 for f in found)

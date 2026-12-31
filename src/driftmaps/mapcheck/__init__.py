@@ -30,6 +30,7 @@ from driftmaps.mapcheck import (
     placement,
     signs,
     standing,
+    street_edge,
     surfaces,
 )
 from driftmaps.mapcheck.context import Ctx, Tris
@@ -53,6 +54,7 @@ CHECKS: dict[str, Check] = {
     "intersections": intersections.intersections,
     "edges": edges.edges,
     "curbs": photo_edge.photo_edge,
+    "streets": street_edge.street_edge,
     "lines": lines.lines,
     "in_buildings": placement.in_buildings,
     "lights_in_driveways": placement.lights_in_driveways,

@@ -6,7 +6,8 @@ a later build finds it whatever its route is. The area is `geo.town_area.near_ro
 the roads); each kind of data adds what a build reads beyond that:
 
 - photos: 0.2 m near the roads, 0.4 and 0.8 m to 150 m from them, 2.4 and 4.8 m to 1.5 km;
-- laser scans: octree level 3 to about 115 m from the roads, level 2 to about 200 m;
+- laser scans: octree level 3 to about 115 m from the roads, level 2 to about 200 m, and all
+  points on the roads and right beside them (the curbs);
 - heights: the ground to 1.5 km, treetops and roofs to about 200 m;
 - signs: Mapillary's map features and photo places.
 
@@ -35,6 +36,7 @@ import numpy as np
 import shapely
 
 from driftmaps.geo.town_area import AREA_NAME, near_roads
+from driftmaps.geometry.curb_scan import LEVEL as ALL_POINTS
 
 __all__ = ["AheadManager", "Item", "Lane", "height_lane", "lanes", "photo_lane", "scan_lane",
            "sign_lane", "stay_awake"]  # fmt: skip
@@ -45,8 +47,11 @@ CLOSE_M = 40.0  # for the scans; `near_roads` has 75 m in it already
 WIDE_M = 130.0
 FAR_M = 1500.0  # `TerrainOptions.far_m`
 PHOTO_MB = {0.2: 2.9, 0.4: 3.8, 0.8: 4.6, 2.4: 0.45, 4.8: 0.12}  # per block, measured
-SCAN_MB_KM2 = 55.0  # measured: 125 tiles, 4.5 GB
-TOTAL_GB = 30.0  # shown before the start
+ROADSIDE_M = 55.0  # so much of the 75 m in `near_roads` needs no curbs
+SCAN_MB_KM2 = 170.0  # measured: 55 of it is not by the roads
+TOTAL_GB = 40.0  # shown before the start
+CONTENT = 2  # 2: every point by the roads. What was complete before that lacks
+MORE_GB = 10.0  # ... this much
 HEIGHT_MB = 1.05  # a block of 512 x 512 heights
 SIGN_MB = 0.02
 SPARE_GB = 5.0  # disk space left alone
@@ -158,13 +163,15 @@ def scan_lane(cache_dir: Path, area: shapely.Geometry, stop: Callable[[], bool],
 
     near = shapely.transform(_grown(area, CLOSE_M), to_xz)
     wide = shapely.transform(_grown(area, WIDE_M), to_xz)
+    road = shapely.transform(area, to_xz).buffer(-ROADSIDE_M, quad_segs=2)
+    close = [] if road.is_empty else [(road, ALL_POINTS)]
 
     def item(tile, km2: float) -> Item:
-        mark = Path(cache_dir) / "lidar" / "copc" / tile.name / "ahead.done"
+        mark = Path(cache_dir) / "lidar" / "copc" / tile.name / f"ahead{CONTENT}.done"
 
         def get() -> None:
             rd.dead = ""
-            rd.download(tile, [(wide, 2), (near, 3)], stop)
+            rd.download(tile, [(wide, 2), (near, 3), *close], stop)
             if not stop():
                 mark.parent.mkdir(parents=True, exist_ok=True)
                 mark.write_bytes(b"")
@@ -323,7 +330,8 @@ class AheadManager:
         with contextlib.suppress(OSError):
             self._file.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._file.with_suffix(".tmp")
-            data = {"state": state, "missing": missing, "date": time.strftime("%Y-%m-%d")}
+            data = {"state": state, "missing": missing, "date": time.strftime("%Y-%m-%d"),
+                    "content": CONTENT}  # fmt: skip
             tmp.write_text(json.dumps(data), encoding="utf-8")
             tmp.replace(self._file)
 
@@ -332,7 +340,8 @@ class AheadManager:
             return self._thread is not None and self._thread.is_alive()
 
     def status(self) -> dict:
-        """`state`: none | running | waiting (a map is being built) | stopped | done | error."""
+        """`state`: none | running | waiting (a map is being built) | stopped | done | more (it
+        was complete, a newer app wants more) | error."""
         saved, running = self._saved(), self.busy()
         out = {"area": AREA_NAME, "state": saved.get("state", "none"),
                "missing": saved.get("missing", 0), "date": saved.get("date"), "error": "",
@@ -350,6 +359,8 @@ class AheadManager:
             out.update(state="error", error=self._error)
         elif out["state"] == "running":  # the app was closed meanwhile
             out["state"] = "stopped"
+        elif out["state"] == "done" and saved.get("content", 1) < CONTENT:
+            out.update(state="more", total_gb=MORE_GB)
         return out
 
     @staticmethod
