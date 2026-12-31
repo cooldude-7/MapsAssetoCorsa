@@ -189,7 +189,7 @@ def test_corners_built_out_between_intersections_are_followed():
     corner = SimpleNamespace(node=1, xz=np.zeros(2), fillets=shapely.Polygon())
     carriage = [built]
     over, _ = _photo_outline(
-        [crossing], [corner], {1}, [SimpleNamespace(paved=True)], carriage,
+        [crossing], [corner], {1}, [SimpleNamespace(paved=True, highway="service")], carriage,
         np.zeros(0, object), None, curb_scan.CurbScan(Narrowed()), between=places,
     )  # fmt: skip
     assert over.is_empty

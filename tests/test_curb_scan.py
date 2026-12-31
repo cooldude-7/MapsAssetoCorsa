@@ -503,3 +503,34 @@ def test_a_road_ends_at_the_grass_also_in_the_shade_of_trees():
     want = np.full(len(z), 7.3)
     got = street_curbs.read_curbs(scan, p, left, want, want, green)
     assert np.isnan(got.right[middle]).all() and np.isfinite(got.left[middle]).mean() > 0.9
+
+
+def test_no_corner_squeezes_a_street_for_a_few_metres():
+    """In the shade a lip crosses half the side street, where its own curb is flush: the corner
+    went out to it, and left a gap that no car gets through."""
+    from driftmaps.geometry import outline_photo
+
+    cross = shapely.box(-60, -4, 60, 4).union(shapely.box(-3.2, -4, 3.2, 60))
+    real = cross.buffer(5.0).buffer(-5.0).intersection(shapely.box(-50, -50, 50, 50))
+    turn = np.linspace(-0.5, 0.5, 40) * np.pi
+    lip = shapely.Polygon(np.stack([3.6 * np.cos(turn) - 3.2, 6.0 * np.sin(turn) + 16.0], axis=1))
+    shapely.prepare([real, lip])
+
+    def ground(x, z):
+        flush = (x < 0.0) & (np.abs(z - 16.0) < 10.0)
+        curb = ~shapely.contains_xy(real, x, z) & ~flush
+        return 0.01 * x + CURB * (curb | shapely.contains_xy(lip, x, z))
+
+    patch = curb_scan.CurbScan(Reader(ground, lambda x, z: 0 * x + DARK)).patch((0.0, 0.0), 45.0)
+    disc = shapely.Point(0, 0).buffer(50.0)
+    lanes = outline_photo.middles([(np.array([[0.0, 0.0], [0.0, 60.0]]), np.full(2, 3.2))], disc)
+    slim = {}
+    for name, keep in (("before", None), ("after", lanes)):
+        read = partial(read_edges, None, centre=(0, 0), behind_m=0.52, full_m=24.0, none_m=36.0,
+                       scan=patch, first=real, lanes=keep)  # fmt: skip
+        more, less = _until_it_fits(real, read(real), disc, read, outline_photo.TIMES)
+        now = real.union(more).difference(less)
+        across = shapely.LineString([(-4.0, 16.0), (4.0, 16.0)])
+        slim[name] = now.intersection(across).length
+    assert slim["before"] < 4.5
+    assert slim["after"] > 6.4 - outline_photo.LANE_IN_M[0]

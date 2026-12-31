@@ -15,7 +15,7 @@ from itertools import product
 
 import numpy as np
 import shapely
-from scipy.ndimage import maximum_filter1d, median_filter, uniform_filter1d
+from scipy.ndimage import binary_opening, maximum_filter1d, median_filter, uniform_filter1d
 
 from driftmaps.geometry.clip import only_areas
 from driftmaps.geometry.corner_photo import like_road_here
@@ -67,6 +67,7 @@ STEEP, STEEP_COST = (2, 4), 0.06
 MISSED = 0.4
 LOST_M, GRASS_AHEAD_M = 3.0, 0.9
 WALK_LIGHT, WALK_SEEN, WALK_WIDE_M = 1.3, 1.2, 0.75
+LANE_HALF_M, LANE_IN_M, LANE_LONG_M = (4.0, 5.0), (1.3, 3.5), 12.0
 OPEN_M = 9.0  # an edge with more road this close behind it is a median's
 
 
@@ -91,6 +92,26 @@ class Edge:
             off = np.where(np.isfinite(self.seen), off, np.nan_to_num(self.missed))
         off = np.clip(np.abs(off) - WRONG_M[0], 0.0, WRONG_M[1])
         return float((off * self.near).sum()) * ALONG_M
+
+
+def middles(streets, disc: shapely.Geometry) -> shapely.Geometry | None:
+    """The part of the `streets` ((N, 2) their middle, (N,) half width) within `disc` that is
+    road whatever the corners do. A wide one may have parking bays, which end at a corner."""
+    out = []
+    for xz, half in streets:
+        line = shapely.LineString(xz)
+        if not line.intersects(disc):
+            continue
+        near = shapely.dwithin(shapely.points(xz), disc, 0.0)
+        half = float(np.median(np.asarray(half)[near] if near.any() else half))
+        in_m = np.interp(half, LANE_HALF_M, LANE_IN_M)
+        if half - in_m > 0.5:
+            out.append(line.intersection(disc).buffer(half - in_m, cap_style="flat"))
+    if not out:
+        return None
+    lanes = shapely.union_all(out)
+    shapely.prepare(lanes)
+    return lanes
 
 
 def _normals(p: np.ndarray, poly: shapely.Polygon) -> np.ndarray:
@@ -144,7 +165,7 @@ def read_edges(
     sample: Callable[[np.ndarray], np.ndarray] | None, asphalt: shapely.Geometry, centre,
     behind_m: float, full_m: float = FULL_M, none_m: float = NONE_M, scan: Patch | None = None,
     first: shapely.Geometry | None = None, verges: shapely.Geometry | None = None,
-    steep: int = 2,
+    steep: int = 2, lanes: shapely.Geometry | None = None,
 ) -> list[Edge]:  # fmt: skip
     """The outer edges of the `asphalt` round `centre` and how far each has to move.
     `behind_m`: gutter and curb, which the photo's edge includes and the asphalt does not.
@@ -152,7 +173,8 @@ def read_edges(
     `first`: the asphalt before it was moved at all; where nothing is seen its edge counts.
     `scan`: the laser's ground there; its curbs count, the photo helps where it has none.
     `verges`: where edges without a curb were seen along the road; built from that, they stay.
-    `steep`: how fast the real edge may leave the built one (`best_path`), with a `scan`."""
+    `steep`: how fast the real edge may leave the built one (`best_path`), with a `scan`.
+    `lanes`: the middle of the streets (`middles`), which no curb crosses for a few metres."""
     centre = np.asarray(centre, float)
     alike = _alike_grid(sample, asphalt, centre, full_m, none_m) if sample is not None else None
     if alike is None and scan is None:
@@ -242,6 +264,15 @@ def read_edges(
             want, seen = (np.where(lost, back, v) for v in (want, seen))
             sure, soft = np.where(lost, 1.0, sure), soft | lost
         home = np.zeros(n) if first is None else _back_home(p, normal, first, 2 * reach)
+        if lanes is not None:  # (the far curb, or a gutter, taken for this one's)
+            to = p + normal * np.minimum(np.nan_to_num(seen), 0.0)[:, None]
+            on = shapely.contains_xy(lanes, *to.T) & ~shut & ~lost
+            on &= ~binary_opening(on, np.ones(int(LANE_LONG_M / ALONG_M), bool))
+            seen[on] = np.nan
+            want = np.where(on, np.nan_to_num(home), want)
+            sure = np.where(on, np.isfinite(home).astype(float), sure)
+            if missed is not None:
+                missed[on] = np.nan
         near = np.clip((none_m - far) / (none_m - full_m), 0.0, 1.0)
         free = lost | (np.isfinite(seen) & (sure > SOFT))  # (a curb that is seen needs no hold)
         hold = np.where(free, 0.0, np.where(np.isfinite(home), HOLD, 0.0))
