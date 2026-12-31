@@ -1551,7 +1551,13 @@ def _edge_lines(lines: list[PaintLine], fit: RoadFit) -> list[PaintLine]:
         keep = keep[:-1] & keep[1:]
         for p in lines:
             if p.colour == "white":
-                near = sign * (off - p.offset) < 0.6 * LANE_MIN_M
+                room = sign * (off - p.offset)
+                near = room < 0.6 * LANE_MIN_M
+                for y in lines:  # (in the middle of a lane: a tyre mark)
+                    if y.colour == "yellow":
+                        there = np.append(y.keep, y.keep[-1:])
+                        half = np.abs(p.offset - y.offset) < LANE_MIN_M
+                        near |= there & half & (room < LANE_MIN_M)
                 p.keep = p.keep & ~(keep & near[:-1])
         out.append(PaintLine("white", off, EDGE_WIDTH_M, keep, "edge"))
     return out

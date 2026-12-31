@@ -790,3 +790,21 @@ def test_a_town_road_without_curbs_ends_at_its_edge_lines():
     for p in white:
         assert p.role == "edge" and p.keep[10:-10].all()
         assert np.abs(np.abs(p.offset[mid]) - 3.33).max() < 0.25
+
+
+def test_a_dashed_line_that_swings_aside_is_not_followed_along_a_crack():
+    """The lane line moves over for a turn lane; where it began to, a crack goes straight on."""
+    rows, px = strip()
+    at = -0.012 * np.maximum(rows - 120.0, 0.0) - 0.45 * np.clip((rows - 120.0) / 10.0, 0, 1)
+    off = offsets()
+    on = (rows % 6.0) < 3.0
+    crack = (np.abs(off - 0.1) < 0.12) & (rows > 118.0)[:, None] & (rows < 175.0)[:, None]
+    px[crack] += 11.0
+    line = (np.abs(off[None, :] - at[:, None]) < 0.09) & on[:, None] & (rows < 200.0)[:, None]
+    px[line] = (190, 190, 190, 190)
+    read = read_strip(rows, px)
+    mine = [t for t in read.tracks if t.colour == "white" and np.nanmax(np.abs(t.offset)) < 3]
+    long = max(mine, key=lambda t: len(t.rows))
+    k = (rows > 20) & (rows < 190)
+    assert np.nanmax(np.abs(long.offset[k] - at[k])) < 0.3 and np.isfinite(long.offset[k]).all()
+    assert (long.style[k] == 2).mean() > 0.9

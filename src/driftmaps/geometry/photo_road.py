@@ -48,6 +48,7 @@ LINK_M = 0.35  # a line moves at most this far from one node row to the next
 NODE_M = 2.0  # one node row every 2 m
 MIN_TRACK_M = 14.0
 
+FORK_M, FORK_LONG_M, FORK_SURE = 0.6, 12.0, 1.4
 WEAR_M, WORN = 40.0, 0.4  # paint is told by the line's look within so far, if at least so good
 HOLE_M = 10.5  # a longer stretch without paint is no dash's gap
 
@@ -195,7 +196,7 @@ def read_strip(rows: np.ndarray, px: np.ndarray) -> RoadRead:
     for t in tracks:
         t.width_m = _fwhm(yel, t, off)
     white = _erase(white, tracks, off)
-    tracks += _tracks(white, "white", rows, off, WHITE_MIN, seen)
+    tracks += _unforked(_tracks(white, "white", rows, off, WHITE_MIN, seen), white, rows, off)
     read = RoadRead(rows, e_l, e_r, seen, tracks, c_l, c_r)
     read.green = green
     lane = np.abs(off) <= 3.2
@@ -422,6 +423,43 @@ def _tracks(
         tr = _follow(t, r, colour, rows, node, off, seen)
         if tr is not None:
             out.append(tr)
+    return out
+
+
+def _unforked(tracks: list[Track], r: np.ndarray, rows, off) -> list[Track]:
+    """A line that swings aside is followed straight on along a crack or a tyre mark, and the
+    line itself becomes a second track that begins beside it: put together again."""
+
+    def look(t: Track, i: np.ndarray) -> float:
+        j = np.clip(np.round((t.offset[i] - off[0]) / COL_M).astype(int), 1, len(off) - 2)
+        return float(np.percentile(np.max([r[i, j + d] for d in (-1, 0, 1)], axis=0), 85))
+
+    least = int(FORK_LONG_M / ROW_M)
+    out = list(tracks)
+    for b in sorted(tracks, key=lambda t: t.rows[0]):
+        for a in out:
+            if a is b or not any(b is t for t in out):
+                continue
+            both = np.flatnonzero(np.isfinite(a.offset) & np.isfinite(b.offset))
+            if len(both) < least:
+                continue
+            for start in (True, False):  # b begins beside a, or ends there
+                k = both[0] if start else both[-1]
+                own = b.rows[0] if start else b.rows[-1]
+                rest = a.rows[a.rows < k] if start else a.rows[a.rows > k]
+                if k != own or len(rest) < least or abs(a.offset[k] - b.offset[k]) > FORK_M:
+                    continue
+                false = look(a, both)
+                if min(look(b, both), look(a, rest)) < FORK_SURE * false:
+                    continue
+                for name in ("offset", "paint", "style"):
+                    v = getattr(b, name).copy()
+                    v[rest] = getattr(a, name)[rest]
+                    setattr(b, name, v)
+                b.height = max(a.height, b.height)
+                b.dash = _dash(b, rows)
+                out = [t for t in out if t is not a]
+                break
     return out
 
 
