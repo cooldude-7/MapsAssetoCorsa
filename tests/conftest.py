@@ -80,3 +80,11 @@ def _no_lidar_network(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRe
 
     monkeypatch.setattr(lidar, "_open", blocked)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _errors_are_seen(monkeypatch: pytest.MonkeyPatch):
+    """A step that only leaves something out of the map when it fails, fails the test."""
+    from driftmaps import build
+
+    monkeypatch.setattr(build, "EXTRAS_MAY_FAIL", False)

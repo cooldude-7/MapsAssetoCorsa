@@ -91,6 +91,7 @@ import urllib.error
 import warnings
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -3226,6 +3227,21 @@ def _places_osm(geo: TrackGeometry, options: BuildOptions) -> Places | None:
         return None
 
 
+EXTRAS_MAY_FAIL = True  # the tests switch it off, to see the errors
+
+
+@contextmanager
+def _extra(what: str):
+    """An error in here leaves `what` out, never the whole map: without it, it is still a map."""
+    try:
+        yield
+    except Exception as e:
+        if not EXTRAS_MAY_FAIL:
+            raise
+        log.exception(what)
+        warnings.warn(f"{what} left out ({_short(e)})", stacklevel=4)
+
+
 def _water_plan(geo: TrackGeometry, options: BuildOptions, height_fn, aerial,
                 places: Places | None) -> WaterPlan:  # fmt: skip
     """Where the water near the route is and how high it stands (`geometry.water`; failing
@@ -4454,7 +4470,9 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             ground_args = area.terrain(net, roads.left_outer, roads.right_outer, terrain_fn)
         # Hook: water (geometry.water): where it is and how high, before anything is placed.
         places_osm = _places_osm(geo, options)
-        water = _water_plan(geo, options, terrain_fn, aerial, places_osm)
+        water = WaterPlan()
+        with _extra("water"):
+            water = _water_plan(geo, options, terrain_fn, aerial, places_osm)
         over_water: list[WaterDeck] = []
         if area is not None and len(water):  # free roam: bridges open underneath
             over_water = water_decks(net, water, area.network.low_bridges)
@@ -4470,12 +4488,15 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         wall_corridor, lot_ids = corridor, frozenset()
         lot_plan: plaza.PlazaPlan | None = None  # hook: geometry.plazas
         if places_osm is not None and options.place_options.drivable_lots:
-            lot_plan = _plaza_plan(geo, places_osm, osm_net, net, corridor, options, area,
+            with _extra("plaza entrances and lanes"):
+                plan = _plaza_plan(geo, places_osm, osm_net, net, corridor, options, area,
                                    near_model.centre[:, [0, 2]])  # fmt: skip
+                terrain = plaza.ease_ground(terrain, plan)
+                lot_plan = plan
             wall_corridor, lot_ids = drivable_corridor(
-                places_osm, geo.projection, corridor, lot_plan.zone
-            )
-            terrain = plaza.ease_ground(terrain, lot_plan)
+                places_osm, geo.projection, corridor,
+                lot_plan.zone if lot_plan is not None else shapely.Polygon(),
+            )  # fmt: skip
         if area is not None:  # free roam: only ground a car can reach is physical
             area.reach(terrain, wall_corridor)
         lines = wall_lines(wall_corridor, fine_zone=fine_zone)
@@ -4607,13 +4628,21 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 lambda n, of: progress(f"{step} (photo {n + 1} of {of})", 0.66 + 0.01 * n / of),
                 lots=lot_plan,
             )  # fmt: skip
-        progress("Mooring boats", 0.67)  # hook: geometry.harbour
-        sc.harbour = _harbour(geo, sc, ground, aerial, wall_corridor, options, track_id)
+        if sc.marks is not None:  # geometry.landmarks
+            progress("Laying railway tracks, raising towers and steeples", 0.67)
+            with _extra("railways and landmarks"):
+                _landmarks(geo, terrain, ground, item_ground, centres[:, [0, 2]], canopy, aerial,
+                           places_osm, sc)  # fmt: skip
+        progress("Mooring boats", 0.671)  # hook: geometry.harbour
+        with _extra("docks and boats"):
+            sc.harbour = _harbour(geo, sc, ground, aerial, wall_corridor, options, track_id)
         if options.places:
-            progress("Laying paths and parks", 0.665)
-            sc.open_ground = _open_ground(geo, terrain, ground, aerial, wall_corridor, options, sc)
+            progress("Laying paths and parks", 0.673)
+            with _extra("paths and parks"):
+                sc.open_ground = _open_ground(geo, terrain, ground, aerial, wall_corridor, options,
+                                              sc)  # fmt: skip
         if options.parked_cars and net is not None:  # hook: geometry.parked_cars
-            progress("Parking cars", 0.67)
+            progress("Parking cars", 0.675)
             sc.parked = parked_cars.for_build(
                 geo, sc, ground, wall_corridor, track_id,
                 walks=[*roads.urban.get("sidewalk", ()), *roads.urban.get("path", ())],
@@ -4624,14 +4653,6 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if sc.details is not None:  # detailed models (geometry.detail)
             progress("Adding fences and street objects", 0.68)
             _detail_street(geo, sc, roads)
-        if sc.marks is not None:  # geometry.landmarks
-            progress("Laying railway tracks, raising towers and steeples", 0.685)
-            try:
-                _landmarks(geo, terrain, ground, item_ground, centres[:, [0, 2]], canopy, aerial,
-                           places_osm, sc)  # fmt: skip
-            except Exception as e:  # noqa: BLE001 - a map without them is still a map
-                log.exception("landmarks")
-                warnings.warn(f"railways and landmarks left out ({_short(e)})", stacklevel=2)
         if sc.roadside is not None:  # geometry.roadside
             progress("Putting up fences", 0.69)
             _roadside_fences(geo, net, aerial, lidar, item_ground, options, sc)
@@ -4643,7 +4664,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 _trees(geo, lidar.tree_canopy(canopy), options, track_id, sc, lidar.crowns(),
                        lidar, objects, item_ground)  # fmt: skip
         if sc.open_ground is not None:
-            _on_the_pavement(geo, net, roads, ground, options, sc)
+            with _extra("benches and street tree openings"):
+                _on_the_pavement(geo, net, roads, ground, options, sc)
         if sc.parked is not None:  # no car under a tree trunk or through a fence
             fenced = sc.roadside.plan.fence_area() if sc.roadside is not None else ()
             if sc.harbour is not None:  # nor where a boat stands
