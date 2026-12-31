@@ -2855,8 +2855,11 @@ def _until_it_fits(
     spurs, dents = op.notches(_road_and_islands(now, medians, disc))
     spurs, dents = ([p.buffer(0.02) for p in g if core.contains(p)] for g in (spurs, dents))
     if moves == 1:  # (what was cut and added, not the difference: that has hairs)
-        more, less = _union([more, *dents]), less.difference(_union(dents))
-        return _clean(more.difference(_union(spurs))), _clean(_union([less, *spurs]))
+        if dents:
+            more, less = _clean(_union([more, *dents])), _clean(less.difference(_union(dents)))
+        if spurs:
+            more, less = _clean(more.difference(_union(spurs))), _clean(_union([less, *spurs]))
+        return more, less
     now = _clean(_union([now, *dents]).difference(_union(spurs)))
     hair = 0.5 * op.HAIR_M
     return tuple(_clean(a.difference(b).buffer(-hair).buffer(1.2 * hair))

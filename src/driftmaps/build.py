@@ -230,6 +230,7 @@ from driftmaps.geo.overpass import (
 )
 from driftmaps.geo.places import Places, PlacesUnavailable, fetch_places  # recognized places
 from driftmaps.geo.plaza_osm import fetch_plaza_things  # hook: geometry.plazas
+from driftmaps.geo.private_roads import open_streets
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.roadside_osm import RoadsideOsm, fetch_roadside_osm
 from driftmaps.geo.router import Continuation, Route, route_continuations, route_text
@@ -4474,6 +4475,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         osm_net = None
         if options.network or (options.real_run_ends and not route.closed):
             osm_net = _fetch_network(route, options)
+            if osm_net is not None:
+                osm_net = dataclasses.replace(osm_net, ways=open_streets(osm_net.ways))
         if osm_net is not None and options.area is None:  # (an area plan did it already)
             osm_net = dataclasses.replace(osm_net, ways=paved_streets(
                 osm_net.ways, route.polyline(step_m=5.0).lonlat,

@@ -25,6 +25,7 @@ import numpy as np
 import shapely
 
 from driftmaps.geo.overpass import NetworkData, OsmData, Way, fetch_network, paved_within
+from driftmaps.geo.private_roads import open_streets
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.router import Continuation, Route, bridges_along, route_from_path
 from driftmaps.geo.splits import close_splits
@@ -788,6 +789,7 @@ def plan_area(
     def closed(tags: Mapping[str, str]) -> bool:
         return tags.get("access") in ("private", "no") and tags.get("highway") == "service"
 
+    osm = replace(osm, ways=open_streets(osm.ways))
     osm = replace(osm, ways=paved_within(osm.ways, shapely.box(*-half, *half), proj))
     osm, _ = close_splits(osm, proj)
     ways = []

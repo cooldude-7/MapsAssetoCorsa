@@ -67,7 +67,8 @@ __all__ = ["FIT_CLASSES", "PhotoRoads", "RoadFit", "apply_layout", "fit_road", "
            "merge_lines"]  # fmt: skip
 
 FIT_CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassified"})
-SMALL_CLASSES = frozenset({"residential", "living_street"})  # by the laser scan's curbs alone
+# By the laser scan's curbs alone:
+SMALL_CLASSES = frozenset({"residential", "living_street", "service"})
 SMALL_SEEN_M = 6.0
 BAY_M = 16.0  # a street that is wider for less than this has an entrance there
 ENTRANCE_M = 0.8  # ... that is at least so much deeper
