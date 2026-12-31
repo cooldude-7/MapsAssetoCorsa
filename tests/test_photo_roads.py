@@ -753,3 +753,40 @@ def test_a_turn_lane_beside_a_curb_under_trees():
     px[:, off < -4.9] = GRASS
     got = fit(px)
     assert (got.half - got.shift)[s < 180].max() < 5.6
+
+
+DIRT = (150, 143, 130, 150)
+
+
+def test_a_town_road_without_curbs_ends_at_its_edge_lines():
+    """Worn edge lines, pale dirt of a changing width beyond, then a sidewalk: the road has its
+    lanes' width all along, and its edge lines are whole."""
+
+    def paint(x, z):
+        far = np.abs(z)
+        out = np.empty((len(x), 4))
+        out[:] = GRASS
+        out[far < 7.6] = CONCRETE
+        out[far < 6.1 + 0.5 * np.sin(x / 9.0)] = DIRT
+        out[far < 3.45] = ASPHALT
+        worn = (np.floor(x / 2.0) * 7919) % 5 < 2
+        out[(np.abs(far - 3.33) < 0.07) & worn] = WHITE
+        out[far < 0.1] = YELLOW
+        return out
+
+    s = np.arange(0.0, LENGTH_M, 2.0)
+    n = len(s)
+    xz, left = np.stack([s, 0.0 * s], axis=1), np.tile([0.0, -1.0], (n, 1))
+    ground = Ground(paint)
+    ground.prefetch = lambda *a: None
+    fit = PhotoRoads(ground).read(s, xz, left, np.full(n, 5.2), np.ones(n, bool),
+                                  np.zeros(n, int), np.ones(n, bool),
+                                  ["secondary"] * n)  # fmt: skip
+    mid = slice(10, -10)
+    assert np.abs(fit.half[mid] - 3.7).max() < 0.25 and np.ptp(fit.half[mid]) < 0.1
+    assert fit.bare_left[mid].mean() > 0.9 and fit.bare_right[mid].mean() > 0.9
+    white = [p for p in merge_lines([], fit) if p.colour == "white" and p.keep[10:-10].any()]
+    assert sorted(np.sign(p.offset[n // 2]) for p in white) == [-1, 1]
+    for p in white:
+        assert p.role == "edge" and p.keep[10:-10].all()
+        assert np.abs(np.abs(p.offset[mid]) - 3.33).max() < 0.25

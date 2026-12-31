@@ -21,6 +21,7 @@ RUN_M = 12.0  # shorter ones are a bay or a widened mouth, that a street of a wi
 PINCH_M = 0.6
 PINCH_REACH_M = 60.0  # what is wider or narrower for longer than this is a lane more or less
 PINCH_LEAST_M = 3.0
+CUT_M = 14.0
 BESIDE_M = 6.0  # another street this near the edge is open to this one
 CURVE_MOST_M, CURVE_LEAST = 15.0, 0.01  # (metres narrower from row to row)
 MOUTH_M = 14.0  # from a junction beyond the street's edge: its corners widen the asphalt
@@ -188,6 +189,7 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
         # Nor beside another street: the other half of a divided road, open to it at a gap.
         for k, q in enumerate(others.query_ball_point(p, float(h.max()) + BESIDE_M)):
             mouth[k] |= bool((whose[q] != own).any())
+        mouth |= (r < CUT_M) | (r > r[-1] - CUT_M)  # (where the map ends, half a corner)
         mouth = _to_the_curve(mouth, built)
         width = np.where(mouth | np.isnan(built), 2.0 * h, built)
         found = pinches(width, np.zeros(len(p), bool))

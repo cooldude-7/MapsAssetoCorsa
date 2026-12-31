@@ -2690,6 +2690,7 @@ ROUTE_CUT_LIFT_M = 0.012  # the gutter over the route's asphalt
 CURB_BACK_M = 0.55  # gutter and curb, between the asphalt and what the photo shows as the edge
 PHOTO_CORNER_M2 = 1.5  # smaller fills are seams, not corners
 ISLAND_MOST_M2 = 900.0  # a bigger hole in the pavement is a block, not an island
+JOG_M, JOG_MOST_M2 = 6.0, 4.0
 SCAN_ISLAND_LEAST_M2 = 2.0
 PHOTO_CORNER_KINDS = ("signal", "all_way", "stop", "yield")
 
@@ -2902,6 +2903,21 @@ def _road_and_islands(road, medians, disc) -> shapely.Geometry:
     ])  # fmt: skip
 
 
+def _without_jog(p: shapely.Polygon, disc: shapely.Geometry) -> shapely.Polygon:
+    """A median that leaves the `disc`, inside which it is drawn as scanned, without the step in
+    its sides there: they go straight from `JOG_M` before to `JOG_M` after."""
+    at = shapely.get_coordinates(p.exterior.intersection(disc.boundary))
+    if not len(at):
+        return p
+    ring = np.asarray(shapely.segmentize(p.exterior, 1.0).coords)[:-1]
+    keep = cKDTree(at).query(ring)[0] > JOG_M
+    if keep.sum() < 4:
+        return p
+    q = shapely.Polygon(ring[keep], p.interiors).buffer(0)
+    fine = q.geom_type == "Polygon" and q.symmetric_difference(p).area < JOG_MOST_M2 * len(at)
+    return shapely.simplify(q, 0.02) if fine else p
+
+
 def _islands_as_scanned(medians, stand, own, lanes, ground) -> list[tuple[shapely.Polygon, str]]:
     """The raised `medians` with those near the intersections as the laser scan has them
     (`stand`: the disc of each and what stands there): moved, added, and taken away where the
@@ -2924,7 +2940,8 @@ def _islands_as_scanned(medians, stand, own, lanes, ground) -> list[tuple[shapel
             reach = disc.union(rest.buffer(1.0)) if not rest.is_empty else None
             now = [m if reach is None else m.intersection(reach) for m in mine]
             whole = _union([rest, *now]).buffer(0.4).buffer(-0.8).buffer(0.4)
-            after += [(q, k) for q in _polygons(whole, 0.05) if q.area >= SCAN_ISLAND_LEAST_M2]
+            after += [(_without_jog(q, disc), k) for q in _polygons(whole, 0.05)
+                      if q.area >= SCAN_ISLAND_LEAST_M2]  # fmt: skip
         have = _union([p for p, _ in after]).buffer(0.3)
         after += [(q, kind_of(q, lanes, ground)) for q in found if not q.intersects(have)]
         raised = after
