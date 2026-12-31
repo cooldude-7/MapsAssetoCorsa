@@ -677,3 +677,63 @@ def _stop_bar(lum: np.ndarray) -> tuple[float, int]:
     i = int(np.flatnonzero(row >= 0.7 * top)[0])
     i += int(np.argmax(row[i : i + 6]))
     return float(row[i]), i
+
+
+BRICK_SLOPES = np.arange(-14, 15) * 0.05
+BRICK_WIDE = (26, 32, 38)  # rows: a crosswalk of brick or coloured, printed asphalt
+BRICK_MIN = 0.02  # this much redder than the road before and behind it (0-1) ...
+BRICK_PART = 0.4  # ... and by this share of that in most fifths of the road
+
+
+@dataclass
+class Brick:
+    """A crosswalk of brick or red paving: its middle (a row at the middle column), rows per
+    column it leans, rows it is wide, the pavement's colour (sRGB, 0-255) and its strength."""
+
+    row: float
+    slope: float
+    wide: float
+    colour: tuple[float, float, float]
+    score: float
+    parts: float
+
+
+def read_brick(px: np.ndarray) -> Brick | None:
+    """The red band across a street in a strip `px` (T, L, 3+) as for `read_mouth`."""
+    t, w = px.shape[:2]
+    if t < 90 or w < 32 or np.isfinite(px[..., 0]).mean() < 0.9:
+        return None
+    f = np.nan_to_num(px[..., :3]) / 255.0
+    red = f[..., 0] - 0.5 * (f[..., 1] + f[..., 2])
+    red = np.clip(red - np.median(red), -0.06, 0.09)
+    c, mid = np.arange(w), (w - 1) / 2.0
+    fifth = np.array_split(c, 5)
+    best = (-1.0, 0, 0.0, 0)
+    for slope in BRICK_SLOPES:
+        i = np.arange(t)[:, None] + np.round(slope * (c - mid)).astype(int)
+        g = red[np.clip(i, 0, t - 1), c[None, :]]
+        g = np.where((i >= 0) & (i < t), g, np.nan)
+        whole = np.isfinite(g).mean(axis=1) > 0.6
+        cum = np.concatenate([[0.0], np.cumsum(np.nan_to_num(np.nanmean(
+            np.where(whole[:, None], g, 0.0), axis=1)))])  # fmt: skip
+        for wide in BRICK_WIDE:
+            n = 10
+            k = np.arange(n + 3, t - wide - n - 3)
+            inner = (cum[k + wide] - cum[k]) / wide
+            before = (cum[k - 3] - cum[k - 3 - n]) / n
+            after = (cum[k + wide + 3 + n] - cum[k + wide + 3]) / n
+            v = inner - np.maximum(before, after)
+            v[~(whole[k - 3] & whole[k + wide + 3])] = -1.0
+            j = int(np.argmax(v))
+            if v[j] > best[0]:
+                best = (float(v[j]), int(k[j]), float(slope), wide)
+    score, k, slope, wide = best
+    if score < 0.5 * BRICK_MIN:
+        return None
+    i = np.clip(np.arange(-13, wide + 13)[:, None] + k
+                + np.round(slope * (c - mid)).astype(int), 0, t - 1)  # fmt: skip
+    g = red[i, c[None, :]]
+    part = [g[13:-13, q].mean() - max(g[:10, q].mean(), g[-10:, q].mean()) for q in fifth]
+    colour = np.median(f[i, c[None, :]][16:-16].reshape(-1, 3), axis=0) * 255.0
+    return Brick(k + wide / 2.0, slope, float(wide), tuple(colour.tolist()), score,
+                 float((np.array(part) > BRICK_PART * score).mean()))  # fmt: skip

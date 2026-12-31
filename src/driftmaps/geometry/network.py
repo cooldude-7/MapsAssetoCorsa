@@ -1752,6 +1752,9 @@ def build_network(
         _photo_corners(net.intersections, junctions, sides, carriage, asphalt_q[~hidden_seg],
                        photo_roads.pixels)  # fmt: skip
     _even_sides(net.intersections, junctions, sides, carriage, asphalt_q[~hidden_seg])
+    if photo_roads is not None:
+        _photo_outline(net.intersections, junctions, {j.node for j in curbed_corners}, sides,
+                       carriage, asphalt_q[~hidden_seg], photo_roads.pixels)  # fmt: skip
     medians, nose_fill = _cut_noses(medians, net.intersections)
     if refuges:
         near = _union([ix.refuge_cut(a) for x in net.intersections for a in x.arms])
@@ -2600,6 +2603,7 @@ def _slits(
     return _union(out)
 
 
+CURB_BACK_M = 0.55  # gutter and curb, between the asphalt and what the photo shows as the edge
 PHOTO_CORNER_M2 = 1.5  # smaller fills are seams, not corners
 PHOTO_CORNER_KINDS = ("signal", "all_way", "stop", "yield")
 
@@ -2682,6 +2686,48 @@ def _even_sides(
             if gap:
                 j = min(mine, key=lambda j: float(np.hypot(*(np.asarray(j.xz) - line.mean(0)))))
                 j.fillets = _clean(_union([j.fillets, *gap]).buffer(0.02).buffer(-0.02))
+
+
+def _photo_outline(
+    xs: Sequence[Intersection], junctions: Sequence[Junction], curbed: set[int],
+    sides: Sequence[SideRoad], carriage: list[shapely.Geometry], route_quads: np.ndarray, pixels,
+) -> None:  # fmt: skip
+    """The curbs of the intersections moved onto the edge the photo shows (`outline_photo`).
+    What is added counts as a corner's; what is taken comes off the side roads and corners
+    (the route's own surface keeps its width). Changes `carriage`, the corner fills and the
+    arms' own polygons."""
+    from driftmaps.geometry import outline_photo as op
+
+    by_node = {j.node: j for j in junctions}
+    for x in xs:
+        mine = [by_node[n] for n in x.nodes if n in by_node and by_node[n].fillets is not None]
+        if x.kind not in PHOTO_CORNER_KINDS or not mine or not any(j.node in curbed for j in mine):
+            continue
+        full, none = (op.FULL_M, op.NONE_M) if x.kind == "signal" else op.SMALL_M
+        disc = shapely.Point(x.centre).buffer(none + 14.0)
+        at = [k for k, g in enumerate(carriage) if g.intersects(disc) and sides[k].paved]
+        quads = route_quads[shapely.intersects(route_quads, disc)]
+        fills = [j for j in junctions if j.fillets is not None and j.fillets.intersects(disc)]
+        whole = _union([*(carriage[k].intersection(disc) for k in at), *quads,
+                        *(j.fillets for j in fills)]).buffer(0.1).buffer(-0.1)  # fmt: skip
+        edges = op.read_edges(pixels, whole, x.centre, CURB_BACK_M, full, none)
+        if not edges:
+            continue
+        more, less = op.redrawn(whole, edges)
+        if not less.is_empty:
+            for k in at:
+                if carriage[k].intersects(less):
+                    carriage[k] = _clean(carriage[k].difference(less))
+            for j in fills:
+                if j.fillets.intersects(less):
+                    j.fillets = _clean(j.fillets.difference(less))
+            for arm in x.arms:
+                for lg in arm.legs:
+                    if lg.poly is not None and lg.kind == "side":
+                        lg.poly = _clean(lg.poly.difference(less))
+        for p in _polygons(more, 0.05):
+            j = min(mine, key=lambda j: p.distance(shapely.Point(j.xz)))
+            j.fillets = _clean(_union([j.fillets, p]).buffer(0.02).buffer(-0.02))
 
 
 def _cut_noses(

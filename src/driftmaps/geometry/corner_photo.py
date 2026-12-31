@@ -24,6 +24,7 @@ PAVING_LEAST = 0.15  # ... and each covers this share of the road
 SCORE_WIDEST = 0.85  # the widest radius is only believed when it fits this well
 SCORE_LEAST = 0.6  # 1: every bit of the corner agrees, 0: as much against as for
 BETTER_BY = 0.1  # than the rule's corner, or that one stays
+TILE_M, TILE_REACH_M = 6.0, 9.0  # the road near a spot: in its tile and this far round it
 BEHIND_M = 2.0  # this strip behind the curb ...
 BEHIND_LESS = 0.5  # ... looks this much less like the road than what is in front of it
 WIDEST_M2 = 420.0  # a larger patch lies between two roads side by side: no corner
@@ -46,14 +47,47 @@ def like_road(px: np.ndarray, road: np.ndarray) -> np.ndarray | None:
     """(H, W) from 1 (looks like the pixels of `road`) to -1 (does not), of an RGB(N) photo."""
     if road.sum() * STEP_M**2 < ROAD_LEAST_M2:
         return None
+    lum, tint = _colours(px)
+    return _alike(lum, tint, lum[road], tint[road])
+
+
+def like_road_here(
+    px: np.ndarray, road: np.ndarray, where: np.ndarray | None = None
+) -> np.ndarray | None:
+    """`like_road`, but every spot is compared with the road near it: one arm of an
+    intersection was repaved, the next one was not. Only `where` that is asked (else 0)."""
+    if road.sum() * STEP_M**2 < ROAD_LEAST_M2:
+        return None
+    lum, tint = _colours(px)
+    n, reach = int(round(TILE_M / STEP_M)), int(round(TILE_REACH_M / STEP_M))
+    out = np.zeros(lum.shape)
+    few = np.s_[::3, ::3]  # neighbouring pixels say the same
+    for i in range(0, lum.shape[0], n):
+        for j in range(0, lum.shape[1], n):
+            tile = np.s_[i : i + n, j : j + n]
+            if where is not None and not where[tile].any():
+                continue
+            wide = np.s_[max(i - reach, 0) : i + n + reach, max(j - reach, 0) : j + n + reach]
+            near = road[wide][few]
+            if near.sum() * 9 * STEP_M**2 < 4.0 * ROAD_LEAST_M2:
+                near, wide = road[few], np.s_[:, :]
+            out[tile] = _alike(lum[tile], tint[tile], lum[wide][few][near], tint[wide][few][near])
+    return out
+
+
+def _colours(px: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     n = int(round(PAINT_M / STEP_M))
     f = np.stack([gaussian_filter(grey_opening(px[..., k], (n, n)), 1.5)
                   for k in range(3)], axis=-1)  # fmt: skip
     lum = f.mean(axis=-1)
     tint = f / np.maximum(lum, 1.0)[..., None]
+    return lum, tint
+
+
+def _alike(lum: np.ndarray, tint: np.ndarray, road: np.ndarray, hues: np.ndarray) -> np.ndarray:
     out = np.full(lum.shape, -1.0)
-    for part in _pavings(lum[road]):
-        ours, hue = lum[road][part], tint[road][part]
+    for part in _pavings(road):
+        ours, hue = road[part], hues[part]
         m, t = np.median(ours), np.median(hue, axis=0)
         off = np.maximum(
             np.abs(lum - m) / max(3.0 * float(_spread(ours, m)), 12.0),
