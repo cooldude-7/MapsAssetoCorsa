@@ -69,8 +69,9 @@ class Patch:
         return shapely.contains_xy(geom, gx, gz)
 
 
-def patch(aerial, geom: shapely.Geometry, pad_m: float = 0.0, res: float = RES_M) -> Patch | None:
-    """The photo around `geom` (None without imagery)."""
+def patch(aerial, geom: shapely.Geometry, pad_m: float = 0.0, res: float = RES_M,
+          quick: bool = False) -> Patch | None:  # fmt: skip
+    """The photo around `geom` (None without imagery); `quick`: `AerialGround.quick_square`."""
     if aerial is None or geom.is_empty:
         return None
     x0, z0, x1, z1 = geom.bounds
@@ -79,12 +80,16 @@ def patch(aerial, geom: shapely.Geometry, pad_m: float = 0.0, res: float = RES_M
     res = size / px
     x0, z0 = (x0 + x1) / 2 - size / 2, (z0 + z1) / 2 - size / 2
     try:
-        img = aerial.square(x0, z0, size, px)
+        read = getattr(aerial, "quick_square", aerial.square) if quick else aerial.square
+        img = read(x0, z0, size, px)
     except Exception:  # noqa: BLE001 - any photo failure means "no photo"
         return None
     if img is None:
         return None
-    return Patch(img.astype(np.float32), x0, z0, res)
+    px4 = img.astype(np.float32)
+    if quick and read != aerial.square:  # (it rounds down)
+        px4 += 0.5
+    return Patch(px4, x0, z0, res)
 
 
 def _bands(px: np.ndarray):
@@ -131,7 +136,7 @@ COURT_COLOURS = {  # photo sRGB of the atlas swatches' real-world counterparts
 
 
 def court_colour(aerial, geom: shapely.Geometry) -> str | None:
-    p = patch(aerial, geom.buffer(-1.0) if geom.area > 40 else geom, 0.0, 0.4)
+    p = patch(aerial, geom.buffer(-1.0) if geom.area > 40 else geom, 0.0, 0.4, quick=True)
     if p is None:
         return None
     inside = p.inside(geom)
@@ -291,7 +296,7 @@ def aisle_direction(aerial, lot: shapely.Geometry, res: float = 0.25) -> np.ndar
         return None
     c = lot.representative_point()
     win = lot.intersection(shapely.box(c.x - 60.0, c.y - 60.0, c.x + 60.0, c.y + 60.0))
-    p = patch(aerial, win, 0.0, res)
+    p = patch(aerial, win, 0.0, res, quick=True)
     if p is None or min(p.px.shape[:2]) < 24:
         return None
     lum = p.px[..., :3].mean(axis=2)
@@ -337,7 +342,7 @@ def line_colour(aerial, lot: shapely.Geometry, res: float = 0.3) -> str | None:
         return None
     c = lot.representative_point()
     win = lot.intersection(shapely.box(c.x - 60.0, c.y - 60.0, c.x + 60.0, c.y + 60.0))
-    p = patch(aerial, win, 0.0, res)
+    p = patch(aerial, win, 0.0, res, quick=True)
     if p is None or min(p.px.shape[:2]) < 24:
         return None
     rgb = p.px[..., :3]
@@ -370,7 +375,7 @@ def cars_seen(aerial, ground: shapely.Geometry, res: float = 0.3) -> list[tuple]
     """The parked cars the photo shows on `ground` (pavement without mapped stalls): each
     (XZ centre, unit XZ long axis). A car is an `_odd` patch of a car's size and shape, alone
     (two cars touching, a truck or a shadow are no car). Empty without a photo."""
-    p = patch(aerial, ground, 0.0, res)
+    p = patch(aerial, ground, 0.0, res, quick=True)
     if p is None:
         return []
     odd = ndimage.binary_opening(_odd(p) & p.inside(ground), iterations=1)
@@ -398,7 +403,7 @@ def stall_cars(aerial, lot: shapely.Geometry, stalls, res: float = 0.3) -> list[
     shade or with a patterned surface)."""
     if not len(stalls):
         return []
-    p = patch(aerial, lot, 0.0, res)
+    p = patch(aerial, lot, 0.0, res, quick=True)
     if p is None:
         return None
     odd = _odd(p)
@@ -420,7 +425,7 @@ def stall_cars(aerial, lot: shapely.Geometry, stalls, res: float = 0.3) -> list[
 def striped(aerial, band: shapely.Geometry, res: float = 0.15) -> bool:
     """Does the photo show painted crosswalk bars on `band`: a good part of it much lighter
     than the pavement between them?"""
-    p = patch(aerial, band, 0.5, res)
+    p = patch(aerial, band, 0.5, res, quick=True)
     if p is None:
         return False
     lum = p.px[..., :3].mean(axis=2)[p.inside(band)]
@@ -444,7 +449,8 @@ MULCH_MOST_M2 = 200.0  # a larger brown area is pavement or bare ground
 def _mulch_ndvi(aerial, ground: shapely.Geometry) -> float:
     """From which NDVI on brown is planted here: the pavement around `ground` reads 0.03 in one
     photo and 0.07 in the next, as much as mulch does in the first."""
-    p = patch(aerial, shapely.box(*ground.bounds).buffer(10.0, join_style="mitre"), 0.0, 0.8)
+    around = shapely.box(*ground.bounds).buffer(10.0, join_style="mitre")
+    p = patch(aerial, around, 0.0, 0.8, quick=True)
     if p is None:
         return MULCH_NDVI
     ndvi, _, lum = _bands(p.px)[4:]
@@ -458,7 +464,7 @@ def planted(aerial, ground: shapely.Geometry, res: float = 0.25) -> list[tuple]:
     """The planted islands and beds the photo shows on `ground`: (polygon, share that is
     green). Lawn, or the brown of mulch and winter shrubs, which reflects more infrared than
     any pavement; never blue or teal (roofs, awnings) nor a red car."""
-    p = patch(aerial, ground, 0.0, res)
+    p = patch(aerial, ground, 0.0, res, quick=True)
     if p is None:
         return []
     r, _, b, _, ndvi, red, lum = _bands(p.px)
@@ -489,7 +495,7 @@ def planted(aerial, ground: shapely.Geometry, res: float = 0.25) -> list[tuple]:
 
 def green_share(aerial, geom: shapely.Geometry) -> float | None:
     """Share of `geom` that is lawn or planted (the rule of `planted`)."""
-    p = patch(aerial, geom, 0.0, 0.4)
+    p = patch(aerial, geom, 0.0, 0.4, quick=True)
     if p is None:
         return None
     r, _, b, _, ndvi, _, _ = _bands(p.px)
@@ -515,7 +521,7 @@ def paint_seen(aerial, ground: shapely.Geometry) -> Paint:
     if aerial is None or ground.is_empty:
         return out
     for win in _windows(ground, 90.0):
-        p = patch(aerial, win, 0.0, PAINT_RES_M)
+        p = patch(aerial, win, 0.0, PAINT_RES_M, quick=True)
         if p is None:
             continue
         inside = p.inside(win)
@@ -538,7 +544,7 @@ def brick_seen(aerial, ground: shapely.Geometry) -> list[shapely.Polygon]:
     if aerial is None or ground.is_empty:
         return out
     for win in _windows(ground, 200.0):
-        p = patch(aerial, win, 0.0, 0.25)
+        p = patch(aerial, win, 0.0, 0.25, quick=True)
         if p is None:
             continue
         ndvi, red, lum = _bands(p.px)[4:]

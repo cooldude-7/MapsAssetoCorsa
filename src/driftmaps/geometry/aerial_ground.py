@@ -243,6 +243,28 @@ class AerialGround:
         lon, lat = self.proj.to_lonlat(xz[..., 0], -xz[..., 1])
         return to_mercator(lon, lat)
 
+    def _merc_grid(self, r: Rect, cu: np.ndarray, cv: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """`_merc` of the rectangle's grid `cu` x `cv`, row by row: exact at a few nodes, the
+        polynomial through them between (the same to well under a micrometre)."""
+        k = 6
+        node = np.cos(np.pi * (np.arange(k) + 0.5) / k)  # Chebyshev nodes in [-1, 1]
+
+        def basis(c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            mid, half = 0.5 * (c[0] + c[-1]), max(0.5 * abs(c[-1] - c[0]), 1e-6)
+            t = (c - mid) / half
+            b = [np.prod([(t - node[j]) / (node[i] - node[j]) for j in range(k) if j != i], axis=0)
+                 for i in range(k)]  # fmt: skip
+            return mid + half * node, np.stack(b, axis=1)
+
+        (nu, bu), (nv, bv) = basis(cu), basis(cv)
+        gu, gv = np.meshgrid(nu, nv)
+        at = r.o + gu[..., None] * r.t + gv[..., None] * r.n
+        out = []
+        for m in self._merc(at):  # (about its middle: no digits lost in the sum)
+            m0 = m[0, 0]
+            out.append((bv @ (m - m0) @ bu.T + m0).ravel())
+        return out[0], out[1]
+
     def _keys(self, xz: np.ndarray, level: float) -> np.ndarray:
         mx, my = self._merc(np.asarray(xz, float).reshape(-1, 2))
         e = self._extent(level)
@@ -358,13 +380,16 @@ class AerialGround:
         """(N, 4) float R, G, B, NIR (0-255) at XZ points from the blocks of the level for
         `res` (bilinear); NaN where there is no imagery."""
         xz = np.asarray(xz, float).reshape(-1, 2)
-        out = np.full((len(xz), 4), np.nan)
         if not len(xz):
-            return out
+            return np.full((0, 4), np.nan)
+        return self._sample(*self._merc(xz), res)
+
+    def _sample(self, mx: np.ndarray, my: np.ndarray, res: float) -> np.ndarray:
+        """`sample_at` in Mercator metres."""
+        out = np.full((len(mx), 4), np.nan)
         level = self.level(res)
         e = self._extent(level)
         step = e / self.block_px(level)
-        mx, my = self._merc(xz)
         bx, by = np.floor(mx / e).astype(np.int64), np.floor(my / e).astype(np.int64)
         keys, inv = unique_rows(np.stack([bx, by], 1), return_inverse=True)
 
@@ -396,9 +421,7 @@ class AerialGround:
         column 0 at u0; None without imagery (gaps take the mean colour)."""
         cu = r.u0 + (np.arange(r.pw) + 0.5) * (r.u1 - r.u0) / r.pw
         cv = r.v0 + (np.arange(r.ph) + 0.5) * (r.v1 - r.v0) / r.ph
-        gu, gv = np.meshgrid(cu, cv)
-        pts = r.o[None, :] + gu.reshape(-1, 1) * r.t[None, :] + gv.reshape(-1, 1) * r.n[None, :]
-        v = self.sample_at(pts, r.res)
+        v = self._sample(*self._merc_grid(r, cu, cv), r.res)
         bad = ~np.all(np.isfinite(v), axis=1)
         if bad.all():
             return None
