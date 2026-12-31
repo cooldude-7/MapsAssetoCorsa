@@ -65,6 +65,7 @@ GATE_M = 4.5  # from a fence beside a house to its wall
 YARD_MOST_M = 19.0  # between the fences of two neighbours
 ALONE_M = 30.0  # a shorter fence that leads from nothing to nothing is left out ...
 ALONE_CUT_M = 20.0  # ... or than this if it ends at a pavement, a driveway or a sign's view
+GUESSED_ALONE_M = 40.0  # ... one nobody measured or mapped: only a long one
 STRAY_M = 10.0  # a fence this short does not stand alone
 WHITE_BY = (10.0, 22.0)  # `whiteness` of a painted fence: country, town
 RAIL_M = 3.0  # guide rails stand this near the pavement
@@ -914,6 +915,8 @@ class _Yards:
                 if len(ends) == 2:
                     cut = shapely.dwithin(self.block, shapely.points(self.f[i].xz[ends]), 0.5)
                     least = ALONE_CUT_M if cut.any() else ALONE_M
+                    if self.f[i].source == "rule":
+                        least = max(least, GUESSED_ALONE_M)
                     if len(self.tree.query(self.lines[i], "dwithin", TOUCH_M)) > 1:
                         least = STRAY_M  # others end at it
                 if self.f[i].source != "osm" and self.lines[i].length < least:

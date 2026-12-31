@@ -581,3 +581,15 @@ def test_points_as_dense_beside_the_line_as_on_it_do_not_join_two_fences():
     shrubs = tuple(np.concatenate(v) for v in zip(*rows, strict=True))
     out = finish_yards(pieces, shapely.Polygon(), site(), shrubs)
     assert ends_joined(out) == 0
+
+
+def test_a_guessed_fence_does_not_stand_alone():
+    def left(source, length, *others):
+        f = Fence(np.array([[0.0, 60.0], [length, 60.0]]), "wood", 1.8, source)
+        out = finish_yards([f, *others], shapely.Polygon(), site())
+        return any(o.source == source for o in out)
+
+    assert not left("rule", 34.0)
+    assert left("lidar", 34.0) and left("rule", 45.0)  # it was seen; it runs along a field
+    other = Fence(np.array([[34.0, 60.0], [34.0, 100.0]]), "wood", 1.8, "osm")
+    assert left("rule", 34.0, other)
