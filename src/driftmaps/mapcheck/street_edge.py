@@ -104,15 +104,23 @@ def _between(off: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return low, high
 
 
-def _built_width(road, p: np.ndarray, normal: np.ndarray, half: np.ndarray) -> np.ndarray:
-    """The width (N,) of the asphalt `road` across the points `p` of a street's middle."""
+def _built_width(
+    road, islands, p: np.ndarray, normal: np.ndarray, half: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """The width (N,) of the asphalt `road` across the points `p` of a street's middle, and how
+    much of that is gutter: along a median the asphalt goes right up to the curb."""
     reach = (half + 4.0)[:, None]
     rays = shapely.linestrings(np.stack([p - normal * reach, p + normal * reach], axis=1))
     parts, at = shapely.get_parts(shapely.intersection(rays, road), return_index=True)
     out = np.full(len(p), np.nan)
     mine = shapely.dwithin(parts, shapely.points(p)[at], 0.3)
     out[at[mine]] = shapely.length(parts[mine])
-    return out
+    gutter = np.zeros(len(p))
+    if islands is not None and mine.any():
+        for k in (0, -1):
+            ends = shapely.get_point(parts[mine], k)
+            gutter[at[mine]] += FACE_M * shapely.dwithin(islands, ends, 0.1)
+    return out, gutter
 
 
 def _street_lines(ctx: Ctx) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, int, bool]]:
@@ -209,7 +217,7 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
         if islands is not None:  # (its own; not the median beside it)
             on = shapely.LineString(p).buffer(0.8 * float(h.min()), cap_style="flat")
             here = here.union(islands.intersection(on).buffer(0.05))
-        built = _built_width(here, p, np.stack([t[:, 1], -t[:, 0]], axis=1), h)
+        built, gutter = _built_width(here, islands, p, np.stack([t[:, 1], -t[:, 0]], axis=1), h)
         mouth = np.zeros(len(p), bool) if near is None else near.query(p)[0] < MOUTH_M + h
         for tree_, far in held:
             mouth |= tree_.query(p)[0] < far
@@ -229,9 +237,10 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
             low, high = _between(off)
             with np.errstate(invalid="ignore"):
                 n = len(off)
-                beyond = (width - 2.0 * h)[:n]
+                beyond = (width - gutter - 2.0 * h)[:n]
                 real[:n] = (beyond > low - 0.6 * PINCH_M) & (beyond < high + 0.6 * PINCH_M)
             real = median_filter(real.astype(np.uint8), 9, mode="nearest") > 0
+        real |= mouth  # (looked at elsewhere)
         on_deck = np.interp(r, s, bridge.astype(float)) > 0.0
         hits += [{**ctx.where(p[i]), "metres": round(d, 1), "length": round(n, 1)}
                  for i, d, n in pinches(width, real | on_deck)]  # fmt: skip

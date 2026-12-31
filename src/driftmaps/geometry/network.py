@@ -1701,7 +1701,9 @@ def build_network(
         two_way = not any(sides[k].oneway for k, _ in j.legs) and not (
             j.route_s is not None and route_oneway[model.index_at(j.route_s)]
         )
-        fill = _corner_fill(u, np.asarray(j.xz, float), j.radius, two_way).intersection(disc)
+        # (a long gore belongs to a ramp, not to a driveway off one half of a divided street)
+        bounded = two_way or any(sides[k].highway == "service" for k, _ in j.legs)
+        fill = _corner_fill(u, np.asarray(j.xz, float), j.radius, bounded).intersection(disc)
         legs = _legs(j, here)
         outside = _outside_sector(legs)  # the through road's far side: no curb return there
         keep = [
