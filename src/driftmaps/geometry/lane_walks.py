@@ -17,6 +17,7 @@ from driftmaps.geometry.photo_road import COL_M, read_brick, read_mouth
 
 NEAR_M = 60.0  # the lane's middle from the signal's
 LONGEST_M = 130.0
+MAPPED_OFF_M = 7.0  # a mapped crosswalk is this near its real place
 END_M = 3.0  # nothing is read this close to the lane's ends
 RAINBOW_WIDE = (20, 26, 32, 38)  # rows
 RAINBOW_SWING = 0.2  # from the reddest to the bluest stripe (0-1) ...
@@ -152,8 +153,35 @@ def lane_past(
     return line[np.concatenate([[True], step > 0.05])], float(np.median(gap[run])) / 2.0
 
 
+def none_there(p: np.ndarray, way: np.ndarray, half: float, pixels) -> bool:
+    """Whether the photo shows bare asphalt where the map has a crosswalk, at `p` on a road that
+    runs along `way`, `half` as wide as it."""
+    off = np.array([[-MAPPED_OFF_M], [MAPPED_OFF_M]])
+    line = np.asarray(p, float) + np.asarray(way, float) * off
+    px = _strip(line, half, pixels, 0.0)[0]
+    if min(px.shape[:2]) < 20 or np.isfinite(px[..., 0]).mean() < 0.9:
+        return False
+    return _read(px) is None and bool(read_mouth(px, len(px)).clear)
+
+
 def _in_lane(xz: np.ndarray, half: float, pixels, end_m: float) -> Arm | None:
     """The crosswalk the photo shows on a lane with the middle line `xz`."""
+    px, p, way = _strip(xz, half, pixels, end_m)
+    if not px.size or np.isfinite(px[..., 0]).mean() < 0.9:
+        return None
+    got = _read(px)
+    if got is None:
+        return None
+    kind, row, lean, wide = got
+    i = int(np.clip(round(row), 0, len(p) - 1))
+    arm = Arm([], axis=way[i], origin=p[i], span=(-half, half), lean=(lean, 0.0))
+    arm.crosswalk, arm.crosswalk_t, arm.photo = kind, 0.0, "seen"
+    arm.crosswalk_wide = wide * COL_M
+    return arm
+
+
+def _strip(xz: np.ndarray, half: float, pixels, end_m: float):
+    """The photo along the line `xz` (rows x columns x 4), each row's middle and direction."""
     s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xz, axis=0).T))])
     q = np.arange(end_m, s[-1] - end_m, COL_M)
     p = np.stack([np.interp(q, s, xz[:, k]) for k in (0, 1)], axis=1)
@@ -163,18 +191,7 @@ def _in_lane(xz: np.ndarray, half: float, pixels, end_m: float) -> Arm | None:
     side = np.stack([-way[:, 1], way[:, 0]], axis=1)
     c = np.arange(-half + 0.3, half - 0.3, COL_M)
     px = np.asarray(pixels((p[:, None] + side[:, None] * c[None, :, None]).reshape(-1, 2)))
-    px = px.reshape(len(q), len(c), -1)
-    if np.isfinite(px[..., 0]).mean() < 0.9:
-        return None
-    got = _read(px)
-    if got is None:
-        return None
-    kind, row, lean, wide = got
-    i = int(np.clip(round(row), 0, len(q) - 1))
-    arm = Arm([], axis=way[i], origin=p[i], span=(-half, half), lean=(lean, 0.0))
-    arm.crosswalk, arm.crosswalk_t, arm.photo = kind, 0.0, "seen"
-    arm.crosswalk_wide = wide * COL_M
-    return arm
+    return px.reshape(len(q), len(c), -1), p, way
 
 
 def _read(px: np.ndarray) -> tuple[str, float, float, float] | None:

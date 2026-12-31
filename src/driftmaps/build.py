@@ -2290,7 +2290,8 @@ def _route_section(geo: TrackGeometry, walks: SidewalkIndex | None) -> None:
     for e in route.edges:
         dirs.setdefault(int(e.way), int(e.dir))
     along = np.array([dirs.get(int(w), 1) > 0 for w in geo.way_id.tolist()])
-    municipal = paths = None
+    municipal = paths = shifts = None
+    walk_w = np.array([sidewalk_width(t.get("highway", "")) for t in tags])
     if walks:
         # No far probe on a divided road's median side (the other carriageway's sidewalk).
         flow = np.asarray(geo.oneway) if len(geo.oneway) == len(m) else np.zeros(len(m))
@@ -2298,9 +2299,10 @@ def _route_section(geo: TrackGeometry, walks: SidewalkIndex | None) -> None:
         far = (flow <= 0, flow >= 0)
         municipal = walks.sides(m.centre[:, [0, 2]], m.left[:, [0, 2]], m.half_width, far)
         paths = walks.path_sides(m.centre[:, [0, 2]], m.left[:, [0, 2]], m.half_width, m.s, far)
+        shifts = walks.shifts(m.centre[:, [0, 2]], m.left[:, [0, 2]], m.half_width, m.s, walk_w,
+                              far)  # fmt: skip
     left, right = walk_sides(tags, along, urban, municipal, m.s)
-    walk_w = np.array([sidewalk_width(t.get("highway", "")) for t in tags])
-    geo.section = RouteSection(urban, left, right, walk_w, paths, m.s)
+    geo.section = RouteSection(urban, left, right, walk_w, paths, m.s, shifts)
     m.shoulder = np.where(urban, geo.section.width(), m.shoulder)
     # A deck the sidewalk reaches is wide enough to carry it across (geometry.bridges).
     for s0, s1, on_left, on_right in deck_walks(m, geo.section.walk_left, geo.section.walk_right):

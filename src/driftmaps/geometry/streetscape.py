@@ -27,6 +27,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
+from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.spatial import cKDTree
 
 __all__ = [
@@ -293,6 +294,7 @@ class SidewalkIndex:
     ) -> None:
         self.concrete = SidewalkIndex(lines) if len(paths) else self
         self.paths = SidewalkIndex(paths) if len(paths) else None
+        self.lines = [np.asarray(ln, np.float64) for ln in lines if len(ln) > 1]
         pts = []
         for line in [*lines, *paths]:
             ln = shapely.LineString(np.asarray(line, np.float64))
@@ -367,6 +369,29 @@ class SidewalkIndex:
             out.append(PathSide(p & c, p & ~c, shift))
         return out
 
+    def shifts(self, xz, left, half_width, s, walk_w, far=(True, True)) -> list[np.ndarray]:
+        """[left, right] (N,): how much farther from the curb than the standard section's the
+        surveyed sidewalk lies (less than 0: nearer, down to right behind the curb); 0 where
+        there is none."""
+        n = len(xz)
+        s = np.asarray(s, np.float64)
+        out = []
+        for hit, sign in zip(self.concrete.sides(xz, left, half_width, far), (1.0, -1.0),
+                             strict=True):  # fmt: skip
+            off = self.concrete.offset(xz, sign * left, half_width)
+            on = _long_runs(hit & np.isfinite(off), s, WALK_RUN_M) if n > 2 else np.zeros(n, bool)
+            at = np.flatnonzero(hit & np.isfinite(off))
+            if not on.any() or not len(at):
+                out.append(np.zeros(n))
+                continue
+            size = max(int(WALK_RUN_M / max(float(np.median(np.diff(s))), 0.1)), 1)
+            off = median_filter(np.interp(s, s[at], off[at]), size, mode="nearest")
+            off = gaussian_filter1d(off, size / 4.0, mode="nearest")
+            shift = off - (section_offsets(0.0)[0][4] + 0.5 * np.asarray(walk_w, np.float64))
+            shift = np.clip(shift, -BOULEVARD_M, PATH_SHIFT_MAX_M)
+            out.append(shift * _taper(on, s, SHIFT_TAPER_M))
+        return out
+
     def offset(self, xz: np.ndarray, out: np.ndarray, half_width: np.ndarray) -> np.ndarray:
         """How far beyond the asphalt edge the line lies that `sides` found at each point
         (`out`: the unit vector to that side)."""
@@ -394,6 +419,7 @@ PATH_TAPER_M = 5.0  # the strip widens over this length
 PATH_SHIFT_STEP_M = 1.5  # wide boulevards beside a path, in these steps ...
 PATH_SHIFT_MAX_M = 6.0  # ... up to this much wider than the standard one
 SHIFT_TAPER_M = 15.0
+WALK_RUN_M = 12.0  # shorter jogs of a surveyed sidewalk line are not followed
 
 
 @dataclass(frozen=True)
@@ -424,13 +450,17 @@ class RouteSection:
     side the width (N,) of the asphalt path (`path_*`), which lies between the boulevard
     (`shift_*` wider than the standard one) and the sidewalk."""
 
-    def __init__(self, urban, walk_left, walk_right, walk_w, paths=None, s=None) -> None:
+    def __init__(
+        self, urban, walk_left, walk_right, walk_w, paths=None, s=None, shifts=None
+    ) -> None:
         self.urban = np.asarray(urban, bool)
         self.walk_w = np.asarray(walk_w, np.float64)
         for k, (side, walk) in enumerate((("left", walk_left), ("right", walk_right))):
             walk = np.asarray(walk, bool)
             path = np.zeros(len(self.urban))
             shift = np.zeros(len(self.urban))
+            if shifts is not None:  # as surveyed
+                shift = np.where(walk & self.urban, shifts[k], 0.0)
             if paths is not None:
                 beside, alone = (np.asarray(m, bool) & self.urban
                                  for m in (paths[k].beside, paths[k].alone))  # fmt: skip
@@ -440,7 +470,7 @@ class RouteSection:
                     alone, self.walk_w + (PATH_M - self.walk_w) * _taper(alone, s), path
                 )
                 on = beside | alone
-                shift = np.where(on, paths[k].shift * _taper(on, s, SHIFT_TAPER_M), 0.0)
+                shift = np.where(on, paths[k].shift * _taper(on, s, SHIFT_TAPER_M), shift)
             setattr(self, f"shift_{side}", shift)
             setattr(self, f"walk_{side}", walk & self.urban)
             setattr(self, f"path_{side}", path)
@@ -598,6 +628,51 @@ def walk_area(
     return shapely.union_all(got) if len(got) > 1 else (got[0] if got else None)
 
 
+def surveyed_walks(
+    bands: dict[str, shapely.Geometry], base: shapely.Geometry, lines: Sequence[np.ndarray],
+    exclude: shapely.Geometry | None, beside: shapely.Geometry, keep: shapely.Geometry,
+    sidewalk_m: float = SIDEWALK_LOCAL_M,
+) -> None:  # fmt: skip
+    """Moves the sidewalks of `bands` onto the surveyed `lines`, with the grass up to them.
+    `beside`: the strips beside the streets that have such a line; `keep`: areas (asphalt
+    paths) that stay as they are."""
+    offs, _ = section_offsets(sidewalk_m)
+    near = base.buffer(WALK_REACH_M, quad_segs=4)
+    shapely.prepare(near)
+    lines = [shapely.LineString(ln) for ln in lines]
+    lines = shapely.union_all([ln for ln in lines if near.intersects(ln)]).intersection(near)
+    if lines.is_empty or "walk" not in bands:
+        return
+    curb = base.buffer(float(offs[3]), quad_segs=6).simplify(0.05).buffer(0)
+    hug = base.buffer(float(offs[3]) + sidewalk_m, quad_segs=6).simplify(0.05).buffer(0)
+    walk = lines.buffer(sidewalk_m / 2, cap_style="flat", join_style="mitre", mitre_limit=2.0)
+    # Nearer to the curb than there is room for (or with a hand of grass between): right at it.
+    close = float(offs[3]) + sidewalk_m / 2 + WALK_HUG_M
+    close = lines.intersection(base.buffer(close, quad_segs=6)).buffer(sidewalk_m / 2 + WALK_HUG_M)
+    walk = shapely.union(walk, hug.intersection(close))
+    walk = _difference(walk, shapely.union(curb, keep))
+    old = shapely.union(lines.buffer(WALK_BEFORE_M), beside).difference(keep)
+    rest = _difference(bands["walk"], old)
+    new = shapely.union(rest, walk)
+    # The grass goes from the curb to the sidewalk, wherever that is.
+    grass = shapely.union(bands["boulevard"], beside.difference(keep))
+    grass = shapely.union(grass, _difference(bands["walk"], new).intersection(hug))
+    if exclude is not None and not exclude.is_empty:
+        new, grass = _difference(new, exclude), _difference(grass, exclude)
+    others = [g for k, g in bands.items() if k not in ("walk", "boulevard")]
+    grass = _difference(grass, shapely.union_all([new, curb, *others]))
+    size = WALK_LEAST_M / 2.0
+    for name, g in (("walk", new), ("boulevard", grass)):
+        g = shapely.make_valid(g.buffer(-size).buffer(size, join_style="mitre", mitre_limit=2.0)
+                               .intersection(g))  # fmt: skip
+        bands[name] = shapely.union_all(
+            [p for p in shapely.get_parts(g) if p.geom_type in ("Polygon", "MultiPolygon")])
+
+
+WALK_REACH_M = 9.5  # a sidewalk line farther from the curbed asphalt is a path of its own
+WALK_HUG_M = 0.5
+WALK_BEFORE_M = 4.0  # the standard sidewalk this near a surveyed line is the same one
+WALK_LEAST_M = 0.16  # narrower slivers are left out
 BAND_SEG_M = 3.0  # longest boundary edge of the bands
 
 

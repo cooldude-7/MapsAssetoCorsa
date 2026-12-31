@@ -3078,6 +3078,7 @@ def _urban_section(
                                 shapely.make_valid(shapely.Polygon(ring)))  # fmt: skip
         return got
 
+    strips: list[shapely.Geometry] = []  # up to the surveyed sidewalks beside the streets
     flow = np.asarray(route_oneway) if route_oneway is not None else np.zeros(len(model))
     path_zones(model.centre[:, [0, 2]], model.left[:, [0, 2]], model.half_width, model.s,
                (flow <= 0, flow >= 0))  # fmt: skip
@@ -3092,8 +3093,11 @@ def _urban_section(
         far = (go <= 0, go >= 0)
         municipal = walks.sides(xz, left2, m.half_width, far) if walks else None
         wl, wr = sts.walk_sides([sr.tags] * n, np.full(n, sr.along), sr.urban, municipal, m.s)
-        for p, w in zip(path_zones(xz, left2, m.half_width, m.s, far), (wl, wr), strict=False):
+        got = path_zones(xz, left2, m.half_width, m.s, far)
+        for p, w in zip(got, (wl, wr), strict=False):
             w |= p.beside | p.alone
+        if walks:
+            strips += _walk_strips(sr, walks, far, (wl, wr), got)
         reach = m.half_width + float(sts.section_width(sts.SIDEWALK_LOCAL_M)) + 0.5
         for mask, sign in ((wl, 1.0), (wr, -1.0)):
             for a, b in _runs(~mask):
@@ -3107,7 +3111,35 @@ def _urban_section(
         base, exclude, _union(no_walk) if no_walk else None,
         paths={shift: (_union(a), _union(b)) for shift, (a, b) in zones.items()},
     )  # fmt: skip
+    if walks and walks.concrete.lines:
+        sts.surveyed_walks(
+            bands, base, walks.concrete.lines, exclude, _union(strips),
+            _union([g for pair in zones.values() for both in pair for g in both]),
+        )  # fmt: skip
     return {k: v for k, v in bands.items() if not v.is_empty}, base
+
+
+def _walk_strips(sr: SideRoad, walks, far, on, paths) -> list[shapely.Geometry]:
+    """Beside the street `sr`: from its edge to the outer side of its surveyed sidewalks (`on`:
+    left, right (N,)), but not where an asphalt path runs (`paths`)."""
+    from driftmaps.geometry import streetscape as sts
+
+    m, left2 = sr.model, sr.model.left[:, [0, 2]]
+    w = sts.SIDEWALK_LOCAL_M
+    shifts = walks.shifts(sr.xz, left2, m.half_width, m.s, np.full(len(m), w), far)
+    out = []
+    for k, sign in enumerate((1.0, -1.0)):
+        mask = on[k] & (shifts[k] != 0.0)
+        if k < len(paths):
+            mask &= ~(paths[k].beside | paths[k].alone)
+        reach = m.half_width + float(sts.section_offsets(w)[0][4]) + shifts[k] + w / 2
+        for a, b in _runs(mask):
+            if b - a < 1:
+                continue
+            outer = sr.xz[a : b + 1] + left2[a : b + 1] * sign * reach[a : b + 1, None]
+            ring = np.concatenate([sr.xz[a : b + 1], outer[::-1]])
+            out.append(shapely.make_valid(shapely.Polygon(ring)))
+    return out
 
 
 def _urban_gap(

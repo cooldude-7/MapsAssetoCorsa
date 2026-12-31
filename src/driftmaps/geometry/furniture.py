@@ -99,6 +99,7 @@ from driftmaps.geometry.intersections import (
     turn_mids,
 )
 from driftmaps.geometry.junction_rules import arm_rules
+from driftmaps.geometry.lane_walks import none_there
 from driftmaps.geometry.pole_lines import line_directions, pair_wires
 from driftmaps.geometry.primitives import MeshData, merge, split
 from driftmaps.geometry.road import RoadModel
@@ -541,6 +542,7 @@ class _Planner:
         self.markings: list[Marking] = []
         self.plan = FurniturePlan()
         self.mly_control: list[tuple[int, float]] = []  # (item index, station) of stop signs
+        self.photo = None  # the aerial photo's pixels at XZ points
         self.crossings_used: set[int] = set()  # painted by the network at an intersection
         self.covered = self._coverage(coverage)
 
@@ -859,6 +861,10 @@ class _Planner:
                         "crossing:markings", ""
                     ).startswith(("zebra", "ladder"))
                     h = self.frame.half(s)
+                    at, way = self.frame.point(s, 0.0), self.frame.at(s)[1]
+                    if self.photo is not None and none_there(at, way, h, self.photo):
+                        self.plan.osm_nodes.append(n.id)
+                        continue
                     self.markings.append(
                         Marking("zebra" if zebra else "crosswalk", s, -h, h, "osm")
                     )
@@ -895,6 +901,7 @@ class _Planner:
         behind its stop lines. Photographed stop and yield signs at its intersections go: the
         network took them as evidence and stands its own at the stop line."""
         nodes, crossings = [], set()
+        self.photo = getattr(net, "photo_pixels", None)
         for x in net.intersections:
             nodes += [np.asarray(j.xz, float) for j in net.junctions if j.node in x.nodes]
             crossings |= x.crossings

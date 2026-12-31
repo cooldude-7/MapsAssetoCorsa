@@ -55,3 +55,19 @@ def test_a_rainbow_crosswalk_there():
 def test_a_median_has_no_lane_past_it():
     median = shapely.box(-1, 10, 1, 40)
     assert not lane_walks.find_beside([signal()], [median], ROAD, photo(1.0))
+
+
+def test_a_mapped_crosswalk_that_the_photo_does_not_have():
+    def asphalt(q):
+        return np.tile([105.0, 104, 102, 95], (len(q), 1)) + np.random.default_rng(2).normal(
+            0, 2.0, (len(q), 4))  # fmt: skip
+
+    def painted(q):
+        px = asphalt(q)
+        px[np.abs(np.abs(q[:, 1] - 2.0) - 1.4) < 0.12, :3] = 215.0
+        return px
+
+    way = np.array([0.0, 1.0])
+    assert lane_walks.none_there(np.zeros(2), way, 4.0, asphalt)
+    assert not lane_walks.none_there(np.zeros(2), way, 4.0, painted)
+    assert not lane_walks.none_there(np.zeros(2), way, 4.0, lambda q: np.full((len(q), 4), np.nan))
