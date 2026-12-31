@@ -14,6 +14,7 @@ from itertools import repeat
 import numpy as np
 import shapely
 
+from driftmaps.geometry.curb_scan import standing
 from driftmaps.geometry.outline_photo import (
     ALONG_M,
     FULL_M,
@@ -31,6 +32,7 @@ CAR_M = 7.0  # ... and a car at the curb looks like a curb further in, for its o
 SEEN_LEAST = 0.4  # of the curb near an intersection
 THIN_M = 0.4
 GAP_M = 12.0
+ISLAND_M2, ISLAND_MOST_M2 = 4.0, 900.0
 KINDS = ("signal", "all_way", "stop", "yield")
 
 
@@ -113,6 +115,46 @@ def built(net, centre, reach_m: float) -> shapely.Geometry:
     return shapely.make_valid(road.buffer(0.15).buffer(-0.15))
 
 
+def islands_off(net, whole, scan, centre, reach_m: float) -> tuple[list, list]:
+    """(real islands that were not built, built ones that do not stand there), as polygons
+    round `centre`; `whole`: the road with its islands."""
+    disc = shapely.Point(centre).buffer(reach_m)
+    area = shapely.Point(centre).buffer(reach_m + 12.0)
+    found, _ = standing(scan, _solid(whole.intersection(area)), area)
+    built = net.polygons.get("islands")
+    mine = [] if built is None else [
+        p for p in shapely.get_parts(built.intersection(area)) if p.geom_type == "Polygon"
+    ]  # fmt: skip
+    there, stand = shapely.union_all(found), shapely.union_all(mine)
+    miss = [q for q in found if q.area > ISLAND_M2 and disc.contains(q.centroid)
+            and q.intersection(stand.buffer(0.3)).area < 0.5 * q.area]  # fmt: skip
+    extra = []
+    for p in mine:
+        if p.area <= ISLAND_M2 or not disc.contains(p) or p.intersects(area.boundary):
+            continue
+        read = np.isfinite(scan.heights(_points_in(p))).mean()
+        if read > 0.7 and p.intersection(there.buffer(0.3)).area < 0.3 * p.area:
+            extra.append(p)
+    return miss, extra
+
+
+def _solid(road: shapely.Geometry) -> shapely.Geometry:
+    """The road without the holes that islands leave in it."""
+    big = lambda r: shapely.Polygon(r).area > ISLAND_MOST_M2  # noqa: E731
+    return shapely.union_all([
+        shapely.Polygon(p.exterior, [r for r in p.interiors if big(r)])
+        for p in shapely.get_parts(road) if p.geom_type == "Polygon"
+    ])  # fmt: skip
+
+
+def _points_in(p: shapely.Polygon) -> np.ndarray:
+    x0, z0, x1, z1 = p.bounds
+    gx, gz = np.meshgrid(np.arange(x0, x1, 0.4), np.arange(z0, z1, 0.4))
+    xz = np.stack([gx.ravel(), gz.ravel()], axis=1)
+    xz = xz[shapely.contains_xy(p, xz)]
+    return xz if len(xz) else np.array(p.centroid.coords)
+
+
 def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
     from driftmaps.geometry.network import CURB_BACK_M
 
@@ -123,7 +165,7 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
     curbed = net.urban_bands.get("curb")
     if curbed is None or curbed.is_empty:
         return {}
-    off, unseen, metres = [], [], []
+    off, unseen, metres, missing, extra = [], [], [], [], []
     todo = [x for x in net.intersections if x.kind in KINDS and any(a.public for a in x.arms)
             and curbed.intersects(shapely.Point(x.centre).buffer(SMALL_M[0]))]  # fmt: skip
     reach = {k: (NONE_M if k == "signal" else SMALL_M[1]) + SCAN_REACH_M + 0.5 for k in KINDS}
@@ -136,6 +178,13 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
         metres.append(got.off[np.isfinite(got.off)])
         if signal and got.seen < SEEN_LEAST:
             unseen.append({**ctx.where(x.centre), "seen": round(got.seen, 2), "node": x.nodes[0]})
+        if scan is not None:
+            for found, out in zip(
+                islands_off(net, whole, scan, x.centre, FULL_M if signal else SMALL_M[0]),
+                (missing, extra), strict=True,
+            ):  # fmt: skip
+                out += [{**ctx.where(p.centroid.coords[0]), "m2": round(p.area, 1),
+                         "node": x.nodes[0]} for p in found]  # fmt: skip
         for s in got.spots:
             off.append({**ctx.where(s.at), "metres": round(s.off, 1), "length": s.length,
                         "node": x.nodes[0]})  # fmt: skip
@@ -144,5 +193,6 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
         ctx.info["photo_edge"] = {"median_m": round(float(np.median(m)), 2) if len(m) else None,
                                   "within": round(float((m <= OFF_M).mean()), 3) if len(m) else 0,
                                   "intersections": len(metres)}  # fmt: skip
-    hits = {"curb_off_photo": off, "curb_not_seen": unseen}
+    hits = {"curb_off_photo": off, "island_missing": missing, "island_not_there": extra,
+            "curb_not_seen": unseen}  # fmt: skip
     return {k: v for k, v in hits.items() if v}

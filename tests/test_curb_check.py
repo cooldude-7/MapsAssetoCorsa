@@ -83,3 +83,26 @@ def test_islands_stand_where_the_scan_has_them():
         assert max(p.intersection(q).area / p.union(q).area for p, _ in got) > 0.9
     assert next(k for p, k in got if p.intersects(real[0])) == "raised_grass"
     assert any(p.equals(drawn[2][0]) for p, _ in got)
+
+
+def test_islands_missing_and_made_up():
+    real, false = shapely.box(-1, 9, 1, 13), shapely.box(-1, -13, 1, -9)
+
+    class WithIsland(Reader):
+        def points(self, areas):
+            got = super().points(areas)
+            got.y = got.y + CURB * shapely.contains_xy(real, got.xz)
+            return got
+
+    def hits(built):
+        c = ctx(REAL)
+        c.net.curbs = curb_scan.CurbScan(WithIsland())
+        c.net.polygons["islands"] = built
+        got = photo_edge.photo_edge(c)
+        return [[h["xz"] for h in got.get(k, [])] for k in ("island_missing", "island_not_there")]
+
+    assert hits(shapely.MultiPolygon([real])) == [[], []]
+    ((at,), ()) = hits(shapely.MultiPolygon())
+    assert abs(at[1] - 11) < 0.5
+    ((), (at,)) = hits(shapely.MultiPolygon([real, false]))
+    assert abs(at[1] + 11) < 0.1
