@@ -25,8 +25,10 @@ from scipy.ndimage import (
     label,
     map_coordinates,
     maximum_filter,
+    median_filter,
     minimum_filter,
 )
+from scipy.signal import savgol_filter
 
 from driftmaps.parallel import pool
 
@@ -257,6 +259,7 @@ ISLAND_THIN_M = 0.5
 ISLAND_FOOT_M = 0.15  # the outline found is this far inside the curb's foot
 HULL_SHARE = 0.62
 ROUND_M = 0.5
+SIDES_LONG_M, SIDES_SMOOTH_M = 14.0, 12.0  # a median's sides are lines fitted over so much
 FREE_SHARE = 0.6  # as much of an island lies in the road; land goes on beside it
 LAND_M = 0.10
 BESIDE_M = 1.3
@@ -379,6 +382,8 @@ def tidy(island: shapely.Polygon) -> shapely.Polygon:
     """An island as it is cast: straight or evenly bent sides and round corners. (The scan's
     outline is worn where the curb is lowered for a crosswalk.)"""
     grown = island.buffer(ISLAND_FOOT_M)
+    if (sides := _long_sides(grown)) is not None:
+        return sides
     hull = grown.convex_hull
     if grown.area < HULL_SHARE * hull.area:  # a long one in a bend
         hull = grown.buffer(1.5).buffer(-1.5).simplify(0.15)
@@ -386,6 +391,38 @@ def tidy(island: shapely.Polygon) -> shapely.Polygon:
     out = hull.buffer(-size).buffer(size, quad_segs=6)
     out = max(shapely.get_parts(out), key=lambda p: p.area, default=hull)
     return shapely.Polygon(out.exterior).simplify(0.03) if not out.is_empty else hull
+
+
+def _long_sides(p: shapely.Polygon) -> shapely.Polygon | None:
+    """A long median with each side where most of it lies: a hull round 60 m of it goes by the
+    noise that sticks out farthest. None: not long, or too bent for one axis."""
+    box = np.asarray(shapely.oriented_envelope(p).exterior.coords)
+    a, b = box[1] - box[0], box[2] - box[1]
+    if np.hypot(*a) < np.hypot(*b):
+        a, b = b, a
+    long, wide = float(np.hypot(*a)), float(np.hypot(*b))
+    if long < SIDES_LONG_M or long < 5.0 * wide:
+        return None
+    along = a / long
+    across = np.array([-along[1], along[0]])
+    q = np.asarray(p.exterior.coords) - box.mean(axis=0)
+    t0, t1 = float((q @ along).min()), float((q @ along).max())
+    t = np.arange(t0 + 0.25, t1, 0.5)
+    mid = box.mean(axis=0) + t[:, None] * along
+    rays = shapely.linestrings(np.stack([mid - wide * across, mid + wide * across], axis=1))
+    parts = shapely.intersection(rays, p)
+    if shapely.is_empty(parts).any():
+        return None
+    lo_hi = shapely.bounds(shapely.transform(parts, lambda v: np.stack(
+        [(v - box.mean(axis=0)) @ across, np.zeros(len(v))], axis=1)))[:, [0, 2]]
+    n = min(int(SIDES_SMOOTH_M / 0.5) | 1, 2 * ((len(t) - 1) // 2) - 1)
+    side = [savgol_filter(median_filter(v, min(n, 9), mode="nearest"), n, 1) for v in lo_hi.T]
+    ring = [mid + v[:, None] * across for v in side]
+    out = shapely.Polygon(np.concatenate([ring[0], ring[1][::-1]])).buffer(0)
+    size = min(ROUND_M, 0.45 * _width(out))
+    out = max(shapely.get_parts(out.buffer(-size).buffer(size, quad_segs=6)),
+              key=lambda g: g.area, default=out)  # fmt: skip
+    return shapely.Polygon(out.exterior).simplify(0.03) if not out.is_empty else None
 
 
 def _width(p: shapely.Polygon) -> float:

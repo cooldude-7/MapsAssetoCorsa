@@ -2937,7 +2937,9 @@ def _along_medians(
         area = shapely.Point(at).buffer(half)
         near = [roads[k].intersection(area) for k in tree.query(area, predicate="intersects")]
         road = _road_and_islands(_union(near).buffer(0.1).buffer(-0.1), medians, area)
-        found, _ = curb_scan.standing(scan, road, area)
+        found, land = curb_scan.standing(scan, road, area)
+        if any(g.intersects(p) for g in land for p in medians):  # (it goes on where the map ends)
+            continue
         out.append((shapely.Point(at).buffer(MEDIAN_DISC_M), found))
     return out
 
