@@ -73,6 +73,7 @@ PINNED = 100.0
 VERGE_LINE_M, VERGE_PAVED_M = 0.12, 0.35  # to the edge line's middle; from there to the edge
 VERGE_LINE_LONG_M = 15.0
 VERGE_CURB_M = 0.9
+LINE_ENDS = 12  # stations
 # What the scan has beyond a road's bare edge is a curb (with a parking lane before it) where
 # this share of it lies at one distance, within so much, over so many metres. The bank of a
 # ditch does so for shorter pieces only (0.06-0.13; curbs 0.6-0.95).
@@ -1572,6 +1573,12 @@ def _edge_lines(lines: list[PaintLine], fit: RoadFit) -> list[PaintLine]:
         if bare is None or not bare.any():
             continue
         off = sign * (fit.half - VERGE_PAVED_M)
+        bare = bare.copy()
+        first, *_, last = np.flatnonzero(bare)[[0, -1]]
+        if first < LINE_ENDS:  # (the road is not over: it is the end of the map)
+            bare[:first] = True
+        if len(bare) - 1 - last < LINE_ENDS:
+            bare[last:] = True
         keep = binary_closing(np.pad(bare, 60), np.ones(61, bool))[60:-60] & fit.use
         keep = keep[:-1] & keep[1:]
         for p in lines:
