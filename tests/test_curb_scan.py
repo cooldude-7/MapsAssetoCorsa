@@ -159,3 +159,36 @@ def test_the_check_finds_a_street_off_its_curbs():
     # Too far east (the left, heading south): the left curb is nearer, the right one further.
     assert abs(found[0][0][1] + 1.2) < 0.2 and abs(found[1][0][1] - 1.2) < 0.2
     assert all(p[f[0][0], 1] < 60 for f in found)
+
+
+def test_a_small_street_goes_between_its_curbs_in_a_bend_too():
+    """The map's line cuts the bend by 2 m; the street widens and has one wide driveway."""
+    from driftmaps.geometry.photo_road import RoadRead
+    from driftmaps.geometry.road_fit import CURB_BACK_M, fit_road
+
+    s = np.arange(0.0, 151.0, 1.0)
+    r = np.arange(0.0, 150.0, 0.5)
+    bulge = 2.0 * np.exp(-(((r - 80.0) / 14.0) ** 2))
+    left, right = 3.6 + bulge, 3.6 - 0.8 * bulge
+    drive = right + 2.5 * (np.abs(r - 30.0) < 4.0)
+    seen = np.ones(len(r), bool)
+    seen[100:112] = False  # a parked car
+    read = RoadRead(r, np.where(seen, left, np.nan) + CURB_BACK_M, drive + CURB_BACK_M,
+                    np.zeros(len(r), bool))  # fmt: skip
+    read.curb_left, read.curb_right = seen, np.ones(len(r), bool)
+    yes = np.ones(len(s), bool)
+    fit = fit_road(read, s, np.full(len(s), 3.6), curbed=yes, oneway=~yes, clear=yes,
+                   highway=["residential"] * len(s))  # fmt: skip
+    built_l = np.interp(r, s, fit.half + fit.shift)
+    built_r = np.interp(r, s, fit.half - fit.shift)
+    assert np.abs(built_l - left).max() < 0.3
+    assert np.abs(built_r - right).max() < 0.3  # the driveway is no part of it
+
+
+def test_a_median_seen_in_one_row_only_is_no_ground():
+    from driftmaps.geometry.divided import Strip
+
+    z = np.arange(5.0)
+    st = Strip(0, 1, np.stack([0 * z, z], axis=1), np.tile([1.0, 0.0], (5, 1)), 0 * z + 4.0)
+    one = np.ones(5)
+    assert st.band(one, -one, 2, 3).is_empty and st.band(one, -one, 1, 4).area == 4.0

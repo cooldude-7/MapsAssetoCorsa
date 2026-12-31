@@ -256,6 +256,8 @@ class Strip:
         r = slice(i0, i1)
         a = self.mid[r] + self.left[r] * np.asarray(left)[r, None]
         b = self.mid[r] + self.left[r] * np.asarray(right)[r, None]
+        if len(a) < 2:  # (one row is no ground)
+            return shapely.Polygon()
         return shapely.make_valid(shapely.Polygon(np.concatenate([a, b[::-1]])))
 
 

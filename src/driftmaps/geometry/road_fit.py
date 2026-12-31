@@ -31,8 +31,10 @@ import shapely
 from scipy.ndimage import (
     binary_closing,
     gaussian_filter1d,
+    grey_closing,
     grey_opening,
     label,
+    maximum,
     maximum_filter1d,
     median_filter,
     minimum_filter1d,
@@ -65,7 +67,12 @@ __all__ = ["FIT_CLASSES", "PhotoRoads", "RoadFit", "apply_layout", "fit_road", "
 
 FIT_CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassified"})
 SMALL_CLASSES = frozenset({"residential", "living_street"})  # by the laser scan's curbs alone
-SMALL_SEEN_M = 12.0
+SMALL_SEEN_M = 6.0
+BAY_M = 16.0  # a street that is wider for less than this has an entrance there
+ENTRANCE_M = 0.8  # ... that is at least so much deeper
+BUMP_M = 8.0
+CURB_HOLD_M = 15.0  # a curb goes on where a car or a driveway hides it
+CURB_SMOOTH_M = 4.0
 CURB_BACK_M = 0.55  # gutter and curb, seen from the air, between the asphalt and the grass
 NODE_CLEAR_M = 20.0  # the corners' curves widen the road this near a junction
 EDGE_WINDOW_M = 24.0
@@ -701,6 +708,7 @@ def fit_road(
     out_r = read.outside_right if read.outside_right is not None else np.zeros(len(r))
     e_l = e_l - np.where(curb, CURB_BACK_M * (1 - np.clip(out_l, 0, 1)), 0.0)
     e_r = e_r - np.where(curb, CURB_BACK_M * (1 - np.clip(out_r, 0, 1)), 0.0)
+    e_l0, e_r0 = e_l.copy(), e_r.copy()
     if not mostly_curbed:
         mid = np.where(one, 0.0, _middle(e_l, e_r))
         e_l, e_r = (_paved_side(read, tracks, e, k, one, mid) for e, k in ((e_l, 1), (e_r, -1)))
@@ -795,6 +803,9 @@ def fit_road(
             f_l, f_r = (_mean(_mean(np.where(known, m, h0), r, FADE_M), r, 12.0)
                         for m in (m_l, m_r))  # fmt: skip
         old |= site
+    for m, seen, edge in ((f_l, read.curb_left, e_l0), (f_r, read.curb_right, e_r0)):
+        if seen is not None:  # all this smoothing is for the photo: the scan knows better
+            m += _to_curb(m, seen & known, edge, r)
     pick = lambda v: np.interp(s, r, v)  # noqa: E731
     new_half, shift = pick((f_l + f_r) / 2), pick((f_l - f_r) / 2)
     fit = RoadFit(new_half, shift, pick(known.astype(float)) > 0.5, np.zeros(n, bool))
@@ -841,6 +852,30 @@ def fit_road(
     _travelled(fit, tracks, r, s, oneway)
     fit.lines += _middle_lane(fit.lines, s, fit, pick(one.astype(float)) > 0.5)
     return fit
+
+
+def _to_curb(m: np.ndarray, seen: np.ndarray, edge: np.ndarray, r: np.ndarray) -> np.ndarray:
+    """(N,) what the smoothed edge `m` lacks to the curbs the laser scan has (`edge` where
+    `seen`). A wide entrance or a corner's curve is no part of the street's width."""
+    with np.errstate(invalid="ignore"):
+        k = np.flatnonzero(seen & (np.abs(edge - m) < MAX_SHIFT_M))
+    if len(k) * 0.5 < SMALL_SEEN_M:
+        return np.zeros(len(m))
+    d = median_filter((edge - m)[k], 9, mode="nearest")
+    row = np.arange(len(m))
+    full = np.interp(row, k, d)
+    size = min(int(BAY_M / 0.5) | 1, len(m))
+    plain = grey_opening(full, size=size, mode="nearest")
+    apart, n = label(full - plain > 0.15)  # (the round top of a wide bend is no entrance)
+    if n:
+        high = np.concatenate([[0.0], maximum(full - plain, apart, np.arange(1, n + 1))])
+        full = np.where(high[apart] > ENTRANCE_M, plain, full)
+    full = grey_closing(full, size=min(int(BUMP_M / 0.5) | 1, len(m)), mode="nearest")
+    # Far from any curb that was seen the photo decides again.
+    j = np.clip(np.searchsorted(k, row), 0, len(k) - 1)
+    far = np.minimum(np.abs(k[j] - row), np.abs(row - k[np.maximum(j - 1, 0)])) * 0.5
+    full *= np.clip((2.0 * CURB_HOLD_M - far) / CURB_HOLD_M, 0.0, 1.0)
+    return gaussian_filter1d(full, CURB_SMOOTH_M / 0.5, mode="nearest")
 
 
 def _lane_beside(tracks: list[Track], one: np.ndarray, side: int) -> np.ndarray:
