@@ -202,7 +202,7 @@ def test_osm_things(tmp_path):
 class LotPhoto:
     """Grey asphalt with a mulch island, a red car, a yellow bar and a blue square."""
 
-    THINGS = ((shapely.box(10, 10, 13, 22), (120, 108, 92, 150)),
+    THINGS = ((shapely.box(10, 10, 13, 22), (124, 113, 101, 150)),
               (shapely.box(30, 10, 32, 14.5), (150, 40, 40, 90)),
               (shapely.box(20, 40, 28, 41.6), (195, 170, 95, 180)),
               (shapely.box(40, 40, 41.5, 41.5), (150, 165, 185, 160)),
@@ -213,7 +213,7 @@ class LotPhoto:
         r = size / px
         x, z = np.meshgrid(x0 + (np.arange(px) + 0.5) * r, z0 + (np.arange(px) + 0.5) * r)
         out = np.empty((px, px, 4), np.float32)
-        out[:] = (128, 128, 124, 112)
+        out[:] = (128, 126, 118, 112)
         for g, c in self.THINGS:
             out[shapely.contains_xy(g, x, z)] = c
         return out
@@ -230,6 +230,19 @@ def test_the_photo_shows_islands_symbols_and_bars():
     assert bar.centroid.x == pytest.approx(24.0, abs=0.3) and bar.area < 16.0
     assert photo.planted(None, lot) == []
     assert photo.paint_seen(None, lot).yellow == []
+
+
+def test_the_shade_of_a_bare_tree_is_not_mulch():
+    class Shade(LotPhoto):
+        THINGS = ((shapely.box(10, 10, 16, 22), (106, 98, 86, 134)),)  # as warm, only darker
+
+        def square(self, x0, z0, size, px):
+            out = super().square(x0, z0, size, px)
+            out[out[..., 0] == 128] = (138, 130, 116, 146)
+            return out
+
+    lot = shapely.box(0, 0, 60, 60)
+    assert photo.planted(Shade(), lot) == []
 
 
 def test_pavement_is_not_mulch_where_a_photo_reads_all_ground_warmer():

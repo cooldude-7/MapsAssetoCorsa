@@ -438,6 +438,8 @@ def striped(aerial, band: shapely.Geometry, res: float = 0.15) -> bool:
 # What is painted and planted in a parking lot (Ontario 2023 orthophoto, 8 cm pixels: the
 # symbols, hatching and planted islands show clearly).
 PLANTED_M2 = 6.0
+MULCH_DEEP = 48.0  # (R - B) / brightness of a bed of mulch, at least ...
+MULCH_DEEPER = (13.0, 40.0)  # ... and this much more than the pavement round it
 GREEN_SHARE = 0.35  # of an island that is lawn, not mulch
 PAINT_RES_M = 0.15
 CAR_LIKE_M2 = 14.0
@@ -460,6 +462,21 @@ def _mulch_ndvi(aerial, ground: shapely.Geometry) -> float:
     return max(MULCH_NDVI, float(np.median(ndvi[pave])) + MULCH_OVER)
 
 
+def _is_mulch(lab: np.ndarray, i: int, sl, warm: np.ndarray, lum: np.ndarray, inside: np.ndarray,
+              res: float) -> bool:  # fmt: skip
+    """Whether brown blob `i` is a bed: mulch is a deeper brown than the pavement round it. The
+    shade of a bare tree only darkens the pavement, and red cars are far redder."""
+    pad = int(math.ceil(2.5 / res)) + 1
+    win = tuple(slice(max(s.start - pad, 0), s.stop + pad) for s in sl)
+    away = ndimage.distance_transform_edt(lab[win] != i) * res
+    on, by = away == 0, (away > 0.7) & (away < 2.5) & inside[win]
+    if by.sum() < 10:
+        return False
+    deep, pave = (float(np.median(warm[win][m]) / max(np.median(lum[win][m]), 0.05))
+                  for m in (on, by))  # fmt: skip
+    return deep > MULCH_DEEP and MULCH_DEEPER[0] < deep - pave < MULCH_DEEPER[1]
+
+
 def planted(aerial, ground: shapely.Geometry, res: float = 0.25) -> list[tuple]:
     """The planted islands and beds the photo shows on `ground`: (polygon, share that is
     green). Lawn, or the brown of mulch and winter shrubs, which reflects more infrared than
@@ -469,7 +486,8 @@ def planted(aerial, ground: shapely.Geometry, res: float = 0.25) -> list[tuple]:
         return []
     r, _, b, _, ndvi, red, lum = _bands(p.px)
     brown = _mulch_ndvi(aerial, ground)
-    m = (r - b > 8.0) & (ndvi > brown) & (lum < 0.62) & p.inside(ground)
+    inside = p.inside(ground)
+    m = (r - b > 8.0) & (ndvi > brown) & (lum < 0.62) & inside
     k = max(1, int(round(0.5 / p.res)))
     m = ndimage.binary_closing(m, iterations=k)
     m = ndimage.binary_fill_holes(ndimage.binary_opening(m, iterations=k))
@@ -486,7 +504,8 @@ def planted(aerial, ground: shapely.Geometry, res: float = 0.25) -> list[tuple]:
         # rounded like a curb, without the pixels' steps
         poly = poly.buffer(0.6).buffer(-1.1).buffer(0.6).simplify(0.18)
         green = float((ndvi[sl][blob] > 0.18).mean())
-        if area > MULCH_MOST_M2 and green <= GREEN_SHARE:
+        if green <= GREEN_SHARE and (area > MULCH_MOST_M2 or not _is_mulch(lab, i, sl, r - b, lum,
+                                                                          inside, p.res)):
             continue
         out += [(q, green) for q in shapely.get_parts(poly)
                 if q.geom_type == "Polygon" and q.area >= PLANTED_M2]  # fmt: skip
