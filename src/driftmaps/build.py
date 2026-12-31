@@ -91,6 +91,7 @@ import urllib.error
 import warnings
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -234,6 +235,7 @@ from driftmaps.geo.roadside_osm import RoadsideOsm, fetch_roadside_osm
 from driftmaps.geo.router import Continuation, Route, route_continuations, route_text
 from driftmaps.geo.sidewalks import SIDEWALK_SOURCES, fetch_sidewalks
 from driftmaps.geo.street_features import StreetFeatures, fetch_street_features
+from driftmaps.geo.street_photos import fetch_cameras, fetch_images, photo_points
 from driftmaps.geo.water import OsmWater, WaterUnavailable, fetch_water
 from driftmaps.geo.waterfront import ShoreFeature, WaterfrontUnavailable, fetch_waterfront
 from driftmaps.geometry import harbour as harbours  # hook: docks and boats
@@ -295,6 +297,7 @@ from driftmaps.geometry.driveway_clearance import (
     free_spot,
     on_driveway,
 )
+from driftmaps.geometry.facades import add_facades
 from driftmaps.geometry.fuel_canopies import split_canopies
 from driftmaps.geometry.furniture import (
     FurnitureMesh,
@@ -432,6 +435,7 @@ from driftmaps.geometry.vegetation import (
     place_trees,
     tree_scene,
 )
+from driftmaps.geometry.wall_photos import paint_walls, pick_points, wall_colours
 from driftmaps.geometry.walls import WallLines, corridor_polygon, wall_lines, wall_meshes
 from driftmaps.geometry.warrants import (
     Hazard,
@@ -737,6 +741,8 @@ class BuildResult:
                     f"too far {pl['far']}, size {pl['size']}, budget {pl['budget']} "
                     f"({pl.get('mesh_bytes', 0) / 1e6:.1f} of "
                     f"{pl.get('budget_bytes', 0) / 1e6:.0f} MB)"
+                    + (f"; {pl['wall_photos']} walls in the colour of a street photo"
+                       if pl.get("wall_photos") else "")  # fmt: skip
                 )
             rails = ", ".join(f"{k} {v:.0f} m" for k, v in sorted(sc["barriers_m"].items()))
             lines.append(
@@ -1883,6 +1889,7 @@ def _assemble_kn5(
                 plain = scenery.details.plain_buildings(plain)
             stats = building_scene(scene, plain, texture_format="dds")
             add_storefronts(scene, plain)  # sign bands, rooftop units (geometry.storefronts)
+            add_facades(scene, plain)  # shop fronts, awnings, bare walls (geometry.facades)
             counts["buildings"] = stats.vertices
             extra["buildings"] = stats
         if scenery.furniture_meshes:
@@ -2367,22 +2374,56 @@ def _photo_roads(geo: TrackGeometry, aerial: AerialGround, osm: NetworkData | No
     return photo
 
 
-_ROOF_PALETTE: dict[str, np.ndarray] = {}
+_ROOF_PALETTE: dict[str, dict[str, np.ndarray]] = {}
 
 
-def _roof_palette() -> dict[str, np.ndarray]:
-    """Pitched roof style -> its mean colour in the building atlas."""
+def _roof_palette(surface: str = "roof") -> dict[str, np.ndarray]:
+    """Roof (or wall) style -> its mean colour in the building atlas; of a wall band only the
+    end without windows, where it has one."""
     if not _ROOF_PALETTE:
-        from driftmaps.ac.building_textures import STYLES, band_v, building_atlas
+        from driftmaps.ac.building_textures import STYLES, WINDOWED, band_v, building_atlas
 
         img = np.asarray(building_atlas(), np.float64)
         h = img.shape[0]
         for st in STYLES:
-            if st.surface != "roof" or st.name == "flat_membrane":
-                continue
             v0, v1 = band_v(st.name)
-            _ROOF_PALETTE[st.name] = img[int(v0 * h) : int(v1 * h), :, :3].reshape(-1, 3).mean(0)
-    return _ROOF_PALETTE
+            band = img[int(v0 * h) : int(v1 * h), :, :3]
+            if st.name in WINDOWED:
+                band = band[:, int(0.78 * img.shape[1]) : int(0.97 * img.shape[1])]
+            _ROOF_PALETTE.setdefault(st.surface, {})[st.name] = np.median(
+                band.reshape(-1, 3), axis=0)  # fmt: skip
+    return _ROOF_PALETTE[surface]
+
+
+def _wall_colours(geo: TrackGeometry, options: BuildOptions, sc: _Scenery) -> None:
+    """Walls in the colours the street photos show (`geometry.wall_photos`); without Mapillary,
+    a network or photos the buildings keep the colours of their street and kind."""
+    if not options.mapillary or options.mapillary_features is not None or not sc.buildings:
+        return
+    token = resolve_token(options.mapillary_token)[0]
+    asks = {"cache_dir": options.cache_dir, "token": token,
+            "offline": options.offline or not token}  # fmt: skip
+    t0 = time.perf_counter()
+    try:
+        points = photo_points(_route_lonlat(geo), **asks)
+        if not points:
+            return
+        xz = _xz(geo.projection, np.array([p[1:3] for p in points]))
+        cams = fetch_cameras(pick_points(points, xz, sc.buildings), **asks)
+        if not cams:
+            return
+        at = _xz(geo.projection, np.array([(c.lon, c.lat) for c in cams]))
+        got = wall_colours(sc.buildings, cams, at, lambda ps: fetch_images(ps, **asks))
+        stats = paint_walls(sc.buildings, got, _roof_palette("wall"))
+    except MapillaryRevoked:
+        return  # `_mapillary_layer` says so
+    except (MapillaryError, *_DATA_ERRORS) as e:
+        log.info("no wall colours from street photos: %s", _short(e))
+        return
+    log.info("wall colours from street photos: %s in %.1f s", stats, time.perf_counter() - t0)
+    sc.building_report["wall_photos"] = stats["measured"]
+    if stats["measured"] and MAPILLARY_ATTRIBUTION not in sc.attributions:
+        sc.attributions.append(MAPILLARY_ATTRIBUTION)
 
 
 def _network(
@@ -3226,6 +3267,21 @@ def _places_osm(geo: TrackGeometry, options: BuildOptions) -> Places | None:
         return None
 
 
+EXTRAS_MAY_FAIL = True  # the tests switch it off, to see the errors
+
+
+@contextmanager
+def _extra(what: str):
+    """An error in here leaves `what` out, never the whole map: without it, it is still a map."""
+    try:
+        yield
+    except Exception as e:
+        if not EXTRAS_MAY_FAIL:
+            raise
+        log.exception(what)
+        warnings.warn(f"{what} left out ({_short(e)})", stacklevel=4)
+
+
 def _water_plan(geo: TrackGeometry, options: BuildOptions, height_fn, aerial,
                 places: Places | None) -> WaterPlan:  # fmt: skip
     """Where the water near the route is and how high it stands (`geometry.water`; failing
@@ -3282,6 +3338,9 @@ def _landmarks_osm(geo: TrackGeometry, options: BuildOptions) -> Landmarks | Non
         return None
 
 
+_STAND_LATER = {"bench", "bin", "picnic_table"}  # on the finished pavement: `_on_the_pavement`
+
+
 def _landmarks(geo, terrain, ground, item_ground, centres, canopy, aerial, places, sc) -> None:
     """Hook: build them (`geometry.landmarks`), after the buildings, before the trees."""
     net = sc.network
@@ -3292,7 +3351,7 @@ def _landmarks(geo, terrain, ground, item_ground, centres, canopy, aerial, place
         walks = shapely.union_all(list((net.urban_bands or {}).values()))
     edge = cKDTree(np.asarray(terrain.points)[:, [0, -1]])
     marks = Landmarks(
-        [m for m in sc.marks.items
+        [m for m in sc.marks.items if m.kind not in _STAND_LATER
          if m.kind in ("rail", "power_line") or edge.query(mark_xz(m, geo.projection)[0])[0] < 60],
         sc.marks.supports,
     )  # fmt: skip
@@ -4454,7 +4513,9 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             ground_args = area.terrain(net, roads.left_outer, roads.right_outer, terrain_fn)
         # Hook: water (geometry.water): where it is and how high, before anything is placed.
         places_osm = _places_osm(geo, options)
-        water = _water_plan(geo, options, terrain_fn, aerial, places_osm)
+        water = WaterPlan()
+        with _extra("water"):
+            water = _water_plan(geo, options, terrain_fn, aerial, places_osm)
         over_water: list[WaterDeck] = []
         if area is not None and len(water):  # free roam: bridges open underneath
             over_water = water_decks(net, water, area.network.low_bridges)
@@ -4470,12 +4531,15 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         wall_corridor, lot_ids = corridor, frozenset()
         lot_plan: plaza.PlazaPlan | None = None  # hook: geometry.plazas
         if places_osm is not None and options.place_options.drivable_lots:
-            lot_plan = _plaza_plan(geo, places_osm, osm_net, net, corridor, options, area,
+            with _extra("plaza entrances and lanes"):
+                plan = _plaza_plan(geo, places_osm, osm_net, net, corridor, options, area,
                                    near_model.centre[:, [0, 2]])  # fmt: skip
+                terrain = plaza.ease_ground(terrain, plan)
+                lot_plan = plan
             wall_corridor, lot_ids = drivable_corridor(
-                places_osm, geo.projection, corridor, lot_plan.zone
-            )
-            terrain = plaza.ease_ground(terrain, lot_plan)
+                places_osm, geo.projection, corridor,
+                lot_plan.zone if lot_plan is not None else shapely.Polygon(),
+            )  # fmt: skip
         if area is not None:  # free roam: only ground a car can reach is physical
             area.reach(terrain, wall_corridor)
         lines = wall_lines(wall_corridor, fine_zone=fine_zone)
@@ -4550,6 +4614,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 t_part = time.perf_counter()
                 sc.aerial["roofs"] = roof_styles(sc.buildings, aerial, _roof_palette())
                 t_aerial += time.perf_counter() - t_part
+            _wall_colours(geo, options, sc)
             if options.models == "detailed" and sc.buildings:  # detailed models
                 progress("Modelling houses", 0.59)
                 sc.details = DetailScene(track_id, ground)
@@ -4607,13 +4672,21 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 lambda n, of: progress(f"{step} (photo {n + 1} of {of})", 0.66 + 0.01 * n / of),
                 lots=lot_plan,
             )  # fmt: skip
-        progress("Mooring boats", 0.67)  # hook: geometry.harbour
-        sc.harbour = _harbour(geo, sc, ground, aerial, wall_corridor, options, track_id)
+        if sc.marks is not None:  # geometry.landmarks
+            progress("Laying railway tracks, raising towers and steeples", 0.67)
+            with _extra("railways and landmarks"):
+                _landmarks(geo, terrain, ground, item_ground, centres[:, [0, 2]], canopy, aerial,
+                           places_osm, sc)  # fmt: skip
+        progress("Mooring boats", 0.671)  # hook: geometry.harbour
+        with _extra("docks and boats"):
+            sc.harbour = _harbour(geo, sc, ground, aerial, wall_corridor, options, track_id)
         if options.places:
-            progress("Laying paths and parks", 0.665)
-            sc.open_ground = _open_ground(geo, terrain, ground, aerial, wall_corridor, options, sc)
+            progress("Laying paths and parks", 0.673)
+            with _extra("paths and parks"):
+                sc.open_ground = _open_ground(geo, terrain, ground, aerial, wall_corridor, options,
+                                              sc)  # fmt: skip
         if options.parked_cars and net is not None:  # hook: geometry.parked_cars
-            progress("Parking cars", 0.67)
+            progress("Parking cars", 0.675)
             sc.parked = parked_cars.for_build(
                 geo, sc, ground, wall_corridor, track_id,
                 walks=[*roads.urban.get("sidewalk", ()), *roads.urban.get("path", ())],
@@ -4624,14 +4697,6 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if sc.details is not None:  # detailed models (geometry.detail)
             progress("Adding fences and street objects", 0.68)
             _detail_street(geo, sc, roads)
-        if sc.marks is not None:  # geometry.landmarks
-            progress("Laying railway tracks, raising towers and steeples", 0.685)
-            try:
-                _landmarks(geo, terrain, ground, item_ground, centres[:, [0, 2]], canopy, aerial,
-                           places_osm, sc)  # fmt: skip
-            except Exception as e:  # noqa: BLE001 - a map without them is still a map
-                log.exception("landmarks")
-                warnings.warn(f"railways and landmarks left out ({_short(e)})", stacklevel=2)
         if sc.roadside is not None:  # geometry.roadside
             progress("Putting up fences", 0.69)
             _roadside_fences(geo, net, aerial, lidar, item_ground, options, sc)
@@ -4643,7 +4708,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 _trees(geo, lidar.tree_canopy(canopy), options, track_id, sc, lidar.crowns(),
                        lidar, objects, item_ground)  # fmt: skip
         if sc.open_ground is not None:
-            _on_the_pavement(geo, net, roads, ground, options, sc)
+            with _extra("benches and street tree openings"):
+                _on_the_pavement(geo, net, roads, ground, options, sc)
         if sc.parked is not None:  # no car under a tree trunk or through a fence
             fenced = sc.roadside.plan.fence_area() if sc.roadside is not None else ()
             if sc.harbour is not None:  # nor where a boat stands

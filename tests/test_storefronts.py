@@ -240,8 +240,9 @@ def test_inside_a_free_roam_box_nothing_is_too_far():
 def test_a_strip_plaza_front_is_cut_into_units_by_piers():
     s = _place([_fp("t:1", _rect(-30, 40, 60, 9), peak_m=5.6)], shops=SHOPS)["t:1"]
     piers = pilasters(s)
-    assert piers is not None and piers.vertex_count // 24 == 7  # 60 m: eight units
-    cx = piers.positions.reshape(-1, 24, 3)[..., 0].mean(axis=1)
+    assert piers is not None
+    # 60 m: eight units, a stack of blocks (storeys) at each of the seven walls between them.
+    cx = np.unique(piers.positions.reshape(-1, 24, 3)[..., 0].mean(axis=1).round(3))
     assert np.allclose(sorted(cx), np.arange(-22.5, 23, 7.5), atol=0.01)
     assert piers.positions[:, 2].min() < 40.0 < piers.positions[:, 2].max() + 0.05  # proud
     # Each sign hangs inside one unit, between two piers.
@@ -346,11 +347,50 @@ def test_a_corner_shop_opens_on_both_streets():
     assert sum(_place([shop], roads=[side])["t:c"].ground_edges) == 2
 
 
+def test_a_store_is_as_tall_as_most_of_its_roof_not_its_highest_point():
+    row = _fp("t:1", _rect(-30, 40, 60, 15), peak_m=22.0)
+    low = lambda xz: np.where(xz[:, 0] > 25.0, 21.0, 7.5)  # noqa: E731  (a lift shaft)
+    got = _place([row], shops=SHOPS, canopy=low)["t:1"]
+    assert got.use == "retail" and got.eave_h < 9.0
+    tall = lambda xz: np.where(xz[:, 0] > 0.0, 21.0, 7.5)  # noqa: E731  (half of it flats)
+    assert _place([row], shops=SHOPS, canopy=tall)["t:1"].use == "apartments"
+
+
+def test_a_large_nameless_block_four_storeys_high_is_no_house():
+    from driftmaps.geometry.buildings import BuildingOptions, _by_roof
+
+    o = BuildingOptions()
+    fp = _fp("t:1", _rect(0, 40, 30, 20))
+    flat, gable = np.full(200, 12.5), np.linspace(5.0, 11.0, 200)
+    assert _by_roof(fp, 600.0, True, flat, o).kind == "apartments"
+    assert _by_roof(fp, 600.0, True, np.full(200, 9.0), o).kind == "apartments"  # a flat top
+    assert _by_roof(fp, 600.0, True, gable, o) is fp  # a big house
+    assert _by_roof(fp, 600.0, True, np.full(200, 6.5), o).roof_shape == "flat"
+    assert _by_roof(fp, 600.0, False, flat, o) is fp  # in the country: a barn or silo
+    assert _by_roof(fp, 200.0, True, flat, o) is fp
+    club = _fp("t:2", _rect(0, 40, 30, 20), {"name": "Old Mill Club"})
+    assert _by_roof(club, 600.0, True, flat, o) is club
+
+
+def test_shops_side_by_side_wear_different_walls():
+    fps = [_fp(f"t:{i}", _rect(-60 + 9 * i, 12, 9, 15), peak_m=8.0) for i in range(12)]
+    shops = [(np.array([-55.5 + 9 * i, 14.0]), {"shop": "books", "name": f"Shop {i}"})
+             for i in range(12)]  # fmt: skip
+    got = _place(fps, shops=shops)
+    walls = [got[f"t:{i}"].wall_style for i in range(12)]
+    assert all(a != b for a, b in zip(walls[:-1], walls[1:], strict=True)) and len(set(walls)) >= 4
+    fps[3].tags.update({"building": "retail", "building:colour": "red"})
+    fps[4].tags.update({"building": "retail", "building:colour": "red"})
+    got = _place(fps, shops=shops)
+    assert got["t:3"].wall_style == got["t:4"].wall_style  # as mapped
+
+
 def test_piers_stop_at_the_shop_floor_of_a_tall_store():
     def pier_top(peak_m):
         tags = {"building": "retail"}
         b = _place([_fp("t:s", _rect(-30, 40, 60, 9), tags, peak_m=peak_m)], shops=SHOPS)["t:s"]
-        return pilasters(b).positions[:, 1].max() - b.ground_y
+        got = pilasters(b)  # none under upper floors: each shop has a drawn front of its own
+        return 0.0 if got is None else got.positions[:, 1].max() - b.ground_y
 
     assert pier_top(6.0) > 5.0
     assert pier_top(12.0) < 4.0
@@ -365,3 +405,54 @@ def test_a_building_reaching_a_little_into_the_street_is_trimmed_not_lost():
     ring = got["t:near"].ring
     assert ring[:, 1].min() >= 4.0 + BuildingOptions().town_clearance_m - 1e-6
     assert shapely.Polygon(ring).area > 0.75 * 120.0
+
+
+def _garages(b) -> int:
+    return sum(d.style.startswith("garage") for d in b.doors)
+
+
+def test_an_untyped_row_at_the_sidewalk_among_shops_is_a_main_streets_building():
+    # The pavement ends at z = 4; shops across the road, none in the row itself.
+    town = [_fp(f"t:{i}", _rect(-150 + 14 * i, 60, 10, 9), peak_m=7.0) for i in range(20)]
+    across = [(np.array([x, -10.0]), {"shop": "books", "name": "Books"}) for x in (-9.0, 3.0)]
+    far = [(p + [0.0, 150.0], t) for p, t in SHOPS]
+    row = _fp("t:row", _rect(-15, 6.5, 30, 11), peak_m=7.5)
+    got = _place([row, *town], shops=across)["t:row"]
+    assert (got.use, got.ground_style, got.roof.shape) == ("retail", "storefront", "flat")
+    assert not got.shops and not _garages(got)  # plain shop windows, no invented name
+    tall = lambda xz: np.full(len(xz), 12.5)  # noqa: E731
+    big = _fp("t:row", _rect(-20, 6.5, 40, 14))
+    got = _place([big, *town], shops=across, canopy=tall)["t:row"]
+    assert (got.use, got.ground_style) == ("apartments", "storefront")  # flats over shops
+    # Homes: the same row far from any shop, behind front yards, or typed as terrace houses.
+    for fp, shops in (
+        (row, far),
+        (_fp("t:row", _rect(-15, 12, 30, 11), peak_m=7.5), across),
+        (_fp("t:row", _rect(-15, 6.5, 30, 11), {"building": "terrace"}, peak_m=7.5), across),
+    ):
+        home = _place([fp, *town], shops=shops)["t:row"]
+        assert home.category in ("house", "townhouse") and home.ground_style is None
+
+
+def test_a_garage_needs_room_for_a_car_before_it():
+    from driftmaps.geometry.drive_photo import Drives
+
+    town = [_fp(f"t:{i}", _rect(-150 + 14 * i, 60, 10, 9), peak_m=7.0) for i in range(20)]
+
+    def row(gap, strips=None):
+        def drives(bs):
+            return {i: Drives(b.front_normal, strips) for i, b in enumerate(bs)
+                    if b.id.startswith("t:r")}  # fmt: skip
+
+        fps = [_fp(f"t:r{i}", _rect(-120 + 40 * i, 4.0 + gap, 30, 11),
+                   {"building": "terrace"}, peak_m=7.5) for i in range(6)]  # fmt: skip
+        got = _place([*fps, *town], drives=None if strips is None else drives)
+        return sum(_garages(got[f.id]) for f in fps)
+
+    assert row(8.0) > 0 and row(2.5) == 0
+    wide = tuple((-40.0 * i - 20.0, -40.0 * i + 20.0) for i in range(-4, 5))
+    assert row(8.0, wide) > 0 and row(2.5, wide) == 0  # the sidewalk, seen as one wide strip
+    lane = ((-106.5, -103.5),)  # a driveway between lawns
+    assert row(4.0, lane) > 0 and row(2.5, lane) == 0
+    church = _fp("t:ch", _rect(-15, 14, 30, 14), {"building": "church"}, peak_m=9.0)
+    assert not _garages(_place([church, *town])["t:ch"])

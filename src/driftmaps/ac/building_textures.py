@@ -78,7 +78,7 @@ __all__ = [
 
 ATLAS_SIZE = 1024  # width; the atlas is BAND_COUNT / 16 times as tall
 ATLAS_SEED = 20261016
-BAND_COUNT = 64  # 54 used: room to grow without moving a band (each is size / 16 px tall)
+BAND_COUNT = 64  # all used (each is size / 16 px tall)
 STOREY_M = 3.0  # a wall band is one storey tall
 ATLAS_U_M = 48.0  # metres of wall/roof per atlas width (square pixels at 1024 px: 16 x 3 m)
 INSET_PX = 1.5  # v inset at each band edge (texels at the top level)
@@ -159,6 +159,17 @@ _STYLE_NAMES: tuple[tuple[str, Surface], ...] = (
     ("house_windows", "detail"),  # `HOUSE_WINDOWS`: single windows and trim colours, drawn large
     ("ribbon_brown", "wall"),  # dark brown brick with dark glass bands (low hospital wings)
     ("ribbon_buff", "wall"),  # beige brick with dark window bands and grey panels (their towers)
+    # What photos show and the bands above lack (geometry.wall_photos, aerial_ground.roof_styles).
+    ("render_white", "wall"),  # painted brick or render with house windows: main streets
+    ("render_grey", "wall"),
+    ("render_charcoal", "wall"),
+    ("eifs_grey", "wall"),  # plaza walls without windows
+    ("eifs_charcoal", "wall"),
+    ("apartment_red", "wall"),
+    ("apartment_buff", "wall"),
+    ("flat_white", "roof"),  # white membrane
+    ("flat_dark", "roof"),  # black membrane
+    ("flat_gravel", "roof"),  # built-up roof under brownish gravel
 )
 STYLES: tuple[BuildingStyle, ...] = tuple(
     BuildingStyle(n, i, s) for i, (n, s) in enumerate(_STYLE_NAMES)
@@ -168,8 +179,9 @@ WINDOWED = frozenset({
     "siding_white", "siding_cream", "siding_grey", "siding_blue", "siding_tan", "siding_brown",
     "board_white", "brick_red", "brick_brown", "brick_buff", "brick_orange", "brick_charcoal",
     "brick_grey", "brick_pale_red", "stone", "stucco", "brick_tan", "brick_taupe", "stone_tan",
-    "brick_umber",
+    "brick_umber", "render_white", "render_grey", "render_charcoal",
 })  # fmt: skip
+FLAT_ROOFS = ("flat_membrane", "flat_white", "flat_dark", "flat_gravel")
 
 
 @dataclass(frozen=True)
@@ -603,10 +615,27 @@ def _metal(shape, rng, colour: np.ndarray, px_per_m: float) -> np.ndarray:
     return _shade(colour, np.broadcast_to(lum, shape))
 
 
-def _membrane(shape, rng) -> np.ndarray:
-    """Flat roof: grey membrane / ballast gravel with large stains."""
-    lum = 1.0 + 0.05 * _noise(shape, rng, 3.0) + 0.06 * _noise(shape, rng, 0.0)
-    return _shade(_rgb(150, 148, 142), lum)
+def _membrane(shape, rng, colour: np.ndarray, grain: float = 0.02) -> np.ndarray:
+    """Flat roof: a membrane (or gravel: more `grain`) with stains where water stands and the
+    seams of its sheets. A band covers the whole width of a roof, whatever that is."""
+    h, w = shape
+    stain = _noise(shape, rng, 2.6)
+    lum = 1.0 + 0.035 * _noise(shape, rng, 1.6) + grain * _noise(shape, rng, 0.0)
+    lum = lum - 0.10 * np.clip(stain - 0.9, 0.0, 1.2)
+    y = (np.arange(h)[:, None] + 0.5) / h
+    lum = lum - 0.05 * (((y * 7.0) % 1.0) < 1.6 * 7.0 / h)
+    return _shade(colour, lum)
+
+
+def _render(shape, rng, colour: np.ndarray, px_per_m: float, trim: np.ndarray) -> np.ndarray:
+    """Painted brick or render on a main street: a hint of the courses, house windows."""
+    h, w = shape
+    y = np.arange(h)[:, None] + 0.5
+    lum = 1.0 - 0.035 * (((y / (0.075 * px_per_m)) % 1.0) < 0.25)
+    lum = lum + 0.02 * _noise(shape, rng, 2.6) + 0.015 * _noise(shape, rng, 0.4)
+    rgb = _shade(colour, np.broadcast_to(lum, shape))
+    _paint_windows(rgb, rng, px_per_m, _house_window_spans(px_per_m), trim=trim)
+    return rgb
 
 
 def _doors(shape, rng, px_per_m: float) -> np.ndarray:
@@ -1033,6 +1062,17 @@ _SHINGLE = {
     "shingle_brown": _rgb(98, 80, 64),
     "shingle_black": _rgb(40, 40, 42),
 }
+_FLAT = {
+    "flat_membrane": _rgb(150, 148, 142), "flat_white": _rgb(214, 214, 208),
+    "flat_dark": _rgb(82, 80, 80), "flat_gravel": _rgb(128, 121, 112),
+}  # fmt: skip
+_RENDER = {  # wall, window trim
+    "render_white": (_rgb(226, 224, 216), _rgb(70, 72, 76)),
+    "render_grey": (_rgb(150, 151, 150), _rgb(232, 230, 224)),
+    "render_charcoal": (_rgb(74, 75, 80), _rgb(206, 204, 198)),
+}  # fmt: skip
+_EIFS = {"eifs_grey": _rgb(154, 154, 152), "eifs_charcoal": _rgb(80, 81, 85)}
+_APARTMENT = {"apartment_red": _rgb(134, 80, 66), "apartment_buff": _rgb(186, 162, 126)}
 _METAL = {
     "metal_grey": _rgb(160, 164, 166),
     "metal_green": _rgb(62, 92, 66),
@@ -1077,8 +1117,15 @@ def _paint_band(s: BuildingStyle, shape: tuple[int, int], rng: np.random.Generat
         return _shingles(shape, rng, _SHINGLE[n])
     if n in _METAL:
         return _metal(shape, rng, _METAL[n], px_per_m)
-    if n == "flat_membrane":
-        return _membrane(shape, rng)
+    if n in _FLAT:
+        return _membrane(shape, rng, _FLAT[n], 0.06 if n == "flat_gravel" else 0.02)
+    if n in _RENDER:
+        return _render(shape, rng, _RENDER[n][0], px_per_m, _RENDER[n][1])
+    if n in _EIFS:
+        return _eifs(shape, rng, _EIFS[n], px_per_m)
+    if n in _APARTMENT:
+        base = _brick(shape, rng, _APARTMENT[n], px_per_m, windows=False)
+        return _apartment(shape, rng, base, px_per_m)
     if n == "doors":
         return _doors(shape, rng, px_per_m)
     if n == "storefront":

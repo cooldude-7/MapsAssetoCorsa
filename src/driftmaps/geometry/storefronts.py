@@ -28,7 +28,14 @@ from typing import TYPE_CHECKING
 import numpy as np
 import shapely
 
-from driftmaps.ac.building_textures import ATLAS_SIZE, ATLAS_U_M, STOREY_M, band_v
+from driftmaps.ac.building_textures import (
+    ATLAS_SIZE,
+    ATLAS_U_M,
+    STOREY_M,
+    WINDOW_ZONE_M,
+    WINDOWED,
+    band_v,
+)
 from driftmaps.ac.storefront_textures import SIGN_ATLAS, sign_cells, sign_texture
 from driftmaps.geometry.primitives import MeshData, box, compute_tangents, merge, split
 
@@ -41,6 +48,7 @@ __all__ = [
     "add_storefronts",
     "canopy_collision",
     "canopy_mesh",
+    "front_units",
     "pilasters",
     "plan_canopy",
     "rooftop_units",
@@ -100,24 +108,50 @@ def shop_name(tags: Mapping[str, str]) -> str:
     return " ".join(str(tags.get("name") or tags.get("brand") or "").split())[:40]
 
 
-def _units_of(b: Building) -> tuple[list, list]:
-    """A store's front cut into units: (signs, pilasters). A sign is (name, centre XZ on the
-    wall, outward normal XZ, width, height, bottom y); a pilaster (XZ on the wall, normal).
-    Every front wall is cut into equal units, at least one per shop on it and about one per
-    `UNIT_M`; each shop's sign hangs over the unit nearest its point on the map. A building
-    with one shop is one unit with one larger sign."""
+def _front_edges(b: Building) -> list[int]:
+    """The ring edges of `b` that carry a storefront."""
     if b.ground_style != "storefront" or len(b.ring) < 3:
-        return [], []
+        return []
     ring = np.asarray(b.ring, np.float64)
-    nxt = np.roll(ring, -1, axis=0)
-    d = nxt - ring
-    length = np.linalg.norm(d, axis=1)
+    length = np.linalg.norm(np.roll(ring, -1, axis=0) - ring, axis=1)
     flagged = np.ones(len(ring), bool)
     if b.ground_edges is not None and len(b.ground_edges) == len(ring):
         flagged = np.asarray(b.ground_edges, bool)
-    edges = [i for i in range(len(ring)) if flagged[i] and length[i] >= 3.0]
+    return [i for i in range(len(ring)) if flagged[i] and length[i] >= 3.0]
+
+
+def front_units(b: Building) -> list[tuple[int, np.ndarray, np.ndarray, np.ndarray, float]]:
+    """The units along a store's front: (ring edge, start XZ, direction, outward normal, width),
+    at most about 9 m wide (one large store is several bays of glass)."""
+    out = []
+    ring = np.asarray(b.ring, np.float64)
+    names = {}
+    for edge in _units_of(b)[2].values():
+        names[edge] = names.get(edge, 0) + 1
+    for i in _front_edges(b):
+        d = ring[(i + 1) % len(ring)] - ring[i]
+        length = float(np.linalg.norm(d))
+        n = max(names.get(i, 0), round(length / UNIT_M), math.ceil(length / 9.0 - 0.1), 1)
+        along = d / length
+        normal = np.array([-along[1], along[0]])
+        out += [(i, ring[i] + along * length * k / n, along, normal, length / n)
+                for k in range(n)]  # fmt: skip
+    return out
+
+
+def _units_of(b: Building) -> tuple[list, list, dict[str, int]]:
+    """A store's front cut into units: (signs, pilasters, name -> edge). A sign is
+    (name, centre XZ on the wall, outward normal XZ, width, height, bottom y); a pilaster
+    (XZ on the wall, normal).
+    Every front wall is cut into equal units, at least one per shop on it and about one per
+    `UNIT_M`; each shop's sign hangs over the unit nearest its point on the map. A building
+    with one shop is one unit with one larger sign."""
+    edges = _front_edges(b)
     if not edges:
-        return [], []
+        return [], [], {}
+    ring = np.asarray(b.ring, np.float64)
+    d = np.roll(ring, -1, axis=0) - ring
+    length = np.linalg.norm(d, axis=1)
     seen: dict[str, tuple[int, float]] = {}
     for p, tags in b.shops:
         name = shop_name(tags)
@@ -142,7 +176,7 @@ def _units_of(b: Building) -> tuple[list, list]:
         normal = np.array([-d[i][1], d[i][0]]) / length[i]
         along = d[i] / length[i]
         slot_m = length[i] / units
-        if slot_m >= 3.5 and b.use == "retail":  # (no piers up a block of flats)
+        if slot_m >= 3.5 and b.use == "retail" and b.eave_h < 6.5 and not b.row:
             pilasters += [(ring[i] + along * slot_m * k, normal) for k in range(1, units)]
         last = -1
         for k, (t, name) in enumerate(here):
@@ -162,7 +196,7 @@ def _units_of(b: Building) -> tuple[list, list]:
                 continue
             signs.append((name, ring[i] + along * slot_m * (slot + 0.5), normal, w, w / aspect,
                           y0))  # fmt: skip
-    return signs, pilasters
+    return signs, pilasters, {n: e for n, (e, _) in seen.items()}
 
 
 def _signs_of(b: Building) -> list[tuple[str, np.ndarray, np.ndarray, float, float, float]]:
@@ -180,12 +214,14 @@ def pilasters(b: Building, atlas_size: int = ATLAS_SIZE) -> MeshData | None:
     if b.eave_h > PLAZA_WALL_M:  # floors over the shops: the piers stop below their windows
         top = b.ground_y + GROUND_STOREY_M
     tall = top - b.base_y
+    u0 = WINDOW_ZONE_M + 1.0 if b.wall_style in WINDOWED else 0.6  # wall without windows
+    n = max(1, round(tall / STOREY_M))  # storey by storey, so brick stays brick
     for xz, n2 in spots:
         c = xz + n2 * (0.5 * PILASTER_M[1] - 0.02)
-        m = box((c[0], b.base_y + 0.5 * tall, c[1]), (PILASTER_M[0], tall, PILASTER_M[1]),
-                _heading(n2))  # fmt: skip
-        # The top of the wall's band: plain wall above the windows.
-        parts.append(_painted(m, b.wall_style, atlas_size, span_m=0.3, rows=(0.02, 0.1)))
+        for k in range(n):
+            m = box((c[0], b.base_y + tall * (k + 0.5) / n, c[1]),
+                    (PILASTER_M[0], tall / n, PILASTER_M[1]), _heading(n2))  # fmt: skip
+            parts.append(_painted(m, b.wall_style, atlas_size, u0=u0, span_m=0.5, rows=(0, 1)))
     return merge(parts)
 
 

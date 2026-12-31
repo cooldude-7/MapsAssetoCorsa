@@ -38,6 +38,9 @@ HEALTH_WING_M = 23.0
 EDGE_M = 1.6  # DSM cells this close to a wall mix roof and ground
 
 
+INSET_M = 0.08
+
+
 def _group(h: np.ndarray) -> np.ndarray:
     """Level heights (ascending) of the cell heights `h`: k-medians in one dimension, merged
     until neighbours are at least `STEP_M` apart."""
@@ -132,8 +135,9 @@ def roof_levels(
             parts += [q for q in shapely.get_parts(p.intersection(below)) if q.area >= MIN_PART_M2]
         nxt = []
         for p in parts:
-            q = shapely.Polygon(p.exterior).simplify(0.3)
-            if q.is_valid and q.area >= MIN_PART_M2:
+            # A hand's breadth inside the wall below: signs and shop fronts hang on that one.
+            q = shapely.Polygon(p.exterior).simplify(0.3).intersection(lp.buffer(-INSET_M))
+            if q.geom_type == "Polygon" and q.is_valid and q.area >= MIN_PART_M2:
                 nxt.append(q)
                 r = np.asarray(q.exterior.coords)[:-1]
                 w = shapely.orient_polygons(shapely.Polygon(o + r @ np.stack([ax, sx])),

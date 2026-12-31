@@ -658,3 +658,26 @@ def test_the_street_names_stay_on_the_post_of_a_stop_sign_that_moves():
     name, stop = _off_driveways(signs, net, [])
     assert name.xz == stop.xz
     assert net.driveways[0].polygon.distance(shapely.Point(stop.xz)) >= 0.6
+
+
+def test_a_failing_extra_costs_only_itself(forks_route, tmp_path, monkeypatch):
+    """Water, plazas, boats and paths: an error in one of them leaves it out of the map."""
+    from driftmaps import build
+    from driftmaps.geo.places import Places
+
+    def broken(*args, **kwargs):
+        raise AttributeError("'NoneType' object has no attribute 'difference'")
+
+    steps = {"_water_plan": "water", "_plaza_plan": "plaza entrances and lanes",
+             "_harbour": "docks and boats", "_open_ground": "paths and parks"}  # fmt: skip
+    for name in steps:
+        monkeypatch.setattr(build, name, broken)
+    opts = scenery_options(forks_route, tmp_path, osm_places=Places(), **FAST)
+    with pytest.raises(AttributeError):  # in the tests they are seen (tests/conftest.py)
+        build_track(forks_route, tmp_path / "strict", opts)
+    monkeypatch.setattr(build, "EXTRAS_MAY_FAIL", True)
+    res = build_track(forks_route, tmp_path / "out", opts)
+    assert (res.track_dir / f"{TRACK_ID}.kn5").exists()
+    said = " ".join(res.warnings)
+    for what in steps.values():
+        assert f"{what} left out" in said

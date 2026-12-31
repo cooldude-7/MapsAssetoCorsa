@@ -9,9 +9,8 @@ together are recent ("new"), low ones "older", and houses outside towns "country
 was built on its own and there is no street family. ASSUMED mixes, set against street photos of
 the test routes (tan and brown brick, stone ground floors, brown-grey roofs).
 
-Street photos are not used for the brick colour: the map service gives points for signs and
-poles, not outlines of house walls, and the same wall differs by 60 grey levels between two
-cameras (docs/COLOURS.md).
+That is the starting point. Where street photos show a wall, `geometry.wall_photos` replaces
+its style by the nearest to the measured colour afterwards (docs/COLOURS.md).
 
 **Large buildings** (`large_use`, `large_wall`, `farm_like`): from the building's OSM tags, then
 its name, then the land it stands on, then its shape. OSM's `building:colour` and

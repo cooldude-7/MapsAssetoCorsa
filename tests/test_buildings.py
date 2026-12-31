@@ -558,7 +558,8 @@ def test_houses_stand_where_the_free_roam_tour_jumps_to_the_next_street():
     a, b = _straight_road(), _straight_road()
     centre = np.concatenate([a.centre, b.centre + [0.0, 0.0, 200.0]])
     model = SimpleNamespace(centre=centre, outer=np.full(len(centre), 4.0),
-                            half_width=np.full(len(centre), 3.0))  # fmt: skip
+                            half_width=np.full(len(centre), 3.0),
+                            s=np.concatenate([a.s, a.s[-1] + b.s]))  # fmt: skip
     # The jump runs from (300, 0) to (-300, 200).
     fps = [_fp("osm:w1", _rect(0, 100, 10, 8)), _fp("osm:w2", _rect(50, 200, 10, 8))]
     bs = place_buildings(fps, PROJ, model, _flat())

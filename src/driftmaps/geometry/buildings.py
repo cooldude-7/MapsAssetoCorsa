@@ -100,6 +100,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import itertools
 import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
@@ -435,8 +436,10 @@ _USE_WALLS: dict[str, tuple[tuple[str, float], ...]] = {
 }  # fmt: skip
 # A shop of two storeys or more that is no big box (a main street's row, a plaza's two-storey
 # block): offices or flats upstairs, so brick with windows over the storefront. ASSUMED mix.
-_SHOP_ROW_WALLS = (("brick_red", 28), ("brick_buff", 20), ("brick_brown", 16), ("brick_tan", 16),
-                   ("brick_grey", 10), ("brick_pale_red", 10))  # fmt: skip
+# On real main streets about a third of the fronts are painted (street photos of two of them).
+_SHOP_ROW_WALLS = (("brick_red", 24), ("brick_buff", 12), ("brick_brown", 14), ("brick_tan", 8),
+                   ("brick_grey", 4), ("brick_pale_red", 6), ("render_white", 12),
+                   ("render_grey", 7), ("render_charcoal", 7), ("stucco", 6))  # fmt: skip
 _SHOP_ROW_EAVE_M = 6.5
 _SHOP_ROW_MAX_M2 = 1500.0
 _USE_GROUND = {"retail": "storefront", "industrial": "loading_docks"}
@@ -449,6 +452,13 @@ _STORE_AMENITIES = _RETAIL_AMENITIES | {"car_wash", "ice_cream", "food_court", "
 _STORE_MIN_M2 = 40.0
 _STORE_SOFT_M2 = 400.0
 _STORE_TOWER_M = 14.0
+_CAR_M = 5.0  # a front garage needs this much between its wall and the pavement
+_DRIVE_M = 3.0  # ... or this much, where the photo shows a driveway
+_AMONG_M, _AMONG_SHOPS = 40.0, 2  # so many shops this near: a main street (ASSUMED)
+_ROW_M = 14.0  # a main street's shops stand this close to the middle of the street (ASSUMED)
+_BY_SHOPS = "driftmaps:by_shops"  # a tag: typed from the shops in it (`as_store`)
+_FLATS_M, _FLAT_BLOCK_M, _BLOCK_MIN_M2 = 11.0, 8.5, 350.0  # `_by_roof`
+_LEVEL_M = 2.0  # a roof whose lidar heights lie this close together (p10 to p90) is flat
 _SHELTER_MAX_M2 = 80.0  # an untyped building this small inside a parking lot is a shelter
 _CANOPY_TOP_M = 5.4  # a fuel canopy's deck top without a measured height (4.5 m clear)
 _FUEL_NEAR_M = 40.0  # a roof this close to a fuel station's point is its canopy, with pumps
@@ -775,6 +785,10 @@ class Building:
     front_edge: int | None = None
     doors: tuple[Door, ...] = ()
     wall_u0: tuple[float, ...] | None = None
+    street_y: tuple[tuple[float, float] | None, ...] = ()  # shop fronts: the ground before it
+    row: tuple[tuple[np.ndarray, np.ndarray, str], ...] = ()  # (from, to, wall style) per shop
+    roof_parts: tuple[tuple[shapely.Polygon, str], ...] = ()  # a flat roof of several colours
+    wall_tagged: bool = False  # the map says what the wall is: photos don't change it
     # Commercial use ("retail", "industrial", "institutional", "office", "apartments" or ""),
     # the band of the ground storey (storefronts, loading docks) on the ring edges flagged in
     # `ground_edges` (None: every edge), and a parapet: a flat roof this far below the wall top.
@@ -784,6 +798,7 @@ class Building:
     parapet_m: float = 0.0
     landmark: bool = False  # placed whatever the budget (`_landmark`)
     palette: object | None = None  # a house's `building_colours.HousePalette`, by its street
+    car_room: bool = True  # a car fits before the front wall: it may have a garage door there
     drives: Drives | None = None  # its driveway in the aerial photo (`drive_photo`)
     shape: object | None = None  # a house with its garage, gables and units (`house_shapes`)
     levels: tuple[Building, ...] = ()  # higher parts on a large flat roof (`roof_levels`)
@@ -1101,6 +1116,36 @@ def _measured(fp: Footprint) -> tuple[float | None, float | None, str]:
     return peak, None, "nrcan"
 
 
+def _by_roof(
+    fp: Footprint, area: float, town: bool, lidar: np.ndarray | None, o: BuildingOptions
+) -> Footprint:
+    """`fp` retyped by how high most of its roof is, where no tag says what it is.
+
+    A store counts as flats over shops by its highest point alone (`as_store`); that may be a lift
+    shaft or one narrow wing, so with lidar a quarter of the roof must be that high.
+    The other way round, a large nameless block in town as high as four storeys, or with a flat top
+    three storeys up, is no house: flats."""
+    ours = _BY_SHOPS in fp.tags
+    if not ours and (fp.kind != "yes" or not town or area < _BLOCK_MIN_M2
+                     or any(fp.tags.get(k) for k in ("amenity", "leisure", "name"))):  # fmt: skip
+        return fp
+    v = np.asarray(lidar if lidar is not None else [], np.float64)
+    v = v[np.isfinite(v) & (v >= o.min_lidar_height_m)]
+    if v.size < o.min_lidar_samples:
+        return fp
+    p10, med, p75, p90 = np.percentile(v, (10, 50, 75, 90))
+    if ours:
+        kind = "apartments" if p75 >= _FLATS_M else "retail"
+    elif med >= _FLATS_M or (med >= _FLAT_BLOCK_M and p90 - p10 <= _LEVEL_M):
+        kind = "apartments"
+    elif p90 - p10 <= _LEVEL_M and area >= 400.0 and not fp.roof_shape:
+        # As big and as level as that is no gable, whatever one mast on it measures.
+        return dataclasses.replace(fp, tags={**fp.tags, "roof:shape": "flat"})
+    else:
+        return fp
+    return fp if kind == fp.kind else dataclasses.replace(fp, tags={**fp.tags, "building": kind})
+
+
 def _roof_shape(
     fp: Footprint, cat: str, area: float, half_width: float, aspect: float,
     spread: float | None, o: BuildingOptions, seed: object,
@@ -1376,6 +1421,26 @@ def _front_edge(ring: np.ndarray, towards: np.ndarray) -> int:
     return int(np.argmax(score))
 
 
+def _car_room(b: Building, on_road: Callable[[np.ndarray], np.ndarray]) -> bool:
+    """Whether a home's car fits between the front wall and the pavement, or the photo shows a
+    driveway there. A strip as wide as the front is the sidewalk itself, not a driveway."""
+    if b.kind in ("church", "chapel", "dormitory"):
+        return False  # drawn like a house, but none
+    if b.front_edge is None or b.front_normal is None:
+        return True
+    p, q = b.ring[b.front_edge], b.ring[(b.front_edge + 1) % len(b.ring)]
+    out = np.linspace(0.5, _CAR_M, 10)[:, None, None] * b.front_normal
+    pts = p + np.array([0.2, 0.5, 0.8])[None, :, None] * (q - p) + out
+    on = on_road(pts.reshape(-1, 2)).reshape(10, 3)
+    if on.any(axis=0).sum() < 2:
+        return True
+    if on[np.linspace(0.5, _CAR_M, 10) <= _DRIVE_M].any(axis=0).sum() >= 2:
+        return False
+    strips = b.drives.strips if b.drives is not None else ()
+    front = float(np.ptp(b.ring @ np.array([-b.front_normal[1], b.front_normal[0]])))
+    return bool(strips) and sum(v - u for u, v in strips) <= 0.6 * front
+
+
 def _door_spans(
     b: Building, length: float, o: BuildingOptions, seed: object
 ) -> list[tuple[str, float, float, float]]:
@@ -1388,6 +1453,8 @@ def _door_spans(
         share = o.town_garage_share if b.town else o.attached_garage_share
         if b.drives is not None:  # as the photo shows
             u = 0.0 if b.drives.strips else 1.0
+        if not b.car_room:
+            u = 1.0
         if b.town and 4.2 <= length < 10.0 and b.area_m2 >= 90.0 and u < share:
             # A subdivision house whose front wall is broken up: the garage is the wall that
             # faces the street (often a bump-out), one door filling it.
@@ -1435,6 +1502,7 @@ def _door_spans(
         garages = unit >= gd.width_m + 1.0 and _u01(seed, b.id, "rowgarage") < 0.8
         if b.drives is not None:
             garages = unit >= gd.width_m + 1.0 and bool(b.drives.strips)
+        garages = garages and b.car_room
         room = unit >= gd.width_m + dw + 1.4
         for k in range(n):
             x0 = k * unit
@@ -1505,6 +1573,79 @@ def _place_doors(
         b.doors = tuple(doors.get(b.id, ()))
 
 
+def _split_row(b: Building) -> None:
+    """Sources draw a main street's block as one footprint, but it is a row of shops, each with
+    a front of its own: every unit gets its own wall (`Building.row`), for the storeys above
+    it too. Only right at a street with two or more shops known; a plaza stays one building."""
+    from driftmaps.geometry.storefronts import front_units, shop_name
+
+    units = front_units(b)
+    if len(units) < 2 or len({shop_name(t) for _, t in b.shops} - {None, ""}) < 2:
+        return
+    row, last = [], ""
+    for k, (_, start, along, _, w) in enumerate(units):
+        style = b.wall_style if k == 0 else _pick(
+            [s for s in _SHOP_ROW_WALLS if s[0] != last], _u01(b.id, k, "row"))  # fmt: skip
+        row.append((start, start + w * along, style))
+        last = style
+    b.row = tuple(row)
+    for part in b.levels:
+        part.row = b.row
+
+
+def row_pieces(b: Building, a: np.ndarray, d: np.ndarray, length: float) -> list:
+    """The wall from `a` along the unit vector `d` cut at the shops of `b.row` that it stands
+    on or right behind: [(from, to, style or None)] in metres."""
+    n = np.array([-d[1], d[0]])
+    got = []
+    for p, q, style in b.row:
+        if abs((p - a) @ n) < 0.6 and abs((q - a) @ n) < 0.6 and (q - p) @ d > 0:
+            x0, x1 = max(0.0, float((p - a) @ d)), min(length, float((q - a) @ d))
+            if x1 - x0 > 0.05:
+                got.append((x0, x1, style))
+    if not got:
+        return []
+    out, x = [], 0.0
+    for x0, x1, style in sorted(got):
+        if x0 > x + 0.05:
+            out.append((x, x0, None))
+        out.append((x if x0 <= x + 0.05 else x0, x1, style))
+        x = x1
+    if length > x + 0.05:
+        out.append((x, length, None))
+    else:
+        out[-1] = (out[-1][0], length, out[-1][2])
+    return out
+
+
+def _at_street_level(b: Building, ground: Callable[[np.ndarray], np.ndarray]) -> None:
+    """Shops stand level with the sidewalk before their front, not with the ground under the
+    middle of the building; the roof stays where it is."""
+    if b.ground_style != "storefront" or not b.use:
+        return
+    ring = np.asarray(b.ring, np.float64)
+    d = np.roll(ring, -1, axis=0) - ring
+    length = np.linalg.norm(d, axis=1)
+    flags = b.ground_edges if b.ground_edges is not None else [True] * len(ring)
+    edges = [i for i in range(len(ring)) if flags[i] and length[i] >= 3.0]
+    if not edges:
+        return
+    out = np.stack([-d[:, 1], d[:, 0]], axis=1) / np.maximum(length, 1e-9)[:, None]
+    ends = np.array([ring[i] + t * d[i] + 0.6 * out[i] for i in edges for t in (0.1, 0.9)])
+    y = np.asarray(ground(ends), np.float64).reshape(-1, 2)
+    if not np.all(np.isfinite(y)):
+        return
+    top = b.eave_y
+    new = min(float(np.average(y.mean(axis=1), weights=length[edges])),
+              top - _GROUND_STOREY_M - 0.2)  # fmt: skip
+    b.eave_h, b.ground_y = top - new, new
+    b.base_y = min(b.base_y, float(y.min()) - 0.5)
+    street: list[tuple[float, float] | None] = [None] * len(ring)
+    for i, (p, q) in zip(edges, y, strict=True):
+        street[i] = (float(p - 0.125 * (q - p)), float(q + 0.125 * (q - p)))  # the wall's ends
+    b.street_y = tuple(street)
+
+
 def _wall_starts(b: Building, seed: object) -> tuple[float, ...] | None:
     """Per-edge atlas u start (metres): whole windows centred on house walls, blank walls on
     garages and sheds in a windowed style; None (continuous) for the other bands."""
@@ -1517,6 +1658,28 @@ def _wall_starts(b: Building, seed: object) -> tuple[float, ...] | None:
         round(wall_u_start(float(L), _u01(seed, b.id, "win", i), windows), 4)
         for i, L in enumerate(seg)
     )
+
+
+def _vary_rows(buildings: Sequence[Building]) -> None:
+    """No two shops side by side in the same wall (unless the map says so): each was built, or
+    painted, by somebody else."""
+    rows = [b for b in sorted(buildings, key=lambda b: b.id)
+            if b.use == "retail" and b.wall_style in dict(_SHOP_ROW_WALLS)]  # fmt: skip
+    if len(rows) < 2:
+        return
+    polys = [b.polygon for b in rows]
+    near = shapely.STRtree(polys).query(polys, predicate="dwithin", distance=1.5)
+    beside: dict[int, list[int]] = {}
+    for i, j in near.T:
+        if i != j:
+            beside.setdefault(int(i), []).append(int(j))
+    for i, b in enumerate(rows):
+        taken = {rows[j].wall_style for j in beside.get(i, ()) if j < i or rows[j].wall_tagged}
+        if b.wall_tagged or b.wall_style not in taken:
+            continue
+        free = [(n, w) for n, w in _SHOP_ROW_WALLS if n not in taken]
+        if free:
+            b.wall_style = _pick(free, _u01(b.id, "row"))
 
 
 def _match_outbuildings(buildings: Sequence[Building], seed: object) -> None:
@@ -1674,10 +1837,35 @@ def place_buildings(
         if not (own or land or mine):
             return fp
         tall = fp.peak_m is not None and fp.peak_m >= _STORE_TOWER_M  # flats over the shops
-        tags = {**t, "building": "apartments" if tall else "retail"}
+        tags = {**t, "building": "apartments" if tall else "retail", _BY_SHOPS: "yes"}
         if not (own or land) and poly.area < _STORE_SOFT_M2:
             tags["driftmaps:soft_store"] = "yes"
         return dataclasses.replace(fp, tags=tags)
+
+    def on_road(xz: np.ndarray) -> np.ndarray:
+        """Whether each XZ point is on the pavement of a built road."""
+        d, j = tree.query(xz)
+        on = d <= outer[j]
+        if paved is not None and not paved.is_empty:
+            on |= shapely.contains_xy(paved, xz)
+        return on
+
+    def on_main_street(fp: Footprint, poly: shapely.Polygon, d_edge: float, long_: bool,
+                       fit: object | None) -> bool:  # fmt: skip
+        """An untyped building at the sidewalk among shops: a main street's, not a house with
+        a garage. A roof measured with a slope says house, unless it is far too big for one."""
+        if fp.kind != "yes" or shop_tree is None or any(
+                fp.tags.get(k) for k in ("name", "amenity", "leisure")):  # fmt: skip
+            return False
+        gap = min(d_edge, math.inf if paved is None or paved.is_empty else poly.distance(paved))
+        big = poly.area >= _BLOCK_MIN_M2 + 50.0
+        flat = fit is not None and fit.shape == ROOF_FLAT and poly.area >= 150.0
+        if gap >= _CAR_M or not (big or flat or (long_ and fit is None)):
+            return False
+        c = poly.centroid
+        near = shop_tree.query_ball_point([c.x, c.y], _AMONG_M + 0.5 * poly.length)
+        shops_ = shapely.points([shop_pts[i][0] for i in near]) if near else np.array([])
+        return int((shapely.distance(shops_, poly) <= _AMONG_M).sum()) >= _AMONG_SHOPS
 
     for fp in footprints:
         poly = _to_polygon(fp, projection)
@@ -1803,12 +1991,20 @@ def place_buildings(
         if g.size == 0:
             continue
         ground_y, base_y = float(np.median(g)), float(g.min()) - o.sink_m
+        mapped, fp = fp, _by_roof(fp, poly.area, town, lidar[k], o)
         centre, L, S, hl, hw = _min_rect(poly)
         farm = farm_like(poly, 2.0 * hl, 2.0 * hw, around[k], farm_share[k],
                          bool(fp.tags.get("name")))  # fmt: skip
         # Hook: a roof measured from the lidar point cloud (geometry.lidar_detail).
         is_roof = fp.kind == "roof"
         fit = roof_fit(fp, poly, (centre, L, S, hl, hw)) if roof_fit and not is_roof else None
+        long_ = 2.0 * max(hl, hw) >= o.row_min_length_m and poly.area >= o.row_min_area_m2
+        street_row = town and on_main_street(mapped, poly, d_edge, long_, fit)
+        if street_row:
+            tall = fp.peak_m is not None and fp.peak_m >= _STORE_TOWER_M
+            fp = _by_roof(dataclasses.replace(mapped, tags={
+                **mapped.tags, "building": "apartments" if tall else "retail", _BY_SHOPS: "yes"}),
+                poly.area, town, lidar[k], o)  # fmt: skip
         if fp.tags.get("driftmaps:soft_store"):  # a shop point in a small untyped building
             if fit is not None and fit.shape != ROOF_FLAT:  # a business in a house
                 fp = dataclasses.replace(fp, tags={k: v for k, v in fp.tags.items()
@@ -1889,7 +2085,8 @@ def place_buildings(
         front = _front_edge(ring, towards / nt) if nt > 1e-6 else None
         flat_use = use if shape == ROOF_FLAT else ""
         ground_style = _USE_GROUND.get(flat_use)
-        if use in _SHOP_FLOORS and held.get(fp.id) and eave >= _GROUND_STOREY_M + 1.0:
+        shop_floor = street_row or held.get(fp.id)
+        if use in _SHOP_FLOORS and shop_floor and eave >= _GROUND_STOREY_M + 1.0:
             ground_style = "storefront"  # shops under flats, offices, a garage, a gabled roof
         ground_edges = None
         if ground_style and front is not None:
@@ -1933,6 +2130,8 @@ def place_buildings(
                 ground_edges=ground_edges,
                 parapet_m=_USE_PARAPET_M.get(flat_use, 0.0),
                 landmark=lm,
+                wall_tagged=bool(use and (fp.tags.get("building:colour")
+                                          or fp.tags.get("building:material"))),  # fmt: skip
                 # Its shops; a named store mapped as the building itself is its own.
                 shops=held.get(fp.id) or (((np.array([cpt.x, cpt.y]), fp.tags),)
                                           if use == "retail" and fp.tags.get("name") else ()),
@@ -1946,12 +2145,15 @@ def place_buildings(
             rep["canopies"] += 1
     if streets is not None:  # a street is one family (geometry.building_colours)
         colour_houses(out, streets)
+    _vary_rows(out)
     _match_outbuildings(out, seed)
     for i, found in (drives(out) if drives is not None else {}).items():
         out[i].drives = found
         if found.strips:  # it may be on the other street of a corner house
             out[i].front_edge = _front_edge(out[i].ring, found.out)
     for b in out:
+        if b.category in ("house", "townhouse"):
+            b.car_room = _car_room(b, on_road)
         b.wall_u0 = _wall_starts(b, seed)
     if o.doors:
         _place_doors(out, ground, o, seed)
@@ -1969,7 +2171,15 @@ def place_buildings(
                     b.roof = dataclasses.replace(b.roof, shape=ROOF_HIPPED)
             if b.use and canopy is not None:
                 split_levels(b, canopy)
+                for part in b.levels:
+                    part.wall_u0 = _wall_starts(part, seed)
         rep["shaped"] = sum(b.shape is not None for b in out)
+
+    for b in out:
+        _at_street_level(b, ground)
+        if (b.use == "retail" and not b.wall_tagged
+                and any_lines[int(any_tree.nearest(b.polygon))].distance(b.polygon) <= _ROW_M):
+            _split_row(b)  # fmt: skip
 
     # Byte budget: the street front always (within `frontage_m` of the drivable edge), then
     # the rest nearest the road relative to size first, within the town or country budget.
@@ -2117,7 +2327,7 @@ def _wall_rows(b: Building, storey_m: float, sink_m: float = 0.5) -> np.ndarray:
     floors = _floors(b, storey_m)
     n = len(floors) - 1
     rows = [(floors[k], floors[k + 1], 1.0, 0.0) for k in range(n)]
-    if b.ground_y - b.base_y > sink_m + _FOUNDATION_MIN_M:
+    if b.ground_y - b.base_y > sink_m + _FOUNDATION_MIN_M or (b.ground_style and b.use):
         rows.insert(0, (b.base_y, b.ground_y, 1.0, 0.9))
     else:
         rows[0] = (b.base_y, floors[1], 1.0, 0.0)
@@ -2184,6 +2394,10 @@ def _walls(b: Building, ring: np.ndarray, rows: np.ndarray, size: int) -> MeshDa
         if b.ground_edges is None or len(b.ground_edges) != len(b.ring)
         else np.asarray(b.ground_edges, bool)
     )
+    # A shop front's windows upstairs are real panes (geometry.facades): its wall repeats the
+    # band's end without windows.
+    blank = ATLAS_U_M - WINDOW_ZONE_M - 0.4
+    fronts = ground & (b.ground_style == "storefront" and bool(b.use) and b.wall_style in WINDOWED)
     pos, nrm, uvs, idx = [], [], [], []
     count = 0
     for i in range(n):
@@ -2192,12 +2406,21 @@ def _walls(b: Building, ring: np.ndarray, rows: np.ndarray, size: int) -> MeshDa
         d = (c - a) / length
         normal = np.array([-d[1], 0.0, d[0]])  # left of the edge = outside (clockwise ring)
         ya, yb = top[i], top[(i + 1) % n]
-        for lo, hi, f_lo, f_hi in rows:
-            low = bool(b.ground_style) and hi <= first + 1e-6 and bool(ground[edge[i]])
-            vt, vb = (g_top, g_bot) if low else (v_top, v_bot)
+        cuts = [0.0, length]
+        if fronts[edge[i]]:
+            k0, k1 = int(dist[i] // blank) + 1, int(math.ceil((dist[i] + length) / blank))
+            cuts[1:1] = [k * blank - dist[i] for k in range(k0, k1)
+                         if 0.01 < k * blank - dist[i] < length - 0.01]  # fmt: skip
+        pieces = row_pieces(b, a, d, length) if b.row else []
+        pieces = pieces or [(x0, x1, None) for x0, x1 in itertools.pairwise(cuts)]
+        for (lo, hi, f_lo, f_hi), (x0, x1, own) in itertools.product(rows, pieces):
+            low = (bool(b.ground_style) and b.ground_y + 1e-6 < hi <= first + 1e-6
+                   and bool(ground[edge[i]]))  # fmt: skip
+            vt, vb = (g_top, g_bot) if low else band_v(own, size) if own else (v_top, v_bot)
             if lo >= max(ya, yb) - 1e-9:
                 break
-            poly = [(0.0, lo), (length, lo), (length, min(hi, yb)), (0.0, min(hi, ya))]
+            y0, y1 = ya + (yb - ya) * x0 / length, ya + (yb - ya) * x1 / length
+            poly = [(x0, lo), (x1, lo), (x1, min(hi, y1)), (x0, min(hi, y0))]
             poly = _dedupe_loop(poly)
             if len(poly) < 3:
                 continue
@@ -2207,6 +2430,12 @@ def _walls(b: Building, ring: np.ndarray, rows: np.ndarray, size: int) -> MeshDa
             xyz[:, 2] = a[1] + uv_[:, 0] * d[1]
             xyz[:, 1] = uv_[:, 1]
             u = (s0[i] + uv_[:, 0]) / ATLAS_U_M
+            if own and not low:
+                if own in WINDOWED:
+                    u = (WINDOW_ZONE_M + 0.2 + uv_[:, 0] - x0) / ATLAS_U_M
+            elif fronts[edge[i]] and not low:
+                u = (WINDOW_ZONE_M + 0.2 + uv_[:, 0] - x0
+                     + (dist[i] + x0 + 1e-6) % blank) / ATLAS_U_M  # fmt: skip
             if full and lo >= b.eave_y - 1e-6 and e_len[i] <= _GABLE_BLANK_M:
                 u = (g0[i] + uv_[:, 0]) / ATLAS_U_M
                 f_lo, f_hi = 1.0, g_hi
@@ -2292,15 +2521,20 @@ def _planar_piece(
 
 
 def _roof(b: Building, ring: np.ndarray, size: int, margin: float) -> list[MeshData]:
-    v_top, v_bot = band_v(b.roof_style, size)
     foot = shapely.Polygon(ring)
     if not foot.is_valid:
         foot = shapely.make_valid(foot)
     drop = _parapet(b)
     ring_top = b.eave_y - drop + b.roof.height(ring)
     out = []
-    for region, grad, h_c in b.roof.regions(margin):
+    parts = b.roof_parts if b.roof.shape == ROOF_FLAT and b.roof.rise <= 0.0 else ()
+    for (region, grad, h_c), (part, style) in itertools.product(
+        b.roof.regions(margin), parts or ((None, b.roof_style),)
+    ):
+        v_top, v_bot = band_v(style, size)
         piece = shapely.intersection(foot, region, grid_size=1e-7)
+        if part is not None:
+            piece = shapely.intersection(piece, part, grid_size=1e-7)
         polys = [p for p in shapely.get_parts(piece) if isinstance(p, shapely.Polygon)]
         polys = [p for p in polys if p.area > 1e-8]
         if not polys:
@@ -2321,8 +2555,11 @@ def _roof(b: Building, ring: np.ndarray, size: int, margin: float) -> list[MeshD
             u = (tris @ right) / ATLAS_U_M + b.u_offset / ATLAS_U_M
             frac = np.clip((b.roof.rise - h) / max(b.roof.rise, 1e-9), 0.0, 1.0)
         else:
+            # The band spans the roof's width; as many times wider than a storey as that is,
+            # it is stretched along the roof too, or its stains become streaks.
             rel = tris - b.roof.centre
-            u = (rel @ b.roof.long_axis + b.u_offset) / ATLAS_U_M
+            wide = max(1.0, 2.0 * b.roof.half_width / STOREY_M)
+            u = (rel @ b.roof.long_axis / wide + b.u_offset) / ATLAS_U_M
             frac = np.clip(
                 0.5 + (rel @ b.roof.short_axis) / (2 * b.roof.half_width + 1e-9), 0.0, 1.0
             )
