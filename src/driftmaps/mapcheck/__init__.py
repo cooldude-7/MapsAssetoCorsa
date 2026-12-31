@@ -22,7 +22,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from driftmaps.mapcheck import edges, intersections, lines, placement, signs, standing, surfaces
+from driftmaps.mapcheck import (
+    edges,
+    intersections,
+    lines,
+    photo_edge,
+    placement,
+    signs,
+    standing,
+    surfaces,
+)
 from driftmaps.mapcheck.context import Ctx, Tris
 from driftmaps.mapcheck.wording import KINDS, headline, place, sentence
 
@@ -43,6 +52,7 @@ CHECKS: dict[str, Check] = {
     "signs": signs.signs,
     "intersections": intersections.intersections,
     "edges": edges.edges,
+    "curbs": photo_edge.photo_edge,
     "lines": lines.lines,
     "in_buildings": placement.in_buildings,
     "lights_in_driveways": placement.lights_in_driveways,

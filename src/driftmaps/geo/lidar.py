@@ -162,6 +162,8 @@ class LidarPoints:
     tiles: list[LidarTile] = field(default_factory=list)
     # Per tile: the classes it uses at all (a survey without class 6 leaves roofs in class 1).
     tile_classes: list[frozenset[int]] = field(default_factory=list)
+    # (N,) uint16: how much light came back. Asphalt is dark, concrete, paint and grass are not.
+    intensity: np.ndarray = field(default_factory=lambda: np.zeros(0, np.uint16))
 
     def __len__(self) -> int:
         return len(self.y)
@@ -376,6 +378,7 @@ class LidarReader:
             tile=np.concatenate([np.full(len(p), k, np.int16) for k, p in enumerate(parts)]),
             tiles=[p.tiles[0] for p in parts],
             tile_classes=[p.tile_classes[0] for p in parts],
+            intensity=np.concatenate([p.intensity for p in parts]),
         )
 
     def iter_tiles(self, areas: Sequence[tuple[shapely.Geometry, int]]):
@@ -398,9 +401,9 @@ class LidarReader:
             got = self._tile_points(tile, areas, union)
             if got is None:
                 continue
-            xz, y, cls, seen = got
+            xz, y, cls, seen, light = got
             n += 1
-            yield LidarPoints(xz, y, cls, np.zeros(len(y), np.int16), [tile], [seen])
+            yield LidarPoints(xz, y, cls, np.zeros(len(y), np.int16), [tile], [seen], light)
         if n == 0:
             raise LidarNoCoverage("no lidar point cloud covers this route")
 
@@ -490,9 +493,10 @@ class LidarReader:
         with pool(max(1, self.workers)) as ex:
             blobs = list(ex.map(fetch, want))
         sel = (DecompressionSelection.XY_RETURNS_CHANNEL | DecompressionSelection.Z
-               | DecompressionSelection.CLASSIFICATION).to_lazrs()  # fmt: skip
+               | DecompressionSelection.CLASSIFICATION
+               | DecompressionSelection.INTENSITY).to_lazrs()  # fmt: skip
         fmt = hdr.point_format
-        out_xz, out_y, out_c = [], [], []
+        out_xz, out_y, out_c, out_i = [], [], [], []
         seen: set[int] = set()
         for node, blob in zip(want, blobs, strict=True):
             buf = np.zeros(node.point_count * fmt.size, np.uint8)
@@ -517,8 +521,9 @@ class LidarReader:
             out_xz.append(xz[keep])
             out_y.append(z[keep])
             out_c.append(c[keep])
+            out_i.append(np.asarray(rec["intensity"], np.uint16)[keep])
         return (np.concatenate(out_xz), np.concatenate(out_y), np.concatenate(out_c),
-                frozenset(seen))  # fmt: skip
+                frozenset(seen), np.concatenate(out_i))  # fmt: skip
 
 
 # NAD83(CSRS) / UTM zones (when a tile carries no WKT).

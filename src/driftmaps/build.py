@@ -286,6 +286,7 @@ from driftmaps.geometry.buildings import (
     place_buildings,
 )
 from driftmaps.geometry.clearance import DrivableSurface
+from driftmaps.geometry.curb_scan import CurbScan
 from driftmaps.geometry.detail.cars import pavement_height
 from driftmaps.geometry.detail.palettes import palette_fn
 from driftmaps.geometry.detail.scene import DetailScene, models_summary  # detailed models
@@ -329,7 +330,13 @@ from driftmaps.geometry.lanes import (
     road_lanes,
     way_lanes,
 )
-from driftmaps.geometry.lidar_detail import LidarDetail, LidarOptions, junction_lights, open_lidar
+from driftmaps.geometry.lidar_detail import (
+    LidarDetail,
+    LidarOptions,
+    junction_lights,
+    open_curbs,
+    open_lidar,
+)
 from driftmaps.geometry.lidar_objects import StreetObjects
 from driftmaps.geometry.lidar_signals import SignalArms
 from driftmaps.geometry.line_tidy import (
@@ -2480,6 +2487,7 @@ def _network(
     bare: Callable | None = None,
     front: PavedFront | None = None,
     refuges: Sequence[shapely.Polygon] = (),
+    curbs: CurbScan | None = None,
 ) -> RoadNetwork:
     """Side roads, junctions and roundabouts around the route (`geometry.network`)."""
     proj = geo.projection
@@ -2553,6 +2561,7 @@ def _network(
         ],
         route_lanes=geo.lane_layout,
         photo_roads=photo_roads,
+        curbs=curbs,
         route_paint=geo.paint,
         bare=bare,
         refuges=refuges,
@@ -4551,6 +4560,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 crossings=_crossing_nodes(feats) if options.furniture else (),
                 seen=signs_seen(mly[0], geo.projection) if mly is not None else (),
                 photo_roads=photo_roads, lights=lights,
+                curbs=open_curbs(geo.projection, lidar_cache, options.lidar, **lidar_args),
                 bare=plaza.bare_sides(aerial) if aerial is not None else None,
                 front=_paved_front(geo, options, aerial),
                 refuges=() if osm_net.closing is None else islands_of(

@@ -48,6 +48,7 @@ import math
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import repeat
 
 import numpy as np
 import shapely
@@ -71,6 +72,7 @@ from driftmaps.geometry import intersections as ix
 from driftmaps.geometry import lane_walks, median_photo
 from driftmaps.geometry.barriers import ScenePiece
 from driftmaps.geometry.clip import only_areas
+from driftmaps.geometry.curb_scan import CurbScan
 from driftmaps.geometry.divided import carriageway_key
 from driftmaps.geometry.intersections import CROSSWALK_LEN_M, Intersection, Leg, SignSeen
 from driftmaps.geometry.junction_rules import arm_rules
@@ -953,6 +955,9 @@ class RoadNetwork:
     urban_bands: dict[str, shapely.Geometry] = field(default_factory=dict, repr=False)
     urban_base: shapely.Geometry = field(default_factory=shapely.Polygon, repr=False)
     route_cut: shapely.Geometry = field(default_factory=shapely.Polygon)  # curb and grass over it
+    # What the map check measures the curbs with: the photo and the laser scan of the build.
+    photo_pixels: Callable | None = field(default=None, repr=False)
+    curbs: CurbScan | None = field(default=None, repr=False)
     route_urban_seg: np.ndarray | None = field(default=None, repr=False)
     urban_pieces: list[ScenePiece] = field(default_factory=list)
 
@@ -1280,6 +1285,7 @@ def build_network(
     fixes: Sequence[ControlFix] = (),
     route_lanes: object | None = None,
     photo_roads: PhotoRoads | None = None,
+    curbs: CurbScan | None = None,
     route_paint: Sequence[PaintLine] | None = None,
     bare: Callable[[np.ndarray, np.ndarray], bool] | None = None,
     front: PavedFront | None = None,
@@ -1758,10 +1764,13 @@ def build_network(
                        photo_roads.pixels)  # fmt: skip
     _even_sides(net.intersections, junctions, sides, carriage, asphalt_q[~hidden_seg])
     route_cut = shapely.Polygon()
-    if photo_roads is not None:
+    net.photo_pixels = photo_roads.pixels if photo_roads is not None else None
+    net.curbs = curbs
+    if photo_roads is not None or curbs is not None:
         route_cut = _photo_outline(
             net.intersections, junctions, {j.node for j in curbed_corners}, sides, carriage,
-            asphalt_q[~hidden_seg], photo_roads.pixels)  # fmt: skip
+            asphalt_q[~hidden_seg], net.photo_pixels, curbs)  # fmt: skip
+    if photo_roads is not None:
         for x, own in lane_walks.find(net.intersections, sides, photo_roads.pixels):
             x.lane_walks.append(own)
     medians, nose_fill = _cut_noses(medians, net.intersections)
@@ -2746,27 +2755,32 @@ def _even_sides(
 def _photo_outline(
     xs: Sequence[Intersection], junctions: Sequence[Junction], curbed: set[int],
     sides: Sequence[SideRoad], carriage: list[shapely.Geometry], route_quads: np.ndarray, pixels,
+    curbs: CurbScan | None = None,
 ) -> shapely.Geometry:  # fmt: skip
-    """The curbs of the intersections moved onto the edge the photo shows (`outline_photo`).
+    """The curbs of the intersections moved to where the laser scan has them (`curbs`), or
+    else onto the edge the photo shows (`outline_photo`).
     What is added counts as a corner's; what is taken comes off the side roads and corners.
     Changes `carriage`, the corner fills and the arms' own polygons. Returns what the route has
     too much: its surface is one strip and stays, the curb and the grass lie over it."""
     from driftmaps.geometry import outline_photo as op
 
     by_node = {j.node: j for j in junctions}
-    over = []
+    over, todo = [], []
     for x in xs:
         mine = [by_node[n] for n in x.nodes if n in by_node and by_node[n].fillets is not None]
-        if x.kind not in PHOTO_CORNER_KINDS or not mine or not any(j.node in curbed for j in mine):
-            continue
-        full, none = (op.FULL_M, op.NONE_M) if x.kind == "signal" else op.SMALL_M
+        if x.kind in PHOTO_CORNER_KINDS and mine and any(j.node in curbed for j in mine):
+            full, none = (op.FULL_M, op.NONE_M) if x.kind == "signal" else op.SMALL_M
+            todo.append((x, mine, full, none))
+    places = [(x.centre, none + op.SCAN_REACH_M + 0.5) for x, _, _, none in todo]
+    scans = curbs.patches(places) if curbs is not None else repeat(None)
+    for (x, mine, full, none), scan in zip(todo, scans, strict=False):
         disc = shapely.Point(x.centre).buffer(none + 14.0)
         at = [k for k, g in enumerate(carriage) if g.intersects(disc) and sides[k].paved]
         quads = route_quads[shapely.intersects(route_quads, disc)]
         fills = [j for j in junctions if j.fillets is not None and j.fillets.intersects(disc)]
         whole = _union([*(carriage[k].intersection(disc) for k in at), *quads,
                         *(j.fillets for j in fills)]).buffer(0.1).buffer(-0.1)  # fmt: skip
-        edges = op.read_edges(pixels, whole, x.centre, CURB_BACK_M, full, none)
+        edges = op.read_edges(pixels, whole, x.centre, CURB_BACK_M, full, none, scan)
         if not edges:
             continue
         more, less = op.redrawn(whole, edges)

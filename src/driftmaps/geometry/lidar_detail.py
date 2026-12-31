@@ -83,6 +83,7 @@ if TYPE_CHECKING:
 
     from driftmaps.geo.lidar import LidarPoints, LidarReader
     from driftmaps.geo.project import LocalProjection
+    from driftmaps.geometry.curb_scan import CurbScan
     from driftmaps.geometry.road import RoadModel
 
 __all__ = [
@@ -778,6 +779,19 @@ def junction_lights(
         log.info("no laser scan for the traffic lights: %s", e)
         return None
     return SignalArms.from_scene(scene)
+
+
+def open_curbs(
+    projection: LocalProjection, cache_dir: Path | None, o: LidarOptions | None = None,
+    *, offline: bool = False, reader: LidarReader | None = None,
+) -> CurbScan | None:  # fmt: skip
+    """The scan for the curbs (`curb_scan`), read junction by junction; None: switched off."""
+    from driftmaps.geo.lidar import LidarReader
+    from driftmaps.geometry import curb_scan
+
+    if not (o or LidarOptions()).on:
+        return None
+    return curb_scan.CurbScan(reader or LidarReader(projection, cache_dir, offline=offline))
 
 
 def open_lidar(

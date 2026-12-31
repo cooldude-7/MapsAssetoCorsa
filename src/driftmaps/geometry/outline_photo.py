@@ -14,23 +14,34 @@ from dataclasses import dataclass
 import numpy as np
 import shapely
 from scipy.ndimage import uniform_filter1d
-from scipy.sparse import diags
+from scipy.sparse import csc_matrix, diags
 from scipy.sparse.linalg import spsolve
 
 from driftmaps.geometry.clip import only_areas
 from driftmaps.geometry.corner_photo import like_road_here
+from driftmaps.geometry.curb_scan import Patch, curbness, steps
 
 ALONG_M = 0.5
+HAIR_M = 0.12
 ACROSS_M = 0.15
 REACH_M = 4.0  # the real edge is this near the built one
 FULL_M, NONE_M = 30.0, 46.0  # how far from the middle of a big intersection the edges move ...
-SMALL_M = (15.0, 24.0)  # ... and of a small one
+SMALL_M = (16.0, 36.0)  # ... and of a small one
 INSIDE_M = 3.3
 AVERAGE_M = 2.5
 SURE = 0.75  # as much of a profile agrees with one edge
-STIFF = 400.0  # smoothing: against bends in the move
+UNCLEAR = 0.5  # ... and with this little it says nothing
+PHOTO_CELLS = 20.0  # so many cells of the photo weigh as much as one sure curb of the scan
+PHOTO_BESIDE_SCAN = 0.15  # the photo's part where there is a scan
+PASSED = 1.5  # to lie behind a curb that the scan has
+CURB_SURE = 0.2
+ISLAND_LESS = 0.6
+CURB_TOP_M = 0.22  # the step is the curb's face, its top is behind it
+SCAN_REACH_M = 5.5
+SHIFT_COST = 0.15  # per step of `ACROSS_M` sideways within `ALONG_M`
+HOME_COST = 0.015  # per metre from the edge as built
+STIFF = 300.0  # smoothing: against changes of the curb's curvature
 HOLD = 0.02  # ... and against moving without a reason
-OUTLIER_M = 0.6
 OPEN_M = 9.0  # an edge with more road this close behind it is a median's
 
 
@@ -52,44 +63,67 @@ def _normals(p: np.ndarray, poly: shapely.Polygon) -> np.ndarray:
     return -n if inside else n
 
 
-def smooth_moves(seen: np.ndarray, weight: np.ndarray) -> np.ndarray:
-    """The moves (N,) round a closed ring that follow `seen` (NaN: nothing) without bends."""
+def smooth_moves(
+    seen: np.ndarray, weight: np.ndarray, ring: np.ndarray, normal: np.ndarray
+) -> np.ndarray:
+    """The moves (N,) of a closed `ring` along its `normal`s that bring it to `seen` (NaN:
+    nothing known) as a curb is laid: straights and arcs, so its curvature changes slowly. It is
+    the curve that comes out which is smooth, also where the ring had a kink."""
     n = len(seen)
     have = np.isfinite(seen)
     y = np.where(have, seen, 0.0)
     w = np.where(have, weight, 0.0)
-    d2 = diags([1.0, -2.0, 1.0, 1.0, 1.0], [-1, 0, 1, n - 1, 1 - n], shape=(n, n), format="csc")
-    bend = STIFF * (d2.T @ d2)
-    move, robust = np.zeros(n), np.ones(n)
-    for _ in range(6):
-        a = (diags(w * robust + HOLD) + bend).tocsc()
-        move = spsolve(a, w * robust * y)
-        robust = 1.0 / np.maximum(np.abs(y - move) / OUTLIER_M, 1.0) ** 2
-    return move
+    eye = np.arange(n)
+    d3 = sum(
+        csc_matrix((np.full(n, c), (eye, (eye + k) % n)), shape=(n, n))
+        for k, c in ((-1, -1.0), (0, 3.0), (1, -3.0), (2, 1.0))
+    )
+    bend, pull = csc_matrix((n, n)), np.zeros(n)
+    for k in (0, 1):
+        part = d3 @ diags(normal[:, k])
+        bend = bend + STIFF * (part.T @ part)
+        pull -= STIFF * (part.T @ (d3 @ ring[:, k]))
+    return spsolve((diags(w + HOLD) + bend).tocsc(), w * y + pull)
+
+
+def best_path(score: np.ndarray) -> np.ndarray:
+    """The column per row of `score` (N, K), rows round a closed ring, that together score most
+    while the column changes by at most one from row to row, each change at a price. So the edge
+    moves sideways no faster than a real curb does: past a parked car there is no time to swing
+    out to its side and back."""
+    n, k = score.shape
+    twice = np.concatenate([score, score])
+    came = np.zeros((2 * n, k), np.int8)
+    total = twice[0].copy()
+    low = np.full(1, -np.inf)
+    for r in range(1, 2 * n):
+        from_ = np.stack([np.concatenate([low, total[:-1]]) - SHIFT_COST, total,
+                          np.concatenate([total[1:], low]) - SHIFT_COST])  # fmt: skip
+        step = from_.argmax(axis=0)
+        came[r] = step - 1
+        total = from_[step, np.arange(k)] + twice[r]
+    at = np.empty(2 * n, int)
+    at[-1] = int(total.argmax())
+    for r in range(2 * n - 1, 0, -1):
+        at[r - 1] = at[r] + came[r, at[r]]
+    half = n // 2  # (the middle: its ends know what comes before and after)
+    return np.roll(at[half : half + n], half)
 
 
 def read_edges(
-    sample: Callable[[np.ndarray], np.ndarray], asphalt: shapely.Geometry, centre,
-    behind_m: float, full_m: float = FULL_M, none_m: float = NONE_M,
+    sample: Callable[[np.ndarray], np.ndarray] | None, asphalt: shapely.Geometry, centre,
+    behind_m: float, full_m: float = FULL_M, none_m: float = NONE_M, scan: Patch | None = None,
 ) -> list[Edge]:  # fmt: skip
     """The outer edges of the `asphalt` round `centre` and how far each has to move.
     `behind_m`: gutter and curb, which the photo's edge includes and the asphalt does not.
-    Up to `full_m` from the centre an edge moves all the way, from `none_m` on not at all."""
+    Up to `full_m` from the centre an edge moves all the way, from `none_m` on not at all.
+    `scan`: the laser's ground there; its curbs count, the photo helps where it has none."""
     centre = np.asarray(centre, float)
-    ax = np.arange(-none_m - REACH_M, none_m + REACH_M, ACROSS_M)
-    gx, gz = np.meshgrid(ax + centre[0], ax + centre[1])
-    px = np.asarray(sample(np.stack([gx.ravel(), gz.ravel()], axis=1)), float)
-    px = px.reshape(len(ax), len(ax), -1)
-    if np.isfinite(px[..., 0]).mean() < 0.95:
+    alike = _alike_grid(sample, asphalt, centre, full_m, none_m) if sample is not None else None
+    if alike is None and scan is None:
         return []
-    px = np.nan_to_num(px)
-    # (well inside: a road built too wide has the sidewalk along its edges)
-    core = asphalt.buffer(-INSIDE_M).intersection(shapely.Point(centre).buffer(full_m))
-    band = asphalt.boundary.intersection(shapely.Point(centre).buffer(none_m)).buffer(REACH_M + 1.0)
-    alike = like_road_here(px, shapely.contains_xy(core, gx, gz), shapely.contains_xy(band, gx, gz))
-    if alike is None:
-        return []
-    across = np.arange(-REACH_M, REACH_M + 0.5 * ACROSS_M, ACROSS_M)
+    reach = REACH_M if scan is None else SCAN_REACH_M
+    across = np.arange(-reach, reach + 0.5 * ACROSS_M, ACROSS_M)
     out = []
     for poly in shapely.get_parts(asphalt):
         if poly.geom_type != "Polygon" or poly.length < 20.0:
@@ -101,29 +135,100 @@ def read_edges(
         )
         normal = _normals(p, poly)
         far = np.hypot(*(p - centre).T)
-        q = p[:, None] + normal[:, None] * across[None, :, None]
-        ij = np.floor((q - centre + none_m + REACH_M) / ACROSS_M).astype(int)
-        ok = ((ij >= 0) & (ij < len(ax))).all(axis=2)
-        ij = np.clip(ij, 0, len(ax) - 1)
-        a = np.where(ok, alike[ij[..., 1], ij[..., 0]], 0.0)
-        a = uniform_filter1d(a, int(AVERAGE_M / ALONG_M), axis=0, mode="wrap")
-        c = np.cumsum(a, axis=1)
-        score = 2.0 * c - c[:, -1:]
-        k = score.argmax(axis=1)
-        best = np.take_along_axis(score, k[:, None], 1)[:, 0]
-        best /= np.maximum(np.abs(a).sum(axis=1), 1e-6)
-        sure = (best > SURE) & (k > 3) & (k < len(across) - 4) & ok.all(axis=1)
         # A median's edge, or a road's cut end, is not the curb.
         ray = shapely.linestrings(np.stack([p + 0.3 * normal, p + OPEN_M * normal], axis=1))
-        sure &= ~shapely.intersects(asphalt, ray) & (far < none_m - 2.0)
-        seen = np.where(sure, across[k] + 0.5 * ACROSS_M - behind_m, np.nan)
-        if np.isfinite(seen).sum() * ALONG_M < 8.0:
+        shut = shapely.intersects(asphalt, ray) | (far > none_m)
+        score, seen, sure = np.zeros((n, len(across))), np.full(n, np.nan), np.zeros(n)
+        if alike is not None:
+            score, seen, sure = _by_photo(alike, p, normal, centre, none_m, across, shut)
+            seen -= behind_m
+        if scan is not None:
+            score *= PHOTO_BESIDE_SCAN
+            rise = steps(scan.heights, p, normal, across, _along)
+            curb = curb_of_road(rise)
+            curb[shut] = 0.0
+            score += curb - PASSED * behind_curb(rise)
+        if (sure > 0.0).sum() * ALONG_M < 8.0 and scan is None:
             continue
-        move = smooth_moves(seen, np.clip((best - SURE) / (1.0 - SURE), 0.1, 1.0))
+        path = best_path(score - HOME_COST * np.abs(across))
+        want = across[path] + 0.5 * ACROSS_M - behind_m
+        if scan is not None:
+            near = curb[
+                np.arange(n)[:, None], np.clip(path[:, None] + [-1, 0, 1], 0, len(across) - 1)
+            ]
+            there = near.max(axis=1) > CURB_SURE
+            if there.sum() * ALONG_M < 8.0 and (sure > 0.0).sum() * ALONG_M < 8.0:
+                continue
+            step = across[path] - (behind_m - CURB_TOP_M)
+            want = np.where(there, step, want)
+            seen, sure = np.where(there, step, np.nan), np.where(there, 1.0, 0.3 * sure)
+        move = smooth_moves(want, 0.05 + 0.95 * sure, p, normal)
         near = np.clip((none_m - far) / (none_m - full_m), 0.0, 1.0)
         move *= near * near * (3.0 - 2.0 * near)
-        out.append(Edge(p, normal, seen, np.clip(move, -REACH_M, REACH_M)))
+        out.append(Edge(p, normal, seen, np.clip(move, -reach, reach)))
     return out
+
+
+def _along(a: np.ndarray) -> np.ndarray:
+    return uniform_filter1d(a, int(AVERAGE_M / ALONG_M), axis=0, mode="wrap")
+
+
+def curb_of_road(rise: np.ndarray) -> np.ndarray:
+    """0-1 per place of `curb_scan.steps`: a curb up from the road. One that the ground comes
+    down from again is a median's or an island's far side, and counts for less."""
+    down = curbness(-rise)
+    later = np.cumsum(down[:, ::-1], axis=1)[:, ::-1]
+    return curbness(rise) * (1.0 - ISLAND_LESS * np.minimum(later, 1.0))
+
+
+def behind_curb(rise: np.ndarray) -> np.ndarray:
+    """0-1: whether a place lies up behind a curb, seen from inside the road."""
+    up, down = curbness(rise), curbness(-rise)
+    out, now = np.zeros(rise.shape), np.zeros(len(rise))
+    late = 4  # columns: the step itself is not behind it
+    for k in range(late, rise.shape[1]):
+        now = np.clip(now + up[:, k - late] - down[:, k - late], 0.0, 1.0)
+        out[:, k] = now
+    return out
+
+
+def _alike_grid(sample, asphalt, centre, full_m: float, none_m: float) -> np.ndarray | None:
+    """How much the photo looks like this road, on a grid of `ACROSS_M` round `centre`."""
+    ax = np.arange(-none_m - REACH_M, none_m + REACH_M, ACROSS_M)
+    gx, gz = np.meshgrid(ax + centre[0], ax + centre[1])
+    px = np.asarray(sample(np.stack([gx.ravel(), gz.ravel()], axis=1)), float)
+    px = px.reshape(len(ax), len(ax), -1)
+    if np.isfinite(px[..., 0]).mean() < 0.95:
+        return None
+    px = np.nan_to_num(px)
+    # (well inside: a road built too wide has the sidewalk along its edges)
+    core = asphalt.buffer(-INSIDE_M).intersection(shapely.Point(centre).buffer(full_m))
+    band = asphalt.boundary.intersection(shapely.Point(centre).buffer(none_m)).buffer(REACH_M + 1.0)
+    return like_road_here(px, shapely.contains_xy(core, gx, gz), shapely.contains_xy(band, gx, gz))
+
+
+def _by_photo(alike, p, normal, centre, none_m, across, shut):
+    """For points `p` of the outline: (score per place `across` it, the edge itself or NaN, how
+    sure the photo is of it, 0-1)."""
+    n = len(alike)
+    q = p[:, None] + normal[:, None] * across[None, :, None]
+    ij = np.floor((q - centre + none_m + REACH_M) / ACROSS_M).astype(int)
+    ok = ((ij >= 0) & (ij < n)).all(axis=2)
+    ij = np.clip(ij, 0, n - 1)
+    raw = np.where(ok, alike[ij[..., 1], ij[..., 0]], 0.0)
+    a = _along(raw)
+    c = np.cumsum(a, axis=1)
+    score = 2.0 * c - c[:, -1:]
+    k = score.argmax(axis=1)
+    best = np.take_along_axis(score, k[:, None], 1)[:, 0]
+    best /= np.maximum(np.abs(a).sum(axis=1), 1e-6)
+    shut = shut | ~ok.all(axis=1)
+    sure = (best > SURE) & (k > 3) & (k < len(across) - 4) & ~shut
+    seen = np.where(sure, across[k] + 0.5 * ACROSS_M, np.nan)
+    c = np.cumsum(raw, axis=1)
+    clear = np.where(shut, 0.0, np.clip((best - UNCLEAR) / (SURE - UNCLEAR), 0.0, 1.0))
+    clear[(k <= 3) | (k >= len(across) - 4)] = 0.0  # (a paved lot beside it: no edge at all)
+    return clear[:, None] * (2.0 * c - c[:, -1:]) / PHOTO_CELLS, seen, clear
 
 
 def redrawn(
@@ -144,8 +249,14 @@ def redrawn(
     cut = shapely.union_all(less) if less else shapely.Polygon()
     # On a millimetre grid: the strips' edges all but coincide with the asphalt's.
     asphalt, grow, cut = (_flat(g) for g in (asphalt, grow, cut))
-    added, taken = grow.difference(asphalt), cut.difference(grow).intersection(asphalt)
-    return _flat(added), _flat(taken)
+    added = grow.difference(asphalt)
+    taken = cut.buffer(0.02).difference(grow).intersection(asphalt)
+    # (no hair of the old edge stays behind: the strips cut its corners)
+    left = asphalt.intersection(cut.buffer(HAIR_M)).difference(taken)
+    if not left.is_empty:
+        body = asphalt.difference(taken).buffer(-HAIR_M).buffer(1.2 * HAIR_M)
+        taken = taken.union(left.difference(body))
+    return _flat(added), only_areas(_flat(taken).buffer(0.01))  # (past the grid's rounding)
 
 
 def _flat(g: shapely.Geometry) -> shapely.Geometry:
