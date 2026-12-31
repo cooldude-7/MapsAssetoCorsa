@@ -11,6 +11,7 @@ import shapely
 import shapely.affinity
 
 from driftmaps.geometry.intersections import through_sides
+from driftmaps.geometry.network import _slits
 from driftmaps.mapcheck.edges import odd_corners
 
 
@@ -57,3 +58,12 @@ def test_a_big_change_of_width_is_a_long_taper():
     line = min(lines, key=lambda q: q[:, 1].min())
     assert abs(line[-1][0] - line[0][0]) > 20.0
     assert np.abs(np.diff(line[:, 1]) / np.diff(line[:, 0])).max() < 0.45
+
+
+def test_hairlines_between_road_pieces_are_closed_and_real_gaps_are_not():
+    x = SimpleNamespace(centre=np.zeros(2))
+    paved = shapely.union_all([shapely.box(-20, 0, 20, 5), shapely.box(-20, 5.02, 20, 10),
+                               shapely.box(-20, 11.5, 20, 15)])  # fmt: skip
+    route = np.array([shapely.box(-20, -5, 20, -0.03)], object)
+    whole = shapely.union_all([paved, *route, _slits([x], paved, route, shapely.Polygon())])
+    assert sorted(round(p.area) for p in shapely.get_parts(whole)) == [140, 600]

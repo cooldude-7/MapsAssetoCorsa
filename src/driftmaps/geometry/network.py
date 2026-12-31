@@ -1784,6 +1784,8 @@ def build_network(
     paved_raw = _union(
         [*carriage, *(j.fillets for j in junctions), *(p.pavement for p in rb_parts), box_fill]
     )
+    slits = _slits(net.intersections, paved_raw, asphalt_q[~hidden_seg], islands_all)
+    box_fill, paved_raw = _union([box_fill, slits]), _union([paved_raw, slits])
     cover = _union([paved_raw, islands_all])
     near = np.zeros(n_st - 1, bool)
     if not cover.is_empty:
@@ -2572,6 +2574,30 @@ def _line_inside(
 def _clean(g: shapely.Geometry) -> shapely.Geometry:
     """`g` on a millimetre grid, valid, without scraps."""
     return _union(_polygons(shapely.set_precision(shapely.make_valid(g), 0.001), 0.05))
+
+
+SLIT_M = 0.2  # a gap this narrow between two pieces of an intersection's road is none
+SLIT_NEAR_M = 45.0
+
+
+def _slits(
+    xs: Sequence[Intersection], paved: shapely.Geometry, route_quads: np.ndarray,
+    islands: shapely.Geometry,
+) -> shapely.Geometry:  # fmt: skip
+    """The hairlines between the pieces of road that meet in an intersection. Left open, a
+    curb was built along each of them, in the middle of the road."""
+    out = []
+    h = 0.5 * SLIT_M
+    shapely.prepare(paved)
+    for x in xs:
+        disc = shapely.Point(x.centre).buffer(SLIT_NEAR_M)
+        near = route_quads[shapely.intersects(route_quads, disc)]
+        whole = _union([paved.intersection(disc), *near])
+        gap = whole.buffer(h, quad_segs=2).buffer(-h, quad_segs=2).difference(whole)
+        if not gap.is_empty:  # (a hair wider: it has to meet both sides)
+            gap = gap.buffer(0.005, quad_segs=1).difference(islands)
+            out += _polygons(gap.intersection(disc.buffer(-1.0)), 0.0)
+    return _union(out)
 
 
 PHOTO_CORNER_M2 = 1.5  # smaller fills are seams, not corners
