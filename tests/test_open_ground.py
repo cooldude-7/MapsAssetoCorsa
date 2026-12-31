@@ -191,6 +191,20 @@ def test_a_mapped_line_over_plain_lawn_is_left_out():
     assert not b.meshes and b.skipped["path:lawn_in_photo"] == 1
 
 
+def test_a_footbridge_spans_the_creek_level_but_none_is_guessed_over_the_road():
+    over = {"highway": "footway", "surface": "wood", "bridge": "yes", "layer": "1"}
+    b = og.plan_open_ground(
+        _data(_way(1, [(-10, 30), (10, 30)], **over), _way(2, [(50, -20), (50, 20)], **over)),
+        _ctx(),
+    )
+    assert b.built["footbridge"] == 1 and b.skipped["path:bridge"] == 1
+    (m,) = b.meshes
+    p = m.mesh.positions
+    deck = p[np.abs(p[:, 2] - 30) < 0.5]
+    assert m.name.startswith("ground_bridge") and np.ptp(p[:, 0]) == pytest.approx(20.6, abs=0.2)
+    assert deck[:, 1].max() == pytest.approx(50.2 + og.LIFT_M + 0.02, abs=0.05)
+
+
 # -- golf, pools, beds ---------------------------------------------------------------------------
 
 

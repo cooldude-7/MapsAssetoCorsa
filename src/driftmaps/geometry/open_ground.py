@@ -13,6 +13,7 @@ trail; a line the photo shows as plain lawn is left out. The map is often a metr
 the photo's path, and both would show: the line moves onto the photo's (`_Lines.settle`), joints
 together. A sidewalk mapped as a line of its own is left out where the road already has one, and
 so is any path that runs right along a built one. Ends near a sidewalk or road reach it.
+A footbridge is a deck with rails from bank to bank.
 
 **Shop fronts** (`_Planner.fronts`): behind the walk of a main street (`geometry.paved_front`) the
 pavement goes on to the walls, up to `FRONT_M` deep, except where the photo shows green.
@@ -498,6 +499,9 @@ class _Planner:
         walks = self.ctx.walks
         for p, xz, key in todo:
             w = _width(p)
+            if p.tags.get("bridge", "no") != "no":
+                self.footbridge(xz, w, key)
+                continue
             parts = [xz]
             if p.kind == "walk":
                 parts = [q for a in parts for q in without_twins(a, walks, WALK_TWIN_M)]
@@ -516,6 +520,53 @@ class _Planner:
                 if self.lay(body, key, uv=self._along(ln, key), solid=True) > 0.0:
                     self.out.built[f"path:{key}"] += 1
                     self.out.path_m += ln.length
+
+    def footbridge(self, xz: np.ndarray, w: float, key: str) -> None:
+        """A deck with rails from bank to bank (its ends 0.3 m into them), the ground's height
+        at each end; none over a road, whose clearance nobody knows."""
+        line = shapely.LineString(xz)
+        beside = self.ctx.paved.intersection(line.buffer(WALK_TWIN_M, cap_style="flat"))
+        if not 2.0 <= line.length <= 150.0 or line.intersection(self.ctx.paved).length > 1.0 or (
+            beside.area > WALK_TWIN_M * line.length / 2  # the sidewalk of a road's bridge
+        ):
+            self.out.skipped["path:bridge"] += 1
+            return
+        from driftmaps.geometry.place_props import PropSet
+
+        ends = np.asarray(self.ctx.ground(xz[[0, -1]]), float)
+        if not np.isfinite(ends).all():
+            return
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xz, axis=0).T))]
+        y = np.interp(s, s[[0, -1]], ends) + LIFT_M + 0.02
+        colour = "concrete" if key in ("concrete", "asphalt") else "wood"
+        pr = PropSet(self.ctx.ground)
+        up = np.array([0.0, 1.0, 0.0])
+        for a, b, ya, yb in zip(xz[:-1], xz[1:], y[:-1], y[1:], strict=True):
+            run = float(np.hypot(*(b - a)))
+            if run < 0.3:
+                continue
+            t = (b - a) / run
+            n = np.array([-t[1], t[0]])
+            a, b = a - t * 0.3, b + t * 0.3
+            for o in np.arange(-w / 2 + 0.1, w / 2, 0.2):  # the deck, in boards along it
+                p0, p1 = a + n * o, b + n * o
+                pr.beam(np.array([p0[0], ya - 0.1, p0[1]]), np.array([p1[0], yb - 0.1, p1[1]]),
+                        0.2, colour)  # fmt: skip
+            for side in (-w / 2, w / 2):
+                c0 = np.array([a[0] + n[0] * side, ya, a[1] + n[1] * side])
+                c1 = np.array([b[0] + n[0] * side, yb, b[1] + n[1] * side])
+                for h in (0.55, 1.1):
+                    pr.beam(c0 + up * h, c1 + up * h, 0.06, "dark")
+                for f in np.linspace(0.0, 1.0, max(2, int(run / 2.0) + 1)):
+                    c = c0 + (c1 - c0) * f
+                    pr.beam(c - up * 0.2, c + up * 1.1, 0.06, "dark")
+        if pr.parts["atlas"]:
+            c = np.floor(xz.mean(axis=0) / CELL_M).astype(int)
+            self.groups.setdefault(("ground_bridge_", "atlas", *c.tolist()), []).append(
+                merge(pr.parts["atlas"]))  # fmt: skip
+            self.solid.append(line.buffer(w / 2 + 0.3, cap_style="flat"))
+            self.out.built["footbridge"] += 1
+            self.out.path_m += line.length
 
     @staticmethod
     def _along(line: shapely.LineString, key: str):
