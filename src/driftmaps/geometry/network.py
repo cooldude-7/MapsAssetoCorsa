@@ -1783,7 +1783,10 @@ def build_network(
         if curbs is not None and seen:
             road = _union([*carriage, *asphalt_q[~hidden_seg],
                            *(j.fillets for j in junctions if j.fillets is not None)])
-            keep = _union([*(p for p, _ in medians), *(p.pavement for p in rb_parts)])
+            bridge = np.asarray(model.bridge, bool)
+            bridge = asphalt_q[bridge[:-1] | bridge[1:]]  # (its railing is no curb)
+            keep = _union([*(p for p, _ in medians), *(p.pavement for p in rb_parts),
+                           _union([*bridge, *(d.polygon for d in net.decks)]).buffer(8.0)])
             road = road.difference(route_cut).buffer(0.1).buffer(-0.1)
             places = _off_their_curbs(np.concatenate(seen), road, net.intersections, keep)
             if places:
@@ -1997,6 +2000,7 @@ def build_network(
             corner = bands["path"].intersection(corners_hard)
             bands["path"] = bands["path"].difference(corners_hard)
             bands["walk"] = _union([bands.get("walk"), *_polygons(corner, MIN_PIECE_M2)])
+    _no_scraps(bands, paved_all, _union(list(asphalt_q[route_useg & ~hidden_seg])))
     if front is not None:
         _pave_front(front, bands, model, route_useg & ~hidden_seg, masks)
     net.urban_bands, net.urban_base, net.route_urban_seg = bands, urban_base, route_useg
@@ -2724,6 +2728,8 @@ SCAN_ISLAND_LEAST_M2 = 2.0
 PHOTO_CORNER_KINDS = ("signal", "all_way", "stop", "yield")
 # Between the intersections: curbs so far off the street as built, for so long ...
 BETWEEN_OFF_M, BETWEEN_MOST_M, BETWEEN_LEAST_M = 0.5, 3.0, 4.0
+SCRAP_M2, SCRAP_BESIDE_M, SCRAP_ROUTE_M = 15.0, 0.25, 12.0  # sidewalk that leads nowhere
+BETWEEN_NEXT_M, BETWEEN_BAY_M = 0.8, 7.0  # ... or, further out, one curb without a gap so long
 BETWEEN_GAP_M, BETWEEN_EASE_M = 6.0, 14.0
 
 
@@ -2869,6 +2875,7 @@ def _photo_outline(
             found, land = curb_scan.standing(scan, road, disc)
             found = curb_scan.with_holes(scan, found, _union([m for m in medians
                                                               if m.intersects(disc)]))  # fmt: skip
+            found = curb_scan.with_noses(scan, found, road)
             stand.append((shapely.Point(centre).buffer(full), found))
             if land:  # up to the edge, with the gap between
                 gap = curb_scan.BESIDE_M + 0.2
@@ -2898,6 +2905,12 @@ def _photo_outline(
     return _union(over), stand
 
 
+def _length_of(points: np.ndarray) -> float:
+    """How long the row of `points` (N, 2) is, end to end."""
+    lo, hi = points.min(axis=0), points.max(axis=0)
+    return float(np.hypot(*(hi - lo)))
+
+
 def _off_their_curbs(
     points: np.ndarray, road: shapely.Geometry, xs: Sequence[Intersection],
     keep_out: shapely.Geometry,
@@ -2923,6 +2936,16 @@ def _off_their_curbs(
         if x.kind in PHOTO_CORNER_KINDS:
             full = op.FULL_M if x.kind == "signal" else op.SMALL_M[0]
             bad &= np.hypot(*(points - x.centre).T) > full - 2.0
+    # (the corners of a driveway's mouth leave the street too, for a few metres)
+    far = np.flatnonzero(bad & (off > 0.0))
+    if len(far):
+        near = shapely.union_all(shapely.buffer(at[far], BETWEEN_NEXT_M))
+        for p in _polygons(near, 0.0):
+            mine = far[shapely.contains(p, at[far])]
+            if _length_of(points[mine]) < BETWEEN_BAY_M:
+                bad[mine] = False
+    if not bad.any():
+        return []
     out = []
     # (a car or a driveway in the curb does not end a stretch; both sides are one place)
     for p in _polygons(shapely.union_all(shapely.buffer(at[bad], BETWEEN_GAP_M)), 0.0):
@@ -4244,6 +4267,27 @@ def _roads_below(
     below = _union(out)
     fills = [j.fillets for j in junctions if below.intersects(shapely.Point(j.xz))]
     return _union([below, *(f.buffer(0.1) for f in fills if f is not None)])
+
+
+def _no_scraps(
+    bands: dict[str, shapely.Geometry], paved: shapely.Geometry, route: shapely.Geometry
+) -> None:
+    """A piece of sidewalk alone on the grass, beside no curb, lane, path or other sidewalk, is
+    what the outlines left over: lawn. (`route`: its own sidewalks are not in `bands`.)"""
+    if bands.get("walk") is None:
+        return
+    rest = [bands[k] for k in ("curb", "gutter", "path", "front") if bands.get(k) is not None]
+    rest.append(paved)
+    parts = _polygons(bands["walk"], 0.0)
+    tree = shapely.STRtree([*parts, *(p for g in rest for p in _polygons(g, 0.0))])
+    alone = [
+        p for k, p in enumerate(parts)
+        if p.area < SCRAP_M2 and not p.dwithin(route, SCRAP_ROUTE_M)
+        and not np.any(tree.query(p, predicate="dwithin", distance=SCRAP_BESIDE_M) != k)
+    ]  # fmt: skip
+    if alone:
+        bands["walk"] = bands["walk"].difference(_union(alone).buffer(0.005))
+        bands["boulevard"] = _union([bands.get("boulevard"), *alone])
 
 
 def _corner_fill(

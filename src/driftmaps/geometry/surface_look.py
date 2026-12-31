@@ -335,6 +335,8 @@ def wear(
              for a, v in patches.items()})  # fmt: skip
 
 
+WEDGE_M, SCRAP_M2 = 3.2, 40.0  # narrower than a lane; smaller than any repaving
+WEDGE_BESIDE = 0.35  # of its rim touches another age
 BETWEEN_M = 4.0  # half the widest ground between two carriageways that is one road's asphalt
 
 
@@ -386,8 +388,32 @@ def _regions(
             parts[a] = [p.difference(mid) for p in parts[a]]
         parts[ages.get(key[1], "worn")].append(mid)
         whole.append(mid)
-    return {a: shapely.union_all(v).simplify(0.03) if v else shapely.Polygon()
-            for a, v in parts.items()}  # fmt: skip
+    areas = {a: shapely.union_all(v) if v else shapely.Polygon() for a, v in parts.items()}
+    return {a: p.simplify(0.03) for a, p in _without_wedges(areas).items()}
+
+
+def _without_wedges(areas: dict[str, shapely.Geometry]) -> dict[str, shapely.Geometry]:
+    """Nobody paves a wedge or a scrap: the narrow ends of an age's area, and small areas in
+    the middle of another age, are of the age beside them."""
+    areas = dict(areas)
+    for a in areas:
+        p = areas[a].buffer(0.02)
+        if p.is_empty:
+            continue
+        body = [q for q in shapely.get_parts(p.buffer(-0.5 * WEDGE_M).buffer(0.5 * WEDGE_M + 0.02))
+                if q.area > SCRAP_M2]  # fmt: skip
+        rest = p.difference(shapely.union_all(body)) if body else p
+        for q in shapely.get_parts(rest):
+            if q.geom_type != "Polygon" or q.area < 1.0:
+                continue
+            rim = q.buffer(0.1)
+            beside = {b: rim.intersection(g).area for b, g in areas.items() if b != a}
+            b = max(beside, key=beside.get)
+            if beside[b] < WEDGE_BESIDE * 0.1 * q.length:  # (a road's own tip, on the grass)
+                continue
+            areas[b] = shapely.union_all([areas[b], rim.intersection(areas[a])])
+            areas[a] = areas[a].difference(rim)
+    return areas
 
 
 def intersection_middles(intersections: Sequence) -> list[shapely.Geometry]:

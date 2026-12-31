@@ -47,6 +47,9 @@ NEAR_M, FAR_M = 0.12, 0.5  # the ground is compared this far on either side of a
 CAR_M2, CAR_FOOT_M = 2.0, 0.45  # a hole in the ground as big as a car, and what is round it
 HOLE_M2, HOLE_BESIDE_M = (0.15, 15.0), 0.6  # a hole on an island, and how near it is to it
 HOLE_WIDE_M, HOLE_IN = 1.2, 0.6  # narrower than any car; or with so much of it in a median
+# An island's end that slopes down: so much longer than wide, up to so far, and over the lanes.
+NOSE_LONG, NOSE_MOST_M, NOSE_LEAST_M, NOSE_BLUR_M = 2.0, 6.0, 0.6, 0.3
+NOSE_UP_M, NOSE_PALE = 0.015, 0.04
 STEP_NONE_M, STEP_SURE_M = 0.035, 0.09
 
 
@@ -413,6 +416,62 @@ def with_holes(
             q = shapely.Polygon(whole.exterior).simplify(0.1)
         out.append(q)
     return out
+
+
+def with_noses(
+    patch: Patch, islands: list[shapely.Polygon], road: shapely.Geometry
+) -> list[shapely.Polygon]:
+    """The long `islands` with their ends that slope down to the `road`: pale concrete that
+    still rises a little between darker lanes. (Paint is as pale, but flat.)"""
+    return [_nosed(patch, p, road) for p in islands]
+
+
+def _nosed(patch: Patch, p: shapely.Polygon, road: shapely.Geometry) -> shapely.Polygon:
+    along, long, wide = _axes(p)
+    if long < NOSE_LONG * wide:
+        return p
+    across = np.array([-along[1], along[0]])
+    s = np.arange(0.0, NOSE_MOST_M, CELL_M)
+    parts = [p]
+    for way in (along, -along):
+        q = np.asarray(p.exterior.coords)
+        tip = float((q @ way).max())
+        near = q[q @ way > tip - max(2.0, wide)]
+        lo, hi = float((near @ across).min()), float((near @ across).max())
+        mid, half = 0.5 * (lo + hi), 0.5 * (hi - lo)
+        rows = (tip + s)[:, None] * way + mid * across
+
+        def mean(grid, a: float, b: float, rows=rows) -> np.ndarray:
+            d = np.linspace(a, b, 7)
+            return patch._at(grid, rows[:, None] + d[None, :, None] * across).mean(axis=1)
+
+        side = [(-half - 1.2, -half - 0.6), (half + 0.6, half + 1.2)]
+        inner = (-0.6 * half, 0.6 * half)
+        up = mean(patch.height, *inner) - np.mean([mean(patch.height, *o) for o in side], axis=0)
+        pale = mean(patch.light, *inner) - np.max([mean(patch.light, *o) for o in side], axis=0)
+        on = (up > NOSE_UP_M) & (pale > NOSE_PALE) & shapely.contains_xy(road, *rows.T)
+        n = len(on) if on.all() else int(np.argmin(on))
+        more = n * CELL_M - NOSE_BLUR_M
+        if n == len(on) or more < NOSE_LEAST_M:  # (what never ends is something else)
+            continue
+        parts.append(shapely.Polygon([
+            way * a + across * b for a, b in (
+                (tip - 1.0, lo), (tip - 1.0, hi), (tip + more, hi), (tip + more, lo))
+        ]))  # fmt: skip
+    if len(parts) == 1:
+        return p
+    out = shapely.union_all(parts).buffer(0.2).buffer(-0.2)
+    size = min(ROUND_M, 0.45 * wide)
+    out = out.buffer(-size).buffer(size, quad_segs=6)
+    return shapely.Polygon(max(shapely.get_parts(out), key=lambda g: g.area).exterior)
+
+
+def _axes(p: shapely.Geometry) -> tuple[np.ndarray, float, float]:
+    """The direction in which `p` is longest, its length and its width."""
+    box = np.asarray(shapely.oriented_envelope(p).exterior.coords)
+    a, b = sorted((box[1] - box[0], box[2] - box[1]), key=lambda v: -np.hypot(*v))
+    long = float(np.hypot(*a))
+    return a / long, long, float(np.hypot(*b))
 
 
 def _long(p: shapely.Geometry) -> float:

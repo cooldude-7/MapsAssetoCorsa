@@ -16,6 +16,7 @@ from driftmaps.geometry.surface_look import (
     Street,
     SurfaceLook,
     _regions,
+    _without_wedges,
     cut_mesh,
     intersection_middles,
     lawn_fill,
@@ -261,3 +262,13 @@ def test_two_ages_meet_square_to_the_road_at_an_intersection():
     old = got["old"].intersection(shapely.box(0, -5, 79, 5))
     assert old.bounds[0] == pytest.approx(10.3, abs=0.1)  # one straight cut across road B
     assert old.area == pytest.approx((79 - 10.3) * 10, rel=0.02)
+
+
+def test_no_wedges_or_scraps_of_another_age():
+    road = shapely.box(-40, -4, 40, 4)
+    wedge = shapely.Polygon([(-8, -4), (8, -4), (8, -1.2)])
+    scrap, street = shapely.box(20, 0, 24, 4), shapely.box(-3, 4, 3, 60)
+    old = shapely.union_all([wedge, scrap, street])
+    got = _without_wedges({"new": shapely.Polygon(), "worn": road.difference(old), "old": old})
+    assert got["old"].symmetric_difference(street).area < 0.5
+    assert got["worn"].symmetric_difference(road).area < 0.5

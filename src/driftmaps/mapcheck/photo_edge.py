@@ -15,7 +15,7 @@ import numpy as np
 import shapely
 import shapely.ops
 
-from driftmaps.geometry.curb_scan import standing
+from driftmaps.geometry.curb_scan import standing, with_noses
 from driftmaps.geometry.median_sides import openings
 from driftmaps.geometry.outline_photo import (
     ALONG_M,
@@ -37,6 +37,7 @@ SEEN_LEAST = 0.4  # of the curb near an intersection
 THIN_M = 0.4
 GAP_M = 12.0
 MOUTH_M, MOUTH_BESIDE_M = 14.0, 4.0  # a driveway's first metres, and its corners
+ISLAND_SHARE = 0.75  # of a real island has to be built
 ISLAND_M2, ISLAND_MOST_M2 = 4.0, 900.0
 KINDS = ("signal", "all_way", "stop", "yield")
 
@@ -134,14 +135,15 @@ def islands_off(net, whole, scan, centre, reach_m: float) -> tuple[list, list]:
     round `centre`; `whole`: the road with its islands."""
     disc = shapely.Point(centre).buffer(reach_m)
     area = shapely.Point(centre).buffer(reach_m + 12.0)
-    found, _ = standing(scan, _solid(whole.intersection(area)), area)
+    road = _solid(whole.intersection(area))
+    found = with_noses(scan, standing(scan, road, area)[0], road)
     built = net.polygons.get("islands")
     mine = [] if built is None else [
         p for p in shapely.get_parts(built.intersection(area)) if p.geom_type == "Polygon"
     ]  # fmt: skip
     there, stand = shapely.union_all(found), shapely.union_all(mine)
     miss = [q for q in found if q.area > ISLAND_M2 and disc.contains(q.centroid)
-            and q.intersection(stand.buffer(0.3)).area < 0.5 * q.area]  # fmt: skip
+            and q.intersection(stand.buffer(0.3)).area < ISLAND_SHARE * q.area]  # fmt: skip
     extra = []
     for p in mine:
         if p.area <= ISLAND_M2 or not disc.contains(p) or p.intersects(area.boundary):

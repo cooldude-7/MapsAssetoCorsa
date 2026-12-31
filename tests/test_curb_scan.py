@@ -152,6 +152,29 @@ def test_the_islands_that_stand_and_no_other():
     assert not land
 
 
+def test_an_islands_ends_that_slope_down_belong_to_it_and_paint_does_not():
+    def height(x, z):
+        rise = np.clip((10.0 - np.abs(z)) / 4.0, 0.0, 1.0)  # 20 m long, its middle 12 m level
+        return street(x, z) + 0.16 * rise * (np.abs(x) < 1.0)
+
+    concrete = lambda x, z: (np.abs(x) < 1.0) & (np.abs(z) < 10)  # noqa: E731
+    paint = lambda x, z: (np.abs(x) < 1.0) & (z >= 10) & (z < 14)  # noqa: E731
+    light = lambda x, z: np.where(concrete(x, z) | paint(x, z), 1.6 * DARK, DARK)  # noqa: E731
+    patch = curb_scan.CurbScan(Reader(height, light)).patch((0.0, 0.0), 40.0)
+    road = shapely.box(-HALF, -38, HALF, 38)
+    (short,), _ = curb_scan.standing(patch, road)
+    (got,) = curb_scan.with_noses(patch, [short], road)
+    assert got.area > short.area + 2.0
+    assert 18.0 < got.bounds[3] - got.bounds[1] < 20.8
+    assert abs(got.bounds[1] + 10) < 1.0 and abs(got.bounds[3] - 10) < 1.0
+    # One with an upright curb all round has nothing to add.
+    upright = lambda x, z: street(x, z) + CURB * concrete(x, z)  # noqa: E731
+    patch = curb_scan.CurbScan(Reader(upright, light)).patch((0.0, 0.0), 40.0)
+    found, _ = curb_scan.standing(patch, road)
+    (got,) = curb_scan.with_noses(patch, found, road)
+    assert got.bounds[3] - got.bounds[1] < 20.6
+
+
 def test_land_beside_a_road_drawn_too_wide_is_no_island():
     patch = curb_scan.CurbScan(Reader(street)).patch((0.0, 0.0), 40.0)
     found, land = curb_scan.standing(patch, shapely.box(-HALF, -38, HALF + 1.8, 38))
@@ -334,3 +357,34 @@ def test_grass_on_the_road_is_found_also_where_nothing_shows_the_right_edge():
     assert measure(photo, right, (0, 0), 0.0, True, patch).spots == []
     spots = measure(photo, wrong, (0, 0), 0.0, True, patch).spots
     assert any(s.at[0] > HALF + 9.0 and s.off < -1.0 for s in spots)
+
+
+def test_a_corner_level_with_the_road_is_where_its_concrete_begins():
+    """Four corners, each a quarter circle of 5 m. One of them has no step at all: ramps all
+    round. It was drawn 2.5 m too far back; paint on the road is not its edge."""
+    cross = shapely.box(-60, -4, 60, 4).union(shapely.box(-4, -60, 4, 60))
+    real = cross.buffer(5.0).buffer(-5.0).intersection(shapely.box(-50, -50, 50, 50))
+    flush = shapely.box(4, 4, 16, 16)
+    shapely.prepare([real, flush])
+
+    def ground(x, z):
+        out = ~shapely.contains_xy(real, x, z)
+        return 0.01 * x + CURB * (out & ~shapely.contains_xy(flush, x, z))
+
+    def light(x, z):
+        stripe = (np.abs(x) < 4) & (np.abs(z - 9.5) < 1.5) & (np.floor(x / 0.5) % 2 == 0)
+        return np.where(~shapely.contains_xy(real, x, z) | stripe, 1.5 * DARK, DARK)
+
+    patch = curb_scan.CurbScan(Reader(ground, light)).patch((0.0, 0.0), 40.0)
+    wide = cross.buffer(11.0).buffer(-11.0).intersection(shapely.box(-50, -50, 50, 50))
+    corner = shapely.box(4.01, 4.01, 20, 20)
+    built = real.union(wide.intersection(corner)).buffer(-0.3)
+    read = partial(read_edges, None, centre=(0, 0), behind_m=0.52, full_m=24.0, none_m=36.0,
+                   scan=patch, first=built)  # fmt: skip
+    disc = shapely.Point(0, 0).buffer(50.0)
+    more, less = _until_it_fits(built, read(built), disc, read)
+    now = built.union(more).difference(less)
+    want = real.buffer(-0.3)
+    before, after = (g.symmetric_difference(want).intersection(shapely.box(3, 3, 14, 14)).area
+                     for g in (built, now))  # fmt: skip
+    assert before > 6.0 and after < 0.3 * before

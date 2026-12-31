@@ -193,3 +193,14 @@ def test_corners_built_out_between_intersections_are_followed():
     now = carriage[0].union(corner.fillets)
     want = real.buffer(-GUTTER)
     assert now.symmetric_difference(want).area < 0.25 * built.difference(want).area
+
+
+def test_sidewalk_alone_on_the_grass_is_grass():
+    from driftmaps.geometry.network import _no_scraps
+
+    long, ramp, scrap = shapely.box(0, 0, 60, 1.5), shapely.box(70, 0, 72, 2), shapely.box(
+        80, 0, 86, 1)  # fmt: skip
+    bands = {"walk": shapely.union_all([long, ramp, scrap]), "curb": shapely.box(69, 2, 90, 2.15)}
+    _no_scraps(bands, shapely.box(59, -9, 65, 9), shapely.Polygon())
+    assert abs(bands["walk"].area - long.area - ramp.area) < 0.1
+    assert abs(bands["boulevard"].area - scrap.area) < 0.1

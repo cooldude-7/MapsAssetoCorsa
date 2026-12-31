@@ -56,6 +56,9 @@ SAME_M, UNSURE, GRASS_NEAR = 0.45, 0.1, 0.15
 VERGE_BACK_M, VERGE_ON_M, STRAIGHT = 10.0, 30.0, 0.97  # (cosine: 14 degrees)
 SOFT = 0.5
 ROAD_IN_M, ROAD_LONG_M = (2.5, 5.5), 15.0  # what the road itself looks like, for comparison
+PALE, PALE_SURE = 0.6, 0.4  # concrete level with the road: weighs less than a curb's step
+TURN_WITHIN_M, TURN = 4.0, 0.82  # (cosine: 35 degrees over 8 m)
+PALE_WIDE_M, PALE_STEP, PALE_LEAF = (0.25, 1.1), (0.1, 0.24), 0.13
 OPEN_M = 9.0  # an edge with more road this close behind it is a median's
 
 
@@ -92,21 +95,23 @@ def _back_home(p: np.ndarray, normal: np.ndarray, first: shapely.Geometry, reach
     return out
 
 
-def best_path(score: np.ndarray) -> np.ndarray:
+def best_path(score: np.ndarray, most: int = 1) -> np.ndarray:
     """The column per row of `score` (N, K), rows round a closed ring, that together score most
-    while the column changes by at most one from row to row, each change at a price. So the edge
+    while the column changes by at most `most` from row to row, each change at a price. So the edge
     moves sideways no faster than a real curb does: past a parked car there is no time to swing
     out to its side and back."""
     n, k = score.shape
     twice = np.concatenate([score, score])
     came = np.zeros((2 * n, k), np.int8)
     total = twice[0].copy()
-    low = np.full(1, -np.inf)
+    wide, by = np.full(k + 2 * most, -np.inf), np.arange(-most, most + 1)
+    price = SHIFT_COST * np.abs(by)[:, None]
+    take = np.arange(k)[None] + by[:, None] + most
     for r in range(1, 2 * n):
-        from_ = np.stack([np.concatenate([low, total[:-1]]) - SHIFT_COST, total,
-                          np.concatenate([total[1:], low]) - SHIFT_COST])  # fmt: skip
+        wide[most : most + k] = total
+        from_ = wide[take] - price
         step = from_.argmax(axis=0)
-        came[r] = step - 1
+        came[r] = step - most
         total = from_[step, np.arange(k)] + twice[r]
     at = np.empty(2 * n, int)
     at[-1] = int(total.argmax())
@@ -158,7 +163,11 @@ def read_edges(
             rise = steps(scan.heights, p, normal, across, _along)
             curb = curb_of_road(rise)
             curb[shut] = 0.0
-            score += curb - PASSED * behind_curb(rise)
+            pale = _pale_edge(scan, sample, p, normal, across)
+            pale[shut | ~_corner(normal)] = 0.0
+            passed = behind_curb(rise)
+            pale *= 1.0 - np.minimum(3.0 * passed, 1.0)  # (a sidewalk behind planted beds)
+            score += np.maximum(curb, PALE * pale) - PASSED * passed
         if (sure > 0.0).sum() * ALONG_M < 8.0 and scan is None:
             continue
         known, verge = np.zeros(n, bool), np.full(n, np.nan)
@@ -168,13 +177,13 @@ def read_edges(
             turn = np.abs(np.roll(verge, -2) - np.roll(verge, 2)) / (4 * ALONG_M)
             known = np.nan_to_num(turn, nan=1.0) < ALONGSIDE  # (not a corner that leaves it)
             score[known] = -np.abs(across - behind_m)
-        path = best_path(score - HOME_COST * np.abs(across))
+        path = best_path(score - HOME_COST * np.abs(across), 1 if scan is None else 2)
         want = across[path] + 0.5 * ACROSS_M - behind_m
         if scan is not None:
-            near = curb[
-                np.arange(n)[:, None], np.clip(path[:, None] + [-1, 0, 1], 0, len(across) - 1)
-            ]
-            there = near.max(axis=1) > CURB_SURE
+            near = (np.arange(n)[:, None],
+                    np.clip(path[:, None] + [-1, 0, 1], 0, len(across) - 1))  # fmt: skip
+            there = curb[near].max(axis=1) > CURB_SURE
+            there |= pale[near].max(axis=1) > PALE_SURE
             if there.sum() * ALONG_M < 8.0 and (sure > 0.0).sum() * ALONG_M < 8.0:
                 continue
             step = across[path] - (behind_m - CURB_TOP_M)
@@ -355,6 +364,45 @@ def behind_curb(rise: np.ndarray) -> np.ndarray:
         now = np.clip(now + up[:, k - late] - down[:, k - late], 0.0, 1.0)
         out[:, k] = now
     return out
+
+
+def _corner(normal) -> np.ndarray:
+    """(N,) which points of the outline are near where it turns."""
+    k = int(TURN_WITHIN_M / ALONG_M)
+    turn = (np.roll(normal, k, axis=0) * np.roll(normal, -k, axis=0)).sum(axis=1)
+    return maximum_filter1d((turn < TURN).astype(np.uint8), 2 * k + 1, mode="wrap") > 0
+
+
+def _pale_edge(scan, sample, p, normal, across) -> np.ndarray:
+    """0-1 per place `across`: dark asphalt ends there and pale concrete begins. That is the
+    edge where a corner is level with the road (a raised crossing, ramps all round), too low
+    for a step. Not paint, which is narrow, nor grass."""
+    road = scan.lights(p - ROAD_IN_M[0] * normal)
+    if not np.isfinite(road).any():
+        return np.zeros((len(p), len(across)))
+    road = max(float(np.nanmedian(road)), 1e-3)
+    rise = steps(scan.lights, p, normal, across, _along) / road
+    d = np.arange(across[0] - PALE_WIDE_M[1], across[-1] + PALE_WIDE_M[1] + 0.1, 0.1)
+    light = scan.lights(p[:, None] + normal[:, None] * d[None, :, None])
+    know = np.isfinite(light)
+    light = _along(np.where(know, light, 0.0)) / np.maximum(_along(know.astype(float)), 1e-6)
+    light = np.where(_along(know.astype(float)) > 0.3, light, np.nan)
+
+    def over(v, a: float, b: float) -> np.ndarray:
+        at = across[:, None] + np.linspace(a, b, 5)[None]
+        return v[:, np.clip(np.round((at - d[0]) / 0.1).astype(int), 0, len(d) - 1)]
+
+    with np.errstate(invalid="ignore"):  # (the least of it: a painted line is not that wide)
+        out = np.min(over(light, *PALE_WIDE_M), axis=2)
+        inner = np.max(over(light, -PALE_WIDE_M[1], -PALE_WIDE_M[0]), axis=2)
+        ok = out - inner > PALE_STEP[0] * road
+    if sample is not None:
+        q = p[:, None] + normal[:, None] * (across[None, ::4, None] + 0.7)
+        leaf = _along(_green(sample(q.reshape(-1, 2))).reshape(q.shape[:2]))
+        ok &= ~(np.repeat(leaf, 4, axis=1)[:, : len(across)] > PALE_LEAF)
+    v = np.clip((rise - PALE_STEP[0]) / (PALE_STEP[1] - PALE_STEP[0]), 0.0, 1.0)
+    side = np.pad(rise, ((0, 0), (1, 1)), constant_values=-np.inf)
+    return v * ok * ((rise >= side[:, :-2]) & (rise > side[:, 2:]))
 
 
 def _alike_grid(sample, asphalt, centre, full_m: float, none_m: float) -> np.ndarray | None:
