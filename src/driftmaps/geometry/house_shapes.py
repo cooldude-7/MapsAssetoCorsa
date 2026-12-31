@@ -426,6 +426,7 @@ def plan_shape(b: Building, ground: Callable[[np.ndarray], np.ndarray] | None = 
     if b.area_m2 / units < 70.0:
         share = 0.25
     garage = _u01(*key, "garage") < share
+    garage = garage and b.car_room
     side = _u01(*key, "gside") < 0.5
     pal = b.palette
     colour = getattr(pal, "garage", None) or "white"
@@ -443,7 +444,7 @@ def plan_shape(b: Building, ground: Callable[[np.ndarray], np.ndarray] | None = 
         right, spot = side ^ (u % 2 == 1), None
         if b.drives is not None:  # the photo shows where the driveway is, or that there is none
             spot = b.drives.spot(o, A, u0, u1)
-            garage = spot is not None
+            garage = spot is not None and b.car_room
             if spot is not None and spot[1] < u1 - u0 - 1.5:
                 right = spot[0] > 0.5 * (u0 + u1)
             else:

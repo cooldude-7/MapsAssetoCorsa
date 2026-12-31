@@ -235,6 +235,7 @@ from driftmaps.geo.roadside_osm import RoadsideOsm, fetch_roadside_osm
 from driftmaps.geo.router import Continuation, Route, route_continuations, route_text
 from driftmaps.geo.sidewalks import SIDEWALK_SOURCES, fetch_sidewalks
 from driftmaps.geo.street_features import StreetFeatures, fetch_street_features
+from driftmaps.geo.street_photos import fetch_cameras, fetch_images, photo_points
 from driftmaps.geo.water import OsmWater, WaterUnavailable, fetch_water
 from driftmaps.geo.waterfront import ShoreFeature, WaterfrontUnavailable, fetch_waterfront
 from driftmaps.geometry import harbour as harbours  # hook: docks and boats
@@ -296,6 +297,7 @@ from driftmaps.geometry.driveway_clearance import (
     free_spot,
     on_driveway,
 )
+from driftmaps.geometry.facades import add_facades
 from driftmaps.geometry.fuel_canopies import split_canopies
 from driftmaps.geometry.furniture import (
     FurnitureMesh,
@@ -433,6 +435,7 @@ from driftmaps.geometry.vegetation import (
     place_trees,
     tree_scene,
 )
+from driftmaps.geometry.wall_photos import paint_walls, pick_points, wall_colours
 from driftmaps.geometry.walls import WallLines, corridor_polygon, wall_lines, wall_meshes
 from driftmaps.geometry.warrants import (
     Hazard,
@@ -738,6 +741,8 @@ class BuildResult:
                     f"too far {pl['far']}, size {pl['size']}, budget {pl['budget']} "
                     f"({pl.get('mesh_bytes', 0) / 1e6:.1f} of "
                     f"{pl.get('budget_bytes', 0) / 1e6:.0f} MB)"
+                    + (f"; {pl['wall_photos']} walls in the colour of a street photo"
+                       if pl.get("wall_photos") else "")  # fmt: skip
                 )
             rails = ", ".join(f"{k} {v:.0f} m" for k, v in sorted(sc["barriers_m"].items()))
             lines.append(
@@ -1884,6 +1889,7 @@ def _assemble_kn5(
                 plain = scenery.details.plain_buildings(plain)
             stats = building_scene(scene, plain, texture_format="dds")
             add_storefronts(scene, plain)  # sign bands, rooftop units (geometry.storefronts)
+            add_facades(scene, plain)  # shop fronts, awnings, bare walls (geometry.facades)
             counts["buildings"] = stats.vertices
             extra["buildings"] = stats
         if scenery.furniture_meshes:
@@ -2368,22 +2374,56 @@ def _photo_roads(geo: TrackGeometry, aerial: AerialGround, osm: NetworkData | No
     return photo
 
 
-_ROOF_PALETTE: dict[str, np.ndarray] = {}
+_ROOF_PALETTE: dict[str, dict[str, np.ndarray]] = {}
 
 
-def _roof_palette() -> dict[str, np.ndarray]:
-    """Pitched roof style -> its mean colour in the building atlas."""
+def _roof_palette(surface: str = "roof") -> dict[str, np.ndarray]:
+    """Roof (or wall) style -> its mean colour in the building atlas; of a wall band only the
+    end without windows, where it has one."""
     if not _ROOF_PALETTE:
-        from driftmaps.ac.building_textures import STYLES, band_v, building_atlas
+        from driftmaps.ac.building_textures import STYLES, WINDOWED, band_v, building_atlas
 
         img = np.asarray(building_atlas(), np.float64)
         h = img.shape[0]
         for st in STYLES:
-            if st.surface != "roof" or st.name == "flat_membrane":
-                continue
             v0, v1 = band_v(st.name)
-            _ROOF_PALETTE[st.name] = img[int(v0 * h) : int(v1 * h), :, :3].reshape(-1, 3).mean(0)
-    return _ROOF_PALETTE
+            band = img[int(v0 * h) : int(v1 * h), :, :3]
+            if st.name in WINDOWED:
+                band = band[:, int(0.78 * img.shape[1]) : int(0.97 * img.shape[1])]
+            _ROOF_PALETTE.setdefault(st.surface, {})[st.name] = np.median(
+                band.reshape(-1, 3), axis=0)  # fmt: skip
+    return _ROOF_PALETTE[surface]
+
+
+def _wall_colours(geo: TrackGeometry, options: BuildOptions, sc: _Scenery) -> None:
+    """Walls in the colours the street photos show (`geometry.wall_photos`); without Mapillary,
+    a network or photos the buildings keep the colours of their street and kind."""
+    if not options.mapillary or options.mapillary_features is not None or not sc.buildings:
+        return
+    token = resolve_token(options.mapillary_token)[0]
+    asks = {"cache_dir": options.cache_dir, "token": token,
+            "offline": options.offline or not token}  # fmt: skip
+    t0 = time.perf_counter()
+    try:
+        points = photo_points(_route_lonlat(geo), **asks)
+        if not points:
+            return
+        xz = _xz(geo.projection, np.array([p[1:3] for p in points]))
+        cams = fetch_cameras(pick_points(points, xz, sc.buildings), **asks)
+        if not cams:
+            return
+        at = _xz(geo.projection, np.array([(c.lon, c.lat) for c in cams]))
+        got = wall_colours(sc.buildings, cams, at, lambda ps: fetch_images(ps, **asks))
+        stats = paint_walls(sc.buildings, got, _roof_palette("wall"))
+    except MapillaryRevoked:
+        return  # `_mapillary_layer` says so
+    except (MapillaryError, *_DATA_ERRORS) as e:
+        log.info("no wall colours from street photos: %s", _short(e))
+        return
+    log.info("wall colours from street photos: %s in %.1f s", stats, time.perf_counter() - t0)
+    sc.building_report["wall_photos"] = stats["measured"]
+    if stats["measured"] and MAPILLARY_ATTRIBUTION not in sc.attributions:
+        sc.attributions.append(MAPILLARY_ATTRIBUTION)
 
 
 def _network(
@@ -4571,6 +4611,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 t_part = time.perf_counter()
                 sc.aerial["roofs"] = roof_styles(sc.buildings, aerial, _roof_palette())
                 t_aerial += time.perf_counter() - t_part
+            _wall_colours(geo, options, sc)
             if options.models == "detailed" and sc.buildings:  # detailed models
                 progress("Modelling houses", 0.59)
                 sc.details = DetailScene(track_id, ground)
