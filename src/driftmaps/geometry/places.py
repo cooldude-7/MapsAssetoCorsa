@@ -208,6 +208,7 @@ class PlacesBuild:
     # per stall: the photo shows a car there (None: no photo), for geometry.parked_cars
     stall_cars: list = field(default_factory=list, repr=False)
     drivable_lots: int = 0
+    taken: list = field(default_factory=list, repr=False)  # the ground every place covers
     seconds: float = 0.0
     log: list[tuple[int, str, list[str]]] = field(default_factory=list)  # (osm id, kind, what)
     texts: tuple[str, ...] = ()  # on the plazas' signs (`ac.plaza_textures`)
@@ -550,6 +551,7 @@ class _Planner:
             self.out.meshes.append(PlaceMesh(f"{prefix}c{k:03d}", mat, m, flags))
             k += 1
         self.out.props = dict(self.props.count)
+        self.out.taken = list(self.taken)
         return self.out
 
     def flush_props(self) -> None:

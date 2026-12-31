@@ -14,6 +14,7 @@ import shapely
 
 from driftmaps.geo.building_sources import SourceError
 from driftmaps.geo.sidewalks import OAKVILLE_SIDEWALKS, fetch_sidewalks
+from driftmaps.geometry.aerial_ground import classify
 from driftmaps.geometry.network import (
     NetWay,
     NetworkOptions,
@@ -21,6 +22,7 @@ from driftmaps.geometry.network import (
     build_network,
     urban_section_meshes,
 )
+from driftmaps.geometry.paved_front import PavedFront
 from driftmaps.geometry.road import RoadModel, build_road_meshes
 from driftmaps.geometry.streetscape import (
     CURB_FACE_RUN_M,
@@ -33,6 +35,7 @@ from driftmaps.geometry.streetscape import (
     RouteSection,
     SidewalkIndex,
     UrbanContext,
+    route_fronts,
     route_walks,
     section_lift,
     section_offsets,
@@ -432,3 +435,46 @@ def test_route_meshes_with_a_path():
     for x in (30.5, 59.5, 61.5, 75.5, 88.5, 89.5, 90.5, 110.5):
         outer = float(np.interp(x, model.s, model.shoulder))
         assert sum(width(g, x) for g in everything) == pytest.approx(outer, abs=0.02), x
+
+
+def test_a_main_street_is_paved_from_the_curb_and_its_side_street_keeps_the_grass():
+    """Shops along the first half of the route (its left, -z): there the boulevard is concrete
+    in the route's ribbon; the residential side street away from them has its grass."""
+    model = _straight(201)
+    model.shoulder = np.full(len(model), float(section_width(1.5)))
+    every = np.ones(len(model), bool)
+    ways = [
+        NetWay(1, tuple(range(1, 22)), np.stack([np.linspace(0, 200, 21), np.zeros(21)], 1),
+               {"highway": "tertiary"}),
+        NetWay(2, (18, 100, 101), np.array([[170.0, 0.0], [170.0, -60.0], [170.0, -120.0]]),
+               {"highway": "residential", "sidewalk": "both"}),
+    ]  # fmt: skip
+
+    class Ctx:
+        def urban(self, xz, tags, hw=4.0, s=None):
+            return np.ones(len(np.asarray(xz).reshape(-1, 2)), bool)
+
+    grey = np.array([120, 120, 118, 118], np.uint8)
+    front = PavedFront([(x, -14.0) for x in range(0, 101, 9)], None,
+                       lambda p: classify(np.tile(grey, (len(p), 1))))  # fmt: skip
+    net = build_network(
+        model, ways, route_nodes=list(range(1, 22)),
+        route_segments={(a, a + 1) for a in range(1, 21)},
+        route_highway=["tertiary"] * len(model), dtm=lambda xz: np.zeros(len(xz)),
+        options=NetworkOptions(radius_m=120.0), urban=Ctx(), route_urban=every, front=front,
+    )  # fmt: skip
+    left = np.asarray(net.masks.front_left)
+    assert left[10:95].all() and not left[145:].any()
+    assert net.urban_bands["boulevard"].area > 2 * 1.5 * 60  # the side street's
+    sec = RouteSection(every, every, every, np.full(len(model), 1.5))
+    urban = build_road_meshes(model, chunk_m=50.0, section=sec, keep=net.masks).urban
+
+    def shows(key: str, x: float, z: float) -> bool:
+        return any(shapely.intersects_xy(shapely.polygons(m.positions[:, [0, 2]][m.triangles]),
+                                         x, z).any() for m in urban[key] if m is not None)
+
+    z = -(4.0 + float(np.mean(section_offsets(1.5)[0][3:5])))
+    assert shows("front", 50.0, z) and not shows("boulevard", 50.0, z)
+    assert shows("boulevard", 150.0, z) and not shows("front", 150.0, z)
+    (strip,) = route_fronts(model, net.masks)[:1]
+    assert strip.contains(shapely.Point(50.0, z))

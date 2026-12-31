@@ -762,7 +762,8 @@ def build_road_meshes(
     `section` (`geometry.streetscape.RouteSection`): where the road is urban, its gutter,
     curb, boulevard and sidewalks replace the gravel shoulders (`keep.cut_left` /
     `cut_right`, per segment: driveway curb cuts, the curb lowered and the boulevard paved;
-    `hard_left` / `hard_right`: the boulevard is concrete, at an intersection's corner)."""
+    `hard_left` / `hard_right`: the boulevard is concrete, at an intersection's corner;
+    `front_left` / `front_right`: paved from the curb to the shops)."""
     hw, outer = model.half_width, model.outer
     n_seg = len(model) - 1
     ones = np.ones(n_seg, bool)
@@ -878,7 +879,7 @@ def build_road_meshes(
                       green)  # fmt: skip
 
 
-URBAN_KEYS = ("curb", "boulevard", "sidewalk", "path", "apron")
+URBAN_KEYS = ("curb", "boulevard", "sidewalk", "path", "apron", "front")
 
 
 def _urban_columns(model: RoadModel, section, keep) -> dict:
@@ -925,6 +926,8 @@ def _urban_columns(model: RoadModel, section, keep) -> dict:
         out[f"cut_{side}"] = cut_seg
         hard = getattr(keep, f"hard_{side}", None) if keep is not None else None
         out[f"hard_{side}"] = np.zeros(n - 1, bool) if hard is None else np.asarray(hard, bool)
+        front = getattr(keep, f"front_{side}", None) if keep is not None else None
+        out[f"front_{side}"] = np.zeros(n - 1, bool) if front is None else np.asarray(front, bool)
     return out
 
 
@@ -937,16 +940,20 @@ def _urban_strips(
         cols, us = urb[side], urb[f"u_{side}"]
         base = urb["useg"] & keep_side
         walk, path, cut, hard = (urb[f"{k}_{side}"] for k in ("walk", "path", "cut", "hard"))
+        front = urb[f"front_{side}"]  # paved from the curb to the shops
         bands = [
             (0, 3, "curb", base, CURB_TILE_M),
-            (3, 4, "boulevard", base & ~cut & ~hard, 2.0),
+            (3, 4, "boulevard", base & ~cut & ~hard & ~front, 2.0),
             (3, 4, "sidewalk", base & ~cut & hard, 1.5),
+            (3, 4, "front", base & ~cut & ~hard & front, 1.5),
             (3, 4, "apron", base & cut, 2.0),
             (4, 5, "path", base & path & ~hard, (ROAD_U_TILE_M, ROAD_V_TILE_M)),
             (4, 5, "sidewalk", base & path & hard, 1.5),
             (5, 6, "sidewalk", base & walk, 1.5),
-            (5, 6, "boulevard", base & ~walk & ~path, 2.0),
-            (6, 7, "boulevard", base, 2.0),
+            (5, 6, "boulevard", base & ~walk & ~path & ~front, 2.0),
+            (5, 6, "front", base & ~walk & ~path & front, 1.5),
+            (6, 7, "boulevard", base & ~front, 2.0),
+            (6, 7, "front", base & front, 1.5),
         ]
         for a, b, key, m, tiles in bands:
             tile, tile_v = tiles if isinstance(tiles, tuple) else (tiles, tiles)
