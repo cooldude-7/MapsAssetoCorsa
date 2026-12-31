@@ -279,6 +279,11 @@ def test_a_two_way_road_keeps_its_yellow_line_where_the_photo_shows_none():
     assert abs(added[0].offset[100] - 0.4) < 0.02 and abs(added[0].offset[180] - 1.4) < 0.02
     whites = [p for p in out if p.colour == "white"]
     assert len(whites) == 1 and whites[0].offset[0] == -3.6
+    # An intersection's gap stays; a long one with a street in it does not.
+    short = [yellow(0.0, mid < 100), yellow(0.0, (mid > 130) & (mid < 290))]
+    assert len(line_tidy.keep_centre(short, rule, s, [115.0])) == 2
+    assert len(line_tidy.keep_centre(short, rule, s, [200.0])) == 3
+    assert len(line_tidy.keep_centre(seen, rule, s, [140.0])) == 3
     # Nothing is added where the rule has no yellow line (one way, a quiet street, a junction).
     assert len(line_tidy.keep_centre(seen, [], s)) == 2
     assert len(line_tidy.keep_centre(seen, [yellow(0.0, mid < 105)], s)) == 2

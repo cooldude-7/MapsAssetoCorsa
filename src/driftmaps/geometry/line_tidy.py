@@ -58,6 +58,7 @@ TAPER_M = (10.0, 45.0)
 KINK_M, KINK_LEN_M = 0.8, 6.0  # no line between two lanes moves this far aside in this length
 POCKET_M = 1.0  # the yellow line this far to the left (as driven) makes room for a turn lane
 LOST_M = 12.0  # a two-way road's yellow line may be missing for less than this
+CROSSING_M = 45.0  # ... or than this, where another street crosses or joins
 NEAR_M = 40.0  # ... and goes on from another piece this near
 STREET_M = 12.0  # no taper this near another street: the turn lane ends at its stop line
 
@@ -120,10 +121,12 @@ def tidy_lines(
 
 
 def keep_centre(
-    lines: Sequence[PaintLine], rule: Sequence[PaintLine], s: np.ndarray
-) -> list[PaintLine]:
+    lines: Sequence[PaintLine], rule: Sequence[PaintLine], s: np.ndarray,
+    streets: Sequence[float] = (),
+) -> list[PaintLine]:  # fmt: skip
     """`lines` with the yellow line of a two-way road wherever the `rule` has one but the photo
-    shows none (trees, shadows, worn paint): from one seen piece to the next."""
+    shows none (trees, shadows, worn paint): from one seen piece to the next. A short gap at
+    one of the `streets` (their stations) is the intersection's."""
     s = np.asarray(s, np.float64)
     centre = [p for p in rule if p.colour == "yellow" and p.role == "centre" and p.keep.any()]
     out = list(lines)
@@ -144,7 +147,8 @@ def keep_centre(
 
     new = []
     for a, b in painted_runs(want & ~have, s, 3.0):
-        if s[b] - s[a] < LOST_M:
+        at = [x for x in streets if s[a] - NODE_M < x < s[b] + NODE_M]
+        if s[b] - s[a] < (CROSSING_M if at else LOST_M):
             continue
         before, after = np.flatnonzero(have[:a]), np.flatnonzero(have[b:])
         ends = [beside(int(before[-1]), a) if len(before) else None,

@@ -2188,10 +2188,10 @@ def _route_lanes(geo: TrackGeometry, ctx: UrbanContext, osm: NetworkData | None 
         centre_ok=m.centre_line, edge_ok=np.ones(n, bool), oneway=np.asarray(geo.oneway),
         lined=np.array([line_tag(t) for t in tags]),
     )  # fmt: skip
+    streets = _nodes_s(geo, _lesser_ways(osm))
     lines = tidy_lines(merge_lines(rule, geo.photo_fit), m.s, m.half_width, geo.urban,
-                       np.asarray(geo.oneway), _nodes_s(geo),
-                       _nodes_s(geo, _lesser_ways(osm)))  # fmt: skip
-    geo.paint = keep_centre(lines, rule, m.s)
+                       np.asarray(geo.oneway), _nodes_s(geo), streets)  # fmt: skip
+    geo.paint = keep_centre(lines, rule, m.s, streets)
 
 
 LESSER_ROADS = frozenset({"service", "track", "footway", "cycleway", "path", "pedestrian"})
