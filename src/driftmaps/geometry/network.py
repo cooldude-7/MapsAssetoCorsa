@@ -1595,7 +1595,7 @@ def build_network(
         # Simplified (4 cm): built from 1 m quads, the outline has a vertex every metre.
         poly = footprint_polygon(le, ri).simplify(POLY_SIMPLIFY_M)
         if sr.end[0] == "end" and options.turning_circles:
-            bulb = _bulb(sr, turning, nodes_known)
+            bulb = _bulb(sr, turning, nodes_known, _room_at_end(sr, sides, model))
             if bulb is not None:
                 poly = _union([poly, bulb])
                 tc = turning.get(sr.end[1])
@@ -2584,6 +2584,8 @@ def _even_sides(
         if not mine:
             continue
         arms = {lg.road for a in x.arms for lg in a.legs if lg.kind == "side"}
+        # ... and the pieces between the intersection's own junctions.
+        arms |= {sr.index for sr in sides if sr.start[1] in x.nodes and sr.end[1] in x.nodes}
         whole = _union([*(carriage[k] for k in arms), *(j.fillets for j in mine),
                         *route_quads[shapely.dwithin(route_quads, shapely.Point(x.centre), 60.0)]])
         for line in ix.through_sides(x, whole.buffer(0.05).buffer(-0.05)):
@@ -2918,8 +2920,22 @@ def _seg_mask(idx: np.ndarray, n: int) -> np.ndarray:
     return m
 
 
+BULB_LEAST_M = 7.0  # a smaller turning circle is none
+BULB_CLEAR_M = 3.0  # from its curb to another road's
+
+
+def _room_at_end(sr: SideRoad, sides: Sequence[SideRoad], model: RoadModel) -> float:
+    """How large a turning circle fits at the road's dead end, beside the other roads."""
+    end = sr.model.centre[-1, [0, 2]]
+    room = np.inf
+    for m in [model, *(o.model for o in sides if o is not sr)]:
+        far = np.hypot(*(m.centre[:, [0, 2]] - end).T) - m.half_width
+        room = min(room, float(far.min()))
+    return room - BULB_CLEAR_M
+
+
 def _bulb(
-    sr: SideRoad, turning: Mapping[int, NetNode], nodes_known: bool
+    sr: SideRoad, turning: Mapping[int, NetNode], nodes_known: bool, room: float = np.inf
 ) -> shapely.Geometry | None:
     """A cul-de-sac bulb at a side road's dead end: an OSM turning circle (radius from its
     `diameter` tag, else `TURNING_CIRCLE_RADIUS_M`), or, where OSM nodes are unknown, at a
@@ -2935,6 +2951,9 @@ def _bulb(
             r = float(np.clip(d / 2.0, 9.0, 15.0))
         if tc.tags.get("highway") == "turning_loop":
             r = max(r, 15.0)
+    r = min(r, room)  # (a street that was closed beside a crossing ends right at its corner)
+    if r < BULB_LEAST_M:
+        return None
     end = sr.model.centre[-1, [0, 2]]
     fwd = sr.model.forward[-1, [0, 2]]
     fwd = fwd / max(np.linalg.norm(fwd), 1e-9)

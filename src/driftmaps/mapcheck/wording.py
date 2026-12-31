@@ -11,6 +11,7 @@ KINDS: dict[str, str] = {
     "terrain_in_bridge": "The ground comes up into a bridge.",
     "surface_step": "There is a small step where two road surfaces meet.",
     "surface_zfight": "Two road surfaces lie in each other and may flicker.",
+    "curb_kink": "The curb at an intersection has a kink or a notch in it.",
     # Things in the way
     "building_on_road": "A building stands on the road.",
     "tree_on_road": "A tree stands on the road.",

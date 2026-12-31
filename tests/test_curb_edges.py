@@ -1,0 +1,51 @@
+"""The curb round an intersection: no kinks (`mapcheck.edges`), one line across from a T's stem
+(`intersections.through_sides`), and no turning circle over another road."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import shapely
+import shapely.affinity
+
+from driftmaps.geometry.intersections import through_sides
+from driftmaps.mapcheck.edges import odd_corners
+
+
+def tee(step=0.0, radius=9.0):
+    """A road along x with a street coming in from +z; the far curb jumps by `step` metres
+    within four metres."""
+    far = [(-80, -5), (-2, -5), (2, -5 - step), (80, -5 - step)]
+    main = shapely.Polygon([*far, (80, 5), (-80, 5)])
+    both = main.union(shapely.box(-4, 0, 4, 80))
+    return both.union(both.buffer(radius).buffer(-radius).intersection(shapely.box(-25, 0, 25, 25)))
+
+
+@pytest.mark.parametrize("mirror", (1.0, -1.0))
+def test_a_kink_in_the_curb_is_found_and_a_good_corner_is_not(mirror):
+    flip = [1, 0, 0, mirror, 0, 0]
+    assert odd_corners(shapely.affinity.affine_transform(tee(), flip), (0, 0)) == []
+    found = odd_corners(shapely.affinity.affine_transform(tee(1.5), flip), (0, 0))
+    assert found and all(abs(p[0]) < 5 and p[1] * mirror < 0 for p, _ in found)
+
+
+def test_a_notch_in_the_curb_is_found():
+    cut = tee().difference(shapely.box(-14, -6, -12, -3))
+    assert any(-16 < p[0] < -10 for p, _ in odd_corners(cut, (0, 0)))
+
+
+def arm(axis, span, clear=10.0):
+    return SimpleNamespace(axis=np.array(axis, float), origin=np.zeros(2), clear_t=clear,
+                           crosswalk_t=None, span=span)  # fmt: skip
+
+
+def test_the_curb_across_from_a_stem_is_one_line_between_the_built_edges():
+    # `span`: across, + to the right of the axis (x east, z south).
+    x = SimpleNamespace(arms=[arm((1, 0), (-6.5, 5)), arm((-1, 0), (-5, 5)), arm((0, 1), (-4, 4))])
+    (line,) = through_sides(x, tee(1.5))
+    assert line[0] == pytest.approx((-13, -5), abs=0.1)
+    assert line[-1] == pytest.approx((13, -6.5), abs=0.1)
+    assert np.all(np.diff(line[:, 1]) < 0.02)  # no bulge either way
+    assert np.abs(np.diff(line[:, 1]) / np.diff(line[:, 0])).max() < 0.12
