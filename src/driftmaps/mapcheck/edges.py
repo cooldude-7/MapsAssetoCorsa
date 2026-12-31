@@ -15,7 +15,7 @@ NEAR_M = 32.0  # of the intersection's middle
 STEP_M = 0.5
 SPAN_M = 3.0  # directions are compared over this length
 BACK_DEG = 9.0  # the edge bends the wrong way by this much
-SHARP_DEG = 27.0  # ... or the right way, tighter than a radius of 6.4 m
+SHARP_DEG = 40.0  # ... or the right way, tighter than a radius of 4.3 m
 SAME_M = 2.0
 
 

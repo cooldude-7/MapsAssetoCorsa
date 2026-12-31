@@ -77,3 +77,5 @@ def test_a_signal_at_its_stop_line_is_the_crossings():
     sides = [piece(1, 2, 37), piece(3, 1, 27), piece(1, 4, 30), piece(1, 5, 120)]
     assert _signals_at_stop_lines(mapped, groups, sides) == {1, 2}
     assert [n for n in range(1, 6) if "signal" in mapped.get((n, -1), ())] == [1, 4, 5]
+    # The same when a camera or the laser saw the lights.
+    assert _signals_at_stop_lines({}, groups, sides, {0, 1, 2}) == {1, 2}
