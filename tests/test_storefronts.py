@@ -420,6 +420,10 @@ def test_an_untyped_row_at_the_sidewalk_among_shops_is_a_main_streets_building()
     got = _place([row, *town], shops=across)["t:row"]
     assert (got.use, got.ground_style, got.roof.shape) == ("retail", "storefront", "flat")
     assert not got.shops and not _garages(got)  # plain shop windows, no invented name
+    tall = lambda xz: np.full(len(xz), 12.5)  # noqa: E731
+    big = _fp("t:row", _rect(-20, 6.5, 40, 14))
+    got = _place([big, *town], shops=across, canopy=tall)["t:row"]
+    assert (got.use, got.ground_style) == ("apartments", "storefront")  # flats over shops
     # Homes: the same row far from any shop, behind front yards, or typed as terrace houses.
     for fp, shops in (
         (row, far),

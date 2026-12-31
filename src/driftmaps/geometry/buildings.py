@@ -1990,7 +1990,7 @@ def place_buildings(
         if g.size == 0:
             continue
         ground_y, base_y = float(np.median(g)), float(g.min()) - o.sink_m
-        fp = _by_roof(fp, poly.area, town, lidar[k], o)
+        mapped, fp = fp, _by_roof(fp, poly.area, town, lidar[k], o)
         centre, L, S, hl, hw = _min_rect(poly)
         farm = farm_like(poly, 2.0 * hl, 2.0 * hw, around[k], farm_share[k],
                          bool(fp.tags.get("name")))  # fmt: skip
@@ -1998,11 +1998,11 @@ def place_buildings(
         is_roof = fp.kind == "roof"
         fit = roof_fit(fp, poly, (centre, L, S, hl, hw)) if roof_fit and not is_roof else None
         long_ = 2.0 * max(hl, hw) >= o.row_min_length_m and poly.area >= o.row_min_area_m2
-        street_row = town and on_main_street(fp, poly, d_edge, long_, fit)
+        street_row = town and on_main_street(mapped, poly, d_edge, long_, fit)
         if street_row:
             tall = fp.peak_m is not None and fp.peak_m >= _STORE_TOWER_M
-            fp = _by_roof(dataclasses.replace(fp, tags={
-                **fp.tags, "building": "apartments" if tall else "retail", _BY_SHOPS: "yes"}),
+            fp = _by_roof(dataclasses.replace(mapped, tags={
+                **mapped.tags, "building": "apartments" if tall else "retail", _BY_SHOPS: "yes"}),
                 poly.area, town, lidar[k], o)  # fmt: skip
         if fp.tags.get("driftmaps:soft_store"):  # a shop point in a small untyped building
             if fit is not None and fit.shape != ROOF_FLAT:  # a business in a house
