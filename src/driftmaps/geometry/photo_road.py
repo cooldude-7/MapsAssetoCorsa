@@ -90,6 +90,8 @@ class RoadRead:
     # against its mean over some metres. Pavement 0.004-0.009, gravel and dust 0.01-0.05
     gravel_left: np.ndarray | None = None  # (N,) share of ground beyond the outermost white
     gravel_right: np.ndarray | None = None  # line, up to the edge, that is no asphalt
+    curb_left: np.ndarray | None = None  # (N,) this edge is a curb of the laser scan
+    curb_right: np.ndarray | None = None
 
 
 def _smooth(a: np.ndarray, m: float, axis: int, step: float) -> np.ndarray:

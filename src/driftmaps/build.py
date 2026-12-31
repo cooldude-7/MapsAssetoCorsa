@@ -2391,11 +2391,11 @@ def _route_edges(geo: TrackGeometry, aerial: AerialGround, fix: EdgeFix) -> None
 
 
 def _photo_roads(geo: TrackGeometry, aerial: AerialGround, osm: NetworkData | None,
-                 centre0: np.ndarray) -> PhotoRoads:  # fmt: skip
+                 centre0: np.ndarray, curbs: CurbScan | None = None) -> PhotoRoads:  # fmt: skip
     """The roads as the aerial photo shows them (`geometry.road_fit`), the route done;
-    `centre0`: its stations before the photo moved them."""
+    `centre0`: its stations before the photo moved them. `curbs`: the laser scan's."""
     m, route = geo.model, geo.route
-    photo = PhotoRoads(aerial)
+    photo = PhotoRoads(aerial, curbs)
     lines = [_xz(geo.projection, w.lonlat) for w in (osm.ways if osm else ())
              if w.tags.get("highway") and len(w.lonlat) >= 2]  # fmt: skip
     if lines:
@@ -4500,13 +4500,16 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         if aerial is not None and options.progress is not None:
             aerial.src.notify = photo_came
         photo_roads: PhotoRoads | None = None
+        lidar_args = {"offline": options.offline, "reader": options.lidar_reader}
+        lidar_cache = Path(options.cache_dir or default_cache_dir())
+        curbs = open_curbs(geo.projection, lidar_cache, options.lidar, **lidar_args)
         edge_fix = EdgeFix() if aerial is not None and options.aerial.edges else None
         if edge_fix is not None:
             progress("Reading the aerial photo", 0.2)
             centre0 = geo.model.centre
             _route_edges(geo, aerial, edge_fix)
             geo.query_centre = geo.model.centre  # (downloads stay cached as the fit improves)
-            photo_roads = _photo_roads(geo, aerial, osm_net, centre0)
+            photo_roads = _photo_roads(geo, aerial, osm_net, centre0, curbs)
             _route_lanes(geo, urban_ctx, osm_net)
             _route_section(geo, walk_index)
         t_aerial = time.perf_counter() - t_aerial
@@ -4533,8 +4536,6 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
         street_items: list[StreetItem] = []
         net: RoadNetwork | None = None
         lidar: LidarDetail | None = None
-        lidar_args = {"offline": options.offline, "reader": options.lidar_reader}
-        lidar_cache = Path(options.cache_dir or default_cache_dir())
         lights: SignalArms | None = None
         if options.area is None:
             # Hook: lidar point clouds (geometry.lidar_detail); None = off, no coverage or failed.
@@ -4560,7 +4561,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 crossings=_crossing_nodes(feats) if options.furniture else (),
                 seen=signs_seen(mly[0], geo.projection) if mly is not None else (),
                 photo_roads=photo_roads, lights=lights,
-                curbs=open_curbs(geo.projection, lidar_cache, options.lidar, **lidar_args),
+                curbs=curbs,
                 bare=plaza.bare_sides(aerial) if aerial is not None else None,
                 front=_paved_front(geo, options, aerial),
                 refuges=() if osm_net.closing is None else islands_of(

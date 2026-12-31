@@ -1,0 +1,122 @@
+"""Curbs, islands and whole streets from a laser scan with a known ground."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import shapely
+
+from driftmaps.geometry import curb_scan, street_curbs
+from driftmaps.geometry.outline_photo import read_edges, redrawn
+
+HALF = 4.0  # the made-up street: curbs at x = -4 and 4, along z
+CURB = 0.14
+DARK, BRIGHT = 12000, 18000
+
+
+class Reader:
+    """A survey of a ground `height(x, z)` with 20 points per square metre."""
+
+    def __init__(self, height, light=None, gone=None):
+        self.height, self.light, self.gone = height, light, gone
+        self.reads = 0
+
+    def points(self, areas):
+        self.reads += 1
+        area = areas[0][0]
+        x0, z0, x1, z1 = area.bounds
+        rng = np.random.default_rng(int(abs(x0) * 7 + abs(z0) * 13))
+        xz = rng.uniform((x0, z0), (x1, z1), (int((x1 - x0) * (z1 - z0) * 20), 2))
+        xz = xz[shapely.contains_xy(area, xz)]
+        if self.gone is not None:
+            xz = xz[~self.gone(*xz.T)]
+        y = self.height(*xz.T) + rng.normal(0.0, 0.015, len(xz)) + 100.0
+        light = np.full(len(xz), DARK) if self.light is None else self.light(*xz.T)
+        return SimpleNamespace(xz=xz, y=y, cls=np.full(len(xz), 2), intensity=light)
+
+
+def street(x, z):
+    """Curbs either side, a crown, a slope along it and a lowered curb at a driveway."""
+    kerb = np.where((x > 0) & (np.abs(z - 40) < 3), 0.0, CURB)
+    return 0.02 * z - 0.01 * np.abs(x) + np.where(np.abs(x) > HALF, kerb, 0.0)
+
+
+def along(n=240, x=0.0):
+    z = np.arange(n) * street_curbs.ROW_M
+    p = np.stack([np.full(n, x), z], axis=1)
+    return p, np.tile([-1.0, 0.0], (n, 1)), np.full(n, 3.3)
+
+
+def test_blocks_are_read_once_and_a_patch_is_their_sum():
+    reader = Reader(street)
+    scan = curb_scan.CurbScan(reader)
+    scan.load(shapely.box(-20, -20, 20, 40))
+    n = reader.reads
+    patch = scan.patch((1.0, 7.0), 15.0)
+    assert reader.reads == n
+    h = patch.heights(np.array([[0.0, 0.0], [0.0, 10.0], [6.0, 10.0]]))
+    assert np.allclose(h, [100.0, 100.2, 100.28], atol=0.03)
+
+
+def test_no_scan_there():
+    scan = curb_scan.CurbScan(Reader(street, gone=lambda x, z: np.ones(len(x), bool)))
+    assert scan.patch((0.0, 0.0), 20.0) is None
+    assert not scan.failed
+
+
+def test_street_between_its_curbs_though_the_map_is_off():
+    p, left, want = along(x=1.7)  # the map's line is 1.7 m beside the real one
+    got = street_curbs.read_curbs(curb_scan.CurbScan(Reader(street)), p, left, want, want)
+    assert np.nanmax(np.abs(got.left - (HALF + 1.7))) < 0.25
+    assert np.nanmax(np.abs(got.right - (HALF - 1.7))) < 0.25
+    assert np.isfinite(got.left).mean() > 0.95
+    drive = np.abs(p[:, 1] - 40) < 1.5
+    assert np.isnan(got.right[drive]).all()  # a driveway: a gap, no bay
+    assert np.isfinite(got.right[np.abs(p[:, 1] - 40) > 7]).mean() > 0.95
+
+
+def test_a_parked_car_hides_the_curb_but_moves_nothing():
+    car = lambda x, z: (x > 2.0) & (x < 4.3) & (np.abs(z - 70) < 2.4)  # noqa: E731
+    p, left, want = along()
+    got = street_curbs.read_curbs(curb_scan.CurbScan(Reader(street, gone=car)), p, left, want, want)
+    assert np.nanmax(np.abs(got.right - HALF)) < 0.3
+
+
+def test_a_bank_behind_grass_is_no_curb():
+    bank = lambda x, z: np.where(np.abs(x) > 6.0, CURB, 0.0)  # noqa: E731
+    grass = lambda x, z: np.where(np.abs(x) > 3.5, BRIGHT, DARK)  # noqa: E731
+    p, left, want = along()
+    scan = curb_scan.CurbScan(Reader(bank, grass))
+    got = street_curbs.read_curbs(scan, p, left, want, want)
+    assert np.isnan(got.left).all() and np.isnan(got.right).all()
+    # In the photo too it has to be green: a new parking lane shines as bright.
+    grey = lambda q: np.full(len(q), 0.05)  # noqa: E731
+    got = street_curbs.read_curbs(scan, p, left, want, want, grey)
+    assert np.isfinite(got.left).mean() > 0.8
+
+
+def test_the_islands_that_stand_and_no_other():
+    def height(x, z):
+        median = (np.abs(x) < 0.9) & (z > 5) & (z < 25)
+        hump = 0.09 * np.exp(-((z + 15) ** 2) / 40.0)  # a rise of the road is no island
+        return street(x, z) + CURB * median + hump
+
+    patch = curb_scan.CurbScan(Reader(height)).patch((0.0, 0.0), 40.0)
+    found = curb_scan.islands(patch, shapely.box(-HALF, -38, HALF, 38))
+    assert len(found) == 1
+    real = shapely.box(-0.9, 5, 0.9, 25)
+    assert found[0].intersection(real).area > 0.9 * real.area
+    assert found[0].difference(real.buffer(0.3)).area < 0.5
+    assert not curb_scan.at_the_edge(found[0], shapely.box(-HALF, -38, HALF, 38))
+
+
+def test_outline_onto_the_curb_past_a_median():
+    def height(x, z):
+        return street(x, z) + CURB * ((np.abs(x - 1.0) < 0.6) & (np.abs(z) < 14))
+
+    patch = curb_scan.CurbScan(Reader(height)).patch((0.0, 0.0), 40.0)
+    built = shapely.box(-2.6, -60, 5.6, 60)  # 1.4 m too narrow on one side, 1.6 too wide
+    more, less = redrawn(built, read_edges(None, built, (0, 0), 0.55, 20.0, 34.0, patch))
+    now = built.union(more).difference(less).intersection(shapely.box(-9, -18, 9, 18))
+    x0, _, x1, _ = now.bounds
+    face = 0.55 - 0.22  # the asphalt ends at the gutter
+    assert abs(x0 + HALF - face) < 0.3 and abs(x1 - HALF + face) < 0.3

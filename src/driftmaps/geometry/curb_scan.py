@@ -7,6 +7,7 @@ has classed away). The photo knows colours; this knows where the road ends."""
 from __future__ import annotations
 
 import logging
+import threading
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -34,6 +35,8 @@ log = logging.getLogger(__name__)
 CELL_M = 0.15
 SMOOTH = 1.1  # cells
 AHEAD = 4  # junctions read at the same time
+BLOCK = 200  # cells: 30 m
+GROUP = 5  # blocks each way that are read in one go
 LEVEL = 9  # of the point cloud's octree: everything
 GROUND = 2
 BRIDGE = 17
@@ -73,46 +76,110 @@ def grid(xz: np.ndarray, y: np.ndarray, light: np.ndarray, centre, half_m: float
     """The ground points `xz` (N, 2) with heights and brightness as a `Patch`."""
     origin = np.asarray(centre, float) - half_m
     n = int(np.ceil(2 * half_m / CELL_M))
+    return _patch(origin, *_sums(xz, y, light, origin, n), (2 * half_m) ** 2)
+
+
+def _sums(xz, y, light, origin, n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per cell of an `n` x `n` grid from `origin`: how many points, their mean height and
+    brightness (0 where there is none)."""
     ij = np.floor((xz - origin) / CELL_M).astype(int)
     ok = ((ij >= 0) & (ij < n)).all(axis=1)
-    if ok.sum() < POINTS_LEAST * (2 * half_m) ** 2 * 0.5:
+    flat = ij[ok, 1] * n + ij[ok, 0]
+    count = np.bincount(flat, minlength=n * n)
+    many = np.maximum(count, 1)
+    h, b = (np.bincount(flat, v[ok].astype(float), n * n) / many for v in (y, light))
+    return (np.minimum(count, 255).astype(np.uint8).reshape(n, n),
+            h.astype(np.float32).reshape(n, n), b.astype(np.uint16).reshape(n, n))  # fmt: skip
+
+
+def _patch(origin, count, height, light, area: float) -> Patch | None:
+    if count.sum() < POINTS_LEAST * area * 0.5:
         return None
-    flat, base = ij[ok, 1] * n + ij[ok, 0], float(np.median(y[ok]))
-    count = np.bincount(flat, minlength=n * n).reshape(n, n).astype(float)
-    weight = gaussian_filter(count, SMOOTH)
+    base = float(np.median(height[count > 0]))
+    weight = gaussian_filter(count.astype(float), SMOOTH)
     out = []
-    for v in (y[ok] - base, light[ok].astype(float) / 65535.0):
-        total = gaussian_filter(np.bincount(flat, v, n * n).reshape(n, n), SMOOTH)
+    for v in (np.where(count > 0, height - base, 0.0), light / 65535.0):
+        total = gaussian_filter(v * count, SMOOTH)
         out.append(np.where(weight > 0.02, total / np.maximum(weight, 1e-6), np.nan))
-    return Patch(origin, out[0] + base, out[1])
+    return Patch(np.asarray(origin, float), out[0] + base, out[1])
 
 
 class CurbScan:
-    """The scan round places, read when asked for (`reader`: a `geo.lidar.LidarReader`)."""
+    """The scan round places, read when asked for (`reader`: a `geo.lidar.LidarReader`). It is
+    kept as blocks of `BLOCK` x `BLOCK` cells, so what a street has read its corners do not."""
 
     def __init__(self, reader) -> None:
         self.reader = reader
         self.failed = ""
+        self.blocks: dict[tuple[int, int], tuple | None] = {}
+        self._lock = threading.Lock()
 
-    def patch(self, centre, half_m: float) -> Patch | None:
-        """None where there is no scan, or not enough of it."""
+    def load(self, area: shapely.Geometry) -> None:
+        """Reads the blocks that meet `area` and are not there yet, side by side."""
+        keys = [k for k in _blocks_of(area) if k not in self.blocks]
+        groups: dict[tuple[int, int], list] = {}
+        for k in keys:
+            groups.setdefault((k[0] // GROUP, k[1] // GROUP), []).append(k)
+        if len(groups) == 1:
+            self._read(keys)
+        elif groups:
+            with pool(AHEAD) as ex:
+                list(ex.map(self._read, groups.values()))
+
+    def _read(self, keys: list[tuple[int, int]]) -> None:
         from driftmaps.geo.lidar import LidarError, LidarNoCoverage
 
-        centre = np.asarray(centre, float)
-        if self.failed:
-            return None
+        with self._lock:
+            keys = [k for k in keys if k not in self.blocks]
+        if not keys or self.failed:
+            return
+        size = BLOCK * CELL_M
+        boxes = [shapely.box(i * size, j * size, (i + 1) * size, (j + 1) * size) for i, j in keys]
+        got: dict[tuple[int, int], tuple | None] = dict.fromkeys(keys)
         try:
-            p = self.reader.points([(shapely.box(*(centre - half_m), *(centre + half_m)), LEVEL)])
+            p = self.reader.points([(shapely.union_all(boxes), LEVEL)])
+            ground = np.isin(p.cls, (GROUND, BRIDGE))
+            if len(p.intensity) == len(p.y) and ground.any():
+                xz, y, light = p.xz[ground], p.y[ground], p.intensity[ground]
+                at = np.floor(xz / size).astype(int)
+                for k in keys:
+                    here = (at == k).all(axis=1)
+                    if here.any():
+                        got[k] = _sums(xz[here], y[here], light[here], np.array(k) * size, BLOCK)
         except LidarNoCoverage:
-            return None
+            pass
         except (LidarError, OSError, ValueError, RuntimeError, MemoryError) as e:
             self.failed = str(e)[:160]
             log.info("no laser scan for the curbs: %s", self.failed)
-            return None
-        ground = np.isin(p.cls, (GROUND, BRIDGE))
-        if len(p.intensity) != len(p.y) or not ground.any():
-            return None
-        return grid(p.xz[ground], p.y[ground], p.intensity[ground], centre, half_m)
+            return
+        with self._lock:
+            self.blocks.update(got)
+
+    def patch(self, centre, half_m: float, along: shapely.Geometry | None = None) -> Patch | None:
+        """None where there is no scan, or not enough of it. `along`: only this part of the
+        square is needed."""
+        centre = np.asarray(centre, float)
+        lo = np.floor((centre - half_m) / CELL_M).astype(int)
+        n = int(np.ceil(2 * half_m / CELL_M))
+        area = shapely.box(*(lo * CELL_M), *((lo + n) * CELL_M))
+        need = area if along is None else along
+        self.load(need)
+        cells = 0
+        out = np.zeros((n, n), np.uint8), np.zeros((n, n), np.float32), np.zeros((n, n), np.uint16)
+        for k in _blocks_of(area):
+            block = self.blocks.get(k)
+            if block is None:
+                continue
+            at = np.array(k) * BLOCK - lo  # the block's first cell in the patch
+            a, b = np.maximum(at, 0), np.minimum(at + BLOCK, n)
+            if (b <= a).any():
+                continue
+            cells += int(np.prod(b - a))
+            to = slice(a[1], b[1]), slice(a[0], b[0])
+            of = slice(a[1] - at[1], b[1] - at[1]), slice(a[0] - at[0], b[0] - at[0])
+            for whole, part in zip(out, block, strict=True):
+                whole[to] = part[of]
+        return _patch(lo * CELL_M, *out, max(cells * CELL_M**2, 0.3 * need.area))
 
     def patches(self, places: Sequence[tuple[np.ndarray, float]]) -> Iterator[Patch | None]:
         """`patch` of each (centre, half width), in order; the next few are read meanwhile."""
@@ -124,6 +191,16 @@ class CurbScan:
                     yield waiting.popleft().result()
             while waiting:
                 yield waiting.popleft().result()
+
+
+def _blocks_of(area: shapely.Geometry) -> list[tuple[int, int]]:
+    size = BLOCK * CELL_M
+    x0, z0, x1, z1 = area.bounds
+    i, j = (np.arange(int(np.floor(a / size)), int(np.floor(b / size - 1e-9)) + 1)
+            for a, b in ((x0, x1), (z0, z1)))  # fmt: skip
+    i, j = (v.ravel() for v in np.meshgrid(i, j))
+    meet = shapely.intersects(area, shapely.box(i * size, j * size, (i + 1) * size, (j + 1) * size))
+    return list(zip(i[meet].tolist(), j[meet].tolist(), strict=True))
 
 
 def steps(

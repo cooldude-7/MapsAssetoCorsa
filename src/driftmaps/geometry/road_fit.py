@@ -27,6 +27,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
+import shapely
 from scipy.ndimage import (
     binary_closing,
     gaussian_filter1d,
@@ -43,7 +44,8 @@ from scipy.spatial import cKDTree
 
 from driftmaps.geo.aerial import AerialError
 from driftmaps.geometry import lanes as lanes_mod
-from driftmaps.geometry import median_photo
+from driftmaps.geometry import median_photo, street_curbs
+from driftmaps.geometry.curb_scan import CurbScan
 from driftmaps.geometry.lanes import LANE_LINE_WIDTH_M, PaintLine, RoadLanes
 from driftmaps.geometry.photo_road import (
     COL_M,
@@ -62,6 +64,8 @@ __all__ = ["FIT_CLASSES", "PhotoRoads", "RoadFit", "apply_layout", "fit_road", "
            "merge_lines"]  # fmt: skip
 
 FIT_CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassified"})
+SMALL_CLASSES = frozenset({"residential", "living_street"})  # by the laser scan's curbs alone
+SMALL_SEEN_M = 12.0
 CURB_BACK_M = 0.55  # gutter and curb, seen from the air, between the asphalt and the grass
 NODE_CLEAR_M = 20.0  # the corners' curves widen the road this near a junction
 EDGE_WINDOW_M = 24.0
@@ -727,6 +731,9 @@ def fit_road(
     most = np.where(one, np.clip(want + 2.0, 17.5, 23.0), WIDTH_M[1])  # (six lanes one way)
     most = np.where(one & _painted(tracks, 2), np.maximum(most, 19.5), most)  # (turn lanes)
     bad |= w > np.minimum(most, 2.4 * want + 1.0)
+    if read.curb_left is not None and read.curb_right is not None:  # measured, not guessed
+        both = read.curb_left & read.curb_right & free & np.isfinite(w)
+        bad &= ~(both & (w > 0.8 * WIDTH_M[0]) & (w < np.maximum(most, WIDTH_M[1])))
     # One edge only (the other hidden, or beyond the strip): the width goes on, it leads.
     lone = free & ~old & (np.isfinite(e_l) != np.isfinite(e_r))
     a_l, a_r = np.where(lone, e_l, np.nan), np.where(lone, e_r, np.nan)
@@ -1690,6 +1697,7 @@ class PhotoRoads:
     """The photo's roads of one build: `route` for the driven one, `sides` for the others."""
 
     ground: object
+    scan: CurbScan | None = None  # the laser scan's curbs
     stats: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     route_fit: RoadFit | None = None
     route_nodes_s: np.ndarray = field(default_factory=lambda: np.zeros(0))  # its junctions
@@ -1714,6 +1722,7 @@ class PhotoRoads:
             return None
         if read is None:
             return None
+        self._lay_curbs(read, s, xz, left, half, curbed)
         how = dict(curbed=curbed, oneway=oneway, clear=clear, highway=highway)
         fit = fit_road(read, s, half, **how)
         aside = _beside(read, s, fit, oneway)
@@ -1725,6 +1734,7 @@ class PhotoRoads:
             except AerialError:
                 again = None
             if again is not None:
+                self._lay_curbs(again, s, xz + left * move[:, None], left, half, curbed)
                 there = fit_road(again, s, half, **how)
                 if there.measured[here].mean() > 0.5 and there.use[here].mean() > 0.4:
                     there.shift = there.shift + move
@@ -1738,6 +1748,46 @@ class PhotoRoads:
         self.stats["edges_km"] += km * float(fit.measured.mean())
         self.stats["lines_km"] += km * float(fit.use.mean())
         return fit
+
+    def _lay_curbs(self, read: RoadRead, s, xz, left, half, curbed) -> None:
+        """Where the laser scan has a curb beside the road, that is the road's edge."""
+        if self.scan is None:
+            return
+        on = [np.interp(read.s, s, v) for v in (xz[:, 0], xz[:, 1], left[:, 0], left[:, 1])]
+        p, n = np.stack(on[:2], axis=1), np.stack(on[2:], axis=1)
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+        want = np.interp(read.s, s, half) + street_curbs.FACE_M
+        found = street_curbs.read_curbs(self.scan, p, n, want, want, self._green)
+        # (`fit_road` takes the gutter and the curb off what the photo shows of a curbed road)
+        back = CURB_BACK_M * (np.interp(read.s, s, np.asarray(curbed, float)) > 0.5)
+        for side, at in (("left", found.left), ("right", found.right)):
+            seen = np.isfinite(at)
+            edge = at - street_curbs.FACE_M + back
+            setattr(read, side, np.where(seen, edge, getattr(read, side)))
+            setattr(read, f"curb_{side}", seen)
+            out = getattr(read, f"outside_{side}")
+            if out is not None:
+                setattr(read, f"outside_{side}", np.where(seen, 0.0, out))
+            self.stats["curbs_km"] += 0.5 * float(seen.mean()) * (s[-1] - s[0]) / 1000.0
+
+    def _green(self, xz: np.ndarray) -> np.ndarray:
+        px = np.asarray(self.ground.sample_at(xz, RES_M), float)
+        return (px[:, 3] - px[:, 0]) / (px[:, 3] + px[:, 0] + 1.0)
+
+    def read_small(self, s, xz, left, half) -> RoadFit | None:
+        """A small street between its curbs: the photo is no witness there (trees, parked cars),
+        and it has no lines. None where the scan shows too little."""
+        if self.scan is None:
+            return None
+        rows = np.arange(s[0], s[-1] + 1e-6, 0.5)
+        none = np.full(len(rows), np.nan)
+        read = RoadRead(rows, none, none.copy(), np.zeros(len(rows), bool))
+        yes, no = np.ones(len(s), bool), np.zeros(len(s), bool)
+        self._lay_curbs(read, s, xz, left, half, yes)
+        if min(read.curb_left.sum(), read.curb_right.sum()) * 0.5 < SMALL_SEEN_M:
+            return None
+        return fit_road(read, s, half, curbed=yes, oneway=no, clear=yes,
+                        highway=["residential"] * len(s))  # fmt: skip
 
     def _other_road(self, xz, left, move, here) -> bool:
         """Whether another mapped road runs where this one's line would move to."""
@@ -1982,6 +2032,12 @@ class PhotoRoads:
 
         fits: list[RoadFit | None] = []
         geo = []
+        if self.scan is not None:  # all at once: the blocks are read side by side
+            near = [street_curbs.beside(np.asarray(r["xz"], float)) for r in raw
+                    if graph.ways[int(r["ways"][0])].tags.get("highway")
+                    in FIT_CLASSES | SMALL_CLASSES]  # fmt: skip
+            if near:
+                self.scan.load(shapely.union_all(near))
         for r in raw:
             xz = np.asarray(r["xz"], float)
             s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(xz, axis=0), axis=1))])
@@ -2018,6 +2074,11 @@ class PhotoRoads:
                 if fit is None:
                     no = np.zeros(len(s), bool)
                     fit = RoadFit(half.copy(), np.zeros(len(s)), no, no.copy())
+            elif (hw[len(hw) // 2] in SMALL_CLASSES and _paved(tags[len(tags) // 2])
+                  and s[-1] >= 25.0 and bends and not any(r.get("deck", (False, False)))
+            ):  # fmt: skip
+                half = 0.5 * _mean(np.array([side_road_width(x) for x in tags]), s, 15.0)
+                fit = self.read_small(s, r["xz"], left, half)
             fits.append(fit)
         self._meet(raw, fits, geo, graph, route_tree, graph.ring_nodes)
         pts = np.concatenate([np.zeros((0, 2)), *self._used])

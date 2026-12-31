@@ -40,7 +40,7 @@ CURB_TOP_M = 0.22  # the step is the curb's face, its top is behind it
 SCAN_REACH_M = 5.5
 SHIFT_COST = 0.15  # per step of `ACROSS_M` sideways within `ALONG_M`
 HOME_COST = 0.015  # per metre from the edge as built
-STIFF = 300.0  # smoothing: against changes of the curb's curvature
+STIFF = 60.0  # smoothing: against changes of the curb's curvature
 HOLD = 0.02  # ... and against moving without a reason
 OPEN_M = 9.0  # an edge with more road this close behind it is a median's
 
