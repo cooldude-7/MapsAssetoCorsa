@@ -21,6 +21,7 @@ RUN_M = 12.0  # shorter ones are a bay or a widened mouth, that a street of a wi
 PINCH_M = 0.6
 PINCH_REACH_M = 60.0  # what is wider or narrower for longer than this is a lane more or less
 PINCH_LEAST_M = 3.0
+GAP_M = 12.0  # where a curb steps in or out the scan loses it for so long
 CUT_M = 14.0
 BESIDE_M = 6.0  # another street this near the edge is open to this one
 CURVE_MOST_M, CURVE_LEAST = 15.0, 0.01  # (metres narrower from row to row)
@@ -82,6 +83,24 @@ def pinches(width: np.ndarray, seen: np.ndarray) -> list[tuple[int, float, float
                 k = part[np.argmax(np.abs(off[part]))]
                 out.append((int(k), float(off[k]), len(part) * ROW_M))
     return out
+
+
+def _between(off: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The least and the most (N,) that both sides `off` (N, 2) add to a street's width: what
+    the scan shows, and in a short gap of it anything between the curbs at its two ends."""
+    low, high = np.zeros(len(off)), np.zeros(len(off))
+    k = np.arange(len(off))
+    for v in off.T:
+        at = np.flatnonzero(np.isfinite(v))
+        if not len(at):
+            return np.full(len(off), np.nan), np.full(len(off), np.nan)
+        a = at[np.maximum(np.searchsorted(at, k, "right") - 1, 0)]  # the last one before ...
+        b = at[np.minimum(np.searchsorted(at, k), len(at) - 1)]  # ... and the next one
+        ends = np.stack([v[a], v[b]])
+        gone = ((b - a) * ROW_M > GAP_M) | (a > k) | (b < k)
+        low += np.where(gone, np.nan, ends.min(axis=0))
+        high += np.where(gone, np.nan, ends.max(axis=0))
+    return low, high
 
 
 def _built_width(road, p: np.ndarray, normal: np.ndarray, half: np.ndarray) -> np.ndarray:
@@ -199,9 +218,11 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
         if scan is not None:  # a bus bay, a narrowed crossing: the curbs are there
             half = np.broadcast_to(half, s.shape)
             off = off_curbs(scan, xz, half, _green(net), small)[1][: len(p)]
+            low, high = _between(off)
             with np.errstate(invalid="ignore"):
-                there = (2.0 * h + off.sum(axis=1) - width)[: len(off)]
-                real[: len(off)] = np.abs(there) < 0.6 * PINCH_M
+                n = len(off)
+                beyond = (width - 2.0 * h)[:n]
+                real[:n] = (beyond > low - 0.6 * PINCH_M) & (beyond < high + 0.6 * PINCH_M)
             real = median_filter(real.astype(np.uint8), 9, mode="nearest") > 0
         on_deck = np.interp(r, s, bridge.astype(float)) > 0.0
         hits += [{**ctx.where(p[i]), "metres": round(d, 1), "length": round(n, 1)}

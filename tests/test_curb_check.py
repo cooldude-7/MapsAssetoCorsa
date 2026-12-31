@@ -128,3 +128,14 @@ def test_islands_missing_and_made_up():
     assert abs(at[1] - 11) < 0.5
     ((), (at,)) = hits(shapely.MultiPolygon([real, false]))
     assert abs(at[1] + 11) < 0.1
+
+
+def test_a_street_may_narrow_where_both_real_curbs_step_in():
+    off = np.zeros((60, 2))
+    off[30:] = -2.1  # corners built out into the street, with parking lanes before them
+    off[24:34] = np.nan  # (the step itself is not in the scan)
+    low, high = street_edge._between(off)
+    assert (low[24:34] == -4.2).all() and (high[24:34] == 0.0).all()
+    assert low[10] == high[10] == 0.0 and low[50] == high[50] == pytest.approx(-4.2)
+    off[10:50] = np.nan  # too long to know anything
+    assert np.isnan(street_edge._between(off)[0][10:50]).all()
