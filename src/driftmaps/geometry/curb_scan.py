@@ -45,6 +45,8 @@ BRIDGE = 17
 POINTS_LEAST = 5.0  # per square metre, or a curb cannot be told
 NEAR_M, FAR_M = 0.12, 0.5  # the ground is compared this far on either side of a place
 CAR_M2, CAR_FOOT_M = 2.0, 0.45  # a hole in the ground as big as a car, and what is round it
+HOLE_M2, HOLE_BESIDE_M = (0.15, 15.0), 0.6  # a hole on an island, and how near it is to it
+HOLE_WIDE_M, HOLE_IN = 1.2, 0.6  # narrower than any car; or with so much of it in a median
 STEP_NONE_M, STEP_SURE_M = 0.035, 0.09
 
 
@@ -376,6 +378,46 @@ def standing(
             to += [tidy(p) for p in shapely.get_parts(poly)
                    if p.geom_type == "Polygon" and p.area > ISLAND_LEAST_M2]  # fmt: skip
     return out, land
+
+
+def with_holes(
+    patch: Patch, islands: list[shapely.Polygon], medians: shapely.Geometry
+) -> list[shapely.Polygon]:
+    """The `islands` with the holes that the scan has in them and at their ends: a signal's foot
+    or a sign on the nose. Such a hole is thinner than a car, or lies in one of the `medians`."""
+    if not islands:
+        return islands
+    tree = shapely.STRtree(islands)
+    holes, _ = label(~np.isfinite(patch.height))
+    more: dict[int, list] = {}
+    x, z = patch.cells()
+    for j, box in enumerate(find_objects(holes), start=1):
+        mask = holes[box] == j
+        area = mask.sum() * CELL_M**2
+        if not HOLE_M2[0] < area < HOLE_M2[1]:
+            continue
+        at = np.stack([x[box][mask], z[box][mask]], axis=1)
+        k = int(tree.nearest(shapely.Point(at.mean(axis=0))))
+        if not islands[k].dwithin(shapely.MultiPoint(at), HOLE_BESIDE_M):
+            continue
+        hole = shapely.union_all(shapely.box(*(at - CELL_M / 2).T, *(at + CELL_M / 2).T))
+        inside = hole.intersection(medians).area if not medians.is_empty else 0.0
+        if inside > HOLE_IN * area or area < HOLE_WIDE_M * _long(hole):
+            more.setdefault(k, []).append(hole)
+    out = []
+    for k, q in enumerate(islands):
+        if k in more:
+            size = HOLE_BESIDE_M
+            whole = shapely.union_all([q, *more[k]]).buffer(size).buffer(-size)
+            whole = max(shapely.get_parts(whole), key=lambda g: g.area)
+            q = shapely.Polygon(whole.exterior).simplify(0.1)
+        out.append(q)
+    return out
+
+
+def _long(p: shapely.Geometry) -> float:
+    box = np.asarray(shapely.oriented_envelope(p).exterior.coords)
+    return float(np.hypot(*np.diff(box[:3], axis=0).T).max())
 
 
 def tidy(island: shapely.Polygon) -> shapely.Polygon:

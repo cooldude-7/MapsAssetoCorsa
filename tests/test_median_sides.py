@@ -79,3 +79,16 @@ def test_a_gap_that_is_none_is_closed_and_a_real_one_stays():
     open_ = CurbScan(Reader(shapely.box(-1.0, -200, 1.0, 200).difference(
         shapely.box(-2, -7, 2, 7))))
     assert median_sides.gaps(parts, open_) == []
+
+
+def test_pieces_that_touch_become_one_even_median():
+    from driftmaps.geometry.network import _whole_medians
+
+    pieces = [(shapely.box(-1.6, -80, 0.6, -20), "raised_concrete"),
+              (shapely.box(-0.7, -20, 1.7, 30), "raised_concrete"),
+              (shapely.box(-1.9, 30.2, 0.9, 80), "raised_concrete")]  # fmt: skip
+    curbs = CurbScan(Reader(shapely.box(-1.0, -200, 1.0, 200)))
+    ((whole, kind),) = _whole_medians(pieces, curbs)
+    w = widths(median_sides.to_curbs(whole, curbs), ALONG)
+    assert kind == "raised_concrete"
+    assert abs(w - 2.2).max() < 0.25 and abs(np.diff(w)).max() < 0.1

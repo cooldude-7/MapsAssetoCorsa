@@ -1798,7 +1798,6 @@ def build_network(
     old_medians = shapely.Polygon()
     if curbs is not None:
         old_medians = _union([p for p, k in medians if k != "grass"])
-        medians = [(median_sides.to_curbs(p, curbs) if k != "grass" else p, k) for p, k in medians]
     if stand:
         own = _union([*loop_islands, *(p.pavement for p in rb_parts)])
         medians = _islands_as_scanned(
@@ -1814,6 +1813,7 @@ def build_network(
                 x.lane_walks.append(own)
     if curbs is not None:
         medians = _whole_medians(medians, curbs)
+        medians = [(median_sides.to_curbs(p, curbs) if k != "grass" else p, k) for p, k in medians]
     if bay_paint:  # a turn lane's line ends where the median does
         mouths = _union([ix.nose_cut(a) for x in net.intersections for a in x.arms if a.divided])
         bay_paint = [q for g in bay_paint if not (q := g.difference(mouths)).is_empty]
@@ -2840,6 +2840,8 @@ def _photo_outline(
         if scan is not None:
             road = _road_and_islands(whole.union(more).difference(less), medians, disc)
             found, land = curb_scan.standing(scan, road, disc)
+            found = curb_scan.with_holes(scan, found, _union([m for m in medians
+                                                              if m.intersects(disc)]))  # fmt: skip
             stand.append((shapely.Point(x.centre).buffer(full), found))
             if land:  # up to the edge, with the gap between
                 gap = curb_scan.BESIDE_M + 0.2
@@ -2913,13 +2915,12 @@ def _road_and_islands(road, medians, disc) -> shapely.Geometry:
 
 
 def _whole_medians(medians, curbs: CurbScan) -> list[tuple[shapely.Polygon, str]]:
-    """The `medians` with those joined that are one in the laser scan."""
+    """The `medians` with those joined that touch or are one in the laser scan."""
     out = [(p, k) for p, k in medians if k == "grass"]
     raised = [(p, k) for p, k in medians if k != "grass"]
     gaps = median_sides.gaps([p for p, _ in raised], curbs)
-    if not gaps:
-        return list(medians)
-    whole = _union([*(p for p, _ in raised), *gaps]).buffer(0.05).buffer(-0.05)
+    touch = 0.5 * median_sides.GAP_LEAST_M + 0.01
+    whole = _union([*(p for p, _ in raised), *gaps]).buffer(touch).buffer(-touch)
     for p in _polygons(whole, 0.05):
         mine = [(q.intersection(p).area, k) for q, k in raised if q.intersects(p)]
         out.append((p, max(mine)[1] if mine else "raised_concrete"))

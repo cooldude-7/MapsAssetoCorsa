@@ -253,3 +253,15 @@ def test_a_long_low_median_is_one_piece():
     found, land = curb_scan.standing(patch, shapely.box(-40, -9, 40, 9).intersection(disc), disc)
     assert len(found) == 1 and not land
     assert found[0].area > 0.8 * 2.2 * 50
+
+
+def test_a_hole_on_a_medians_nose_is_part_of_it_and_a_car_beside_it_is_not():
+    n = 200
+    patch = curb_scan.Patch(np.zeros(2), np.zeros((n, n)), np.ones((n, n)))
+    x, z = patch.cells()
+    patch.height[(abs(x - 15) < 0.5) & (abs(z - 21.9) < 1.9)] = np.nan  # a signal's foot
+    patch.height[(abs(x - 17.2) < 0.95) & (abs(z - 10) < 2.3)] = np.nan  # a car in the lane
+    median = shapely.box(14.2, 3, 15.8, 20)
+    (got,) = curb_scan.with_holes(patch, [median], shapely.Polygon())
+    assert got.bounds[3] > 23.5 and got.bounds[2] < 16.0
+    assert curb_scan.with_holes(patch, [], median) == []
