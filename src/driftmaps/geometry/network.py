@@ -2540,8 +2540,11 @@ def _open_ends(
             reach = hw + section + 2.0
             end = shapely.LineString([p - d * OPEN_BACK_M, p + d * reach])
             end = end.buffer(reach, cap_style="flat")
-            if others and node in fillets:  # the corners into the plaza's roads
-                end = shapely.union(end, fillets[node].buffer(section + 0.5))
+            if others and node in fillets:  # the corners into the plaza's roads, not back along it
+                front = shapely.LineString([p - d * OPEN_BACK_M, p + d * 60.0]).buffer(
+                    60.0, cap_style="flat")  # fmt: skip
+                corners = fillets[node].buffer(section + 0.5)
+                end = shapely.union(end, corners.intersection(front))
             out.append((sr.index, end))
     if not out:
         return shapely.Polygon()
@@ -2550,7 +2553,9 @@ def _open_ends(
                 c for i, c in enumerate(carriage)
                 if curbed[i] and i != own and c.distance(g) < section)]).buffer(section + 0.5)
             for own, g in out]  # fmt: skip
-    return _union([g.difference(r) for (_, g), r in zip(out, rest, strict=True)])
+    cut = _union([g.difference(r) for (_, g), r in zip(out, rest, strict=True)])
+    # without strips that would only slit the gutter
+    return cut.buffer(-0.5, join_style="mitre").buffer(0.5, join_style="mitre")
 
 
 def _urban_section(
