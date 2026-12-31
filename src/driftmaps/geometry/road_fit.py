@@ -863,7 +863,7 @@ def fit_road(
 def _between_curbs(read: RoadRead) -> np.ndarray:
     """(N,) where the laser scan has curbs on both sides, or had them a moment ago, for long
     enough to be a street's."""
-    near = int(2 * CURB_HOLD_M / 0.5) | 1
+    near = int(CURB_HOLD_M / 0.5) | 1
     both = np.ones(len(read.s), bool)
     for seen in (read.curb_left, read.curb_right):
         both &= _mean(seen.astype(float), read.s, 2 * CURB_HOLD_M) > CURB_SHARE

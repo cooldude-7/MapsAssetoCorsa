@@ -4313,6 +4313,10 @@ def _side_lines(
     other_roads = _union([c for k, c in enumerate(carriage) if k != sr.index])
     block = _union([others, other_roads.buffer(0.3)])
     shapely.prepare(block)
+    own = None
+    if sr.index < len(carriage) and not carriage[sr.index].is_empty:
+        own = carriage[sr.index].buffer(0.05)
+        shapely.prepare(own)
     s = m.s
     seg_ok = np.ones(len(m) - 1, bool)
     a, b = side_cut.get((sr.index, "start")), side_cut.get((sr.index, "end"))
@@ -4323,6 +4327,8 @@ def _side_lines(
         ri = road_columns(m, off - width / 2)[:, [0, 2]]
         c = 0.5 * (le + ri)
         ok = ~shapely.contains_xy(block, c[:, 0], c[:, 1])
+        if own is not None:  # (the photo's curbs may have cut the asphalt back)
+            ok &= shapely.contains_xy(own, le) & shapely.contains_xy(own, ri)
         keep = seg_ok & ok[:-1] & ok[1:] & ln.keep
         if a is not None:  # every line stops at the stop bars
             keep &= mid > a
