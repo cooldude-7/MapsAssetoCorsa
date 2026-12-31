@@ -1559,6 +1559,8 @@ _IMAGES = {
     "paint_white": lambda: solid_texture((235, 235, 230), 16),
     "paint_yellow": lambda: solid_texture((235, 180, 20), 16),
     "paint_green": lambda: solid_texture((96, 160, 104), 16),
+    "paint_brick": surface_textures.brick_walk,
+    "paint_rainbow": surface_textures.rainbow_walk,
     "wall_hidden": lambda: solid_texture((255, 0, 255), 16),
     "concrete": concrete_texture,  # bridges, parapets, jersey barriers, walls
     "steel": steel_texture,  # W-beam guardrails, steel bridge rails
@@ -5251,9 +5253,10 @@ def _draw_network(dr, px, a: np.ndarray, b: np.ndarray, net: RoadNetwork) -> Non
                 for hole in poly.interiors:
                     dr.polygon(px(np.asarray(hole.coords)), fill=(150, 150, 150))
     for piece in net.pieces:
-        if piece.material not in ("paint_white", "paint_yellow", "paint_green"):
+        if not piece.material.startswith("paint_"):
             continue
-        colour = {"paint_white": (250, 250, 250), "paint_green": (96, 160, 104)}.get(
+        colour = {"paint_white": (250, 250, 250), "paint_green": (96, 160, 104),
+                  "paint_brick": (150, 104, 88), "paint_rainbow": (190, 90, 150)}.get(
             piece.material, (250, 200, 30))  # fmt: skip
         pos = piece.mesh.positions
         inside = np.all((pos[:, [0, 2]] >= a - 5) & (pos[:, [0, 2]] <= b + 5), axis=1)

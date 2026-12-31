@@ -51,6 +51,7 @@ from driftmaps.geometry.photo_road import (
     Mouth,
     RoadRead,
     Track,
+    read_brick,
     read_mouth,
     read_road,
 )
@@ -1681,6 +1682,9 @@ def _beside_green(lines: list[PaintLine], green: list[PaintLine]) -> list[PaintL
 # --------------------------------------------------------------------------------------------
 
 
+MOUTH_BEFORE_M, BRICK_BEFORE_M = 5.0, 11.0  # a street's mouth is read from here on
+
+
 @dataclass
 class PhotoRoads:
     """The photo's roads of one build: `route` for the driven one, `sides` for the others."""
@@ -1815,11 +1819,16 @@ class PhotoRoads:
     def mouth(self, arm) -> Mouth | None:
         """The crosswalk and the stop line the photo shows on an `intersections.Arm`, in
         metres along its axis; None where it shows nothing of the road."""
-        got = self.arm_strip(arm)
+        got = self.arm_strip(arm, BRICK_BEFORE_M)
         if got is None:
             return None
         px, t0 = got
-        read = read_mouth(px)
+        skip = int(round((BRICK_BEFORE_M - MOUTH_BEFORE_M) / COL_M))
+        read = read_mouth(px[skip:])
+        read.brick = read_brick(px)
+        if read.brick is not None:
+            read.brick.row = float(t0 + read.brick.row * COL_M)
+        t0 += skip * COL_M
         # Where the photo may be older than the road, only what it shows counts.
         beyond = arm.origin + arm.axis * (arm.clear_t + 10.0)
         if read.kind is None and self._unbuilt_at(beyond).any():
@@ -1838,17 +1847,18 @@ class PhotoRoads:
         except AerialError:
             return np.full((len(xz), 4), np.nan)
 
-    def arm_strip(self, arm) -> tuple[np.ndarray, float] | None:
+    def arm_strip(self, arm, before: float = 5.0) -> tuple[np.ndarray, float] | None:
         """The photo across the mouth of an `intersections.Arm`, every 0.1 m: rows away from
         the intersection, columns from the arriving side's curb to the other; and the distance
-        of the first row along the arm's axis; None without a photo."""
+        of the first row along the arm's axis (`before` the crossed road's edge); None without a
+        photo."""
         side = np.array([-arm.axis[1], arm.axis[0]])
         lat = []
         for lg in arm.legs:
             d = abs(lg.clear_s - lg.s0)
             p, _, n = lg.at(d)
             lat += [float((p + n * h - arm.origin) @ side) for h in (lg.half(d), -lg.half(d))]
-        t = arm.clear_t - 5.0 + np.arange(0.0, 32.0, COL_M)
+        t = arm.clear_t - before + np.arange(0.0, 27.0 + before, COL_M)
         a = np.arange(min(lat), max(lat), COL_M)
         q = arm.origin + t[:, None, None] * arm.axis + a[None, :, None] * side
         try:

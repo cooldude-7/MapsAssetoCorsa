@@ -108,7 +108,8 @@ def _intersection_paint(ctx: Ctx) -> shapely.Geometry:
     out = []
     for x in getattr(ctx.net, "intersections", ()) or ():
         for arm in x.arms:
-            for t, w in ((arm.crosswalk_t, ix.CROSSWALK_LEN_M), (arm.stop_t, 0.45)):
+            for t, w, lean in ((arm.crosswalk_t, arm.crosswalk_wide, arm.lean),
+                               (arm.stop_t, 0.45, arm.stop_lean)):  # fmt: skip
                 if t is None:
                     continue
                 lat = [
@@ -122,7 +123,8 @@ def _intersection_paint(ctx: Ctx) -> shapely.Geometry:
                 ]
                 out.append(
                     ix._rect(
-                        arm.origin, arm.axis, t - w / 2, t + w / 2, min(lat) - 1, max(lat) + 1
+                        arm.origin, arm.axis, t - w / 2, t + w / 2, min(lat) - 1, max(lat) + 1,
+                        lean,
                     ).buffer(0.1)
                 )
     return shapely.union_all(out) if out else shapely.Polygon()

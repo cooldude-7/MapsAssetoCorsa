@@ -43,6 +43,7 @@ Geometric Design Guide; each constant says where it comes from.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -737,6 +738,9 @@ MATERIALS: dict[str, tuple[str, str, str, dict]] = {
     "paint_white": ("paint_white_net", "paint_white", "paint_white", dict(DECAL_FLAGS)),
     "paint_yellow": ("paint_yellow_net", "paint_yellow", "paint_yellow", dict(DECAL_FLAGS)),
     "paint_green": ("paint_green_net", "paint_green", "paint_green", dict(DECAL_FLAGS)),
+    # Crosswalks of brick, or painted in rainbow colours: the texture is one crosswalk wide.
+    "walk_brick": ("paint_brick_net", "paint_brick", "paint_brick", dict(DECAL_FLAGS)),
+    "walk_rainbow": ("paint_rainbow_net", "paint_rainbow", "paint_rainbow", dict(DECAL_FLAGS)),
     "curb": ("1KERB_curb", "concrete", "concrete", {}),
     # The urban section around curbed side roads (geometry.streetscape).
     "kerb": ("1KERB_net", "concrete", "concrete", {}),
@@ -1994,6 +1998,7 @@ def build_network(
     # ---- Junction control, stop bars, lines -------------------------------------------------
     items: list[PlannedItem] = []
     stop_paint: list[shapely.Geometry] = []
+    paved_walks: list[tuple] = []  # (material key, polygon, start, along, across, wide)
     side_cut: dict[tuple[int, str], float] = {}  # centre line ends at the stop bar
     centre_off: list[tuple[float, float]] = []
     route_hard = [q.buffer(0.63) if u else q for q, u in zip(
@@ -2014,7 +2019,10 @@ def build_network(
             corners = [j.fillets for j in junctions if j.node in x.nodes]
             pave = _union([*(lg.poly for lg in arm.legs), nose_fill, *corners])
             walk = ix.crosswalk_polygons(arm, pave.difference(laid))
-            stop_paint += walk
+            if arm.crosswalk in ix.PAVED_WALKS:
+                paved_walks += [(f"walk_{arm.crosswalk}", g, *_walk_axes(arm)) for g in walk]
+            else:
+                stop_paint += walk
             if walk:
                 walks.append((arm, shapely.union_all(walk).convex_hull.buffer(0.4)))
                 laid = laid.union(walks[-1][1])
@@ -2065,6 +2073,10 @@ def build_network(
     raised_all = _union([p for p, _ in raised])
     stop_paint = _union(stop_paint).difference(raised_all)  # nothing under a curbed median
     add("paint_white", stop_paint, lift=PAINT_LIFT_M + 0.004, tile=1.0)
+    for key, walk, *lie in paved_walks:
+        for poly in _polygons(walk.difference(raised_all), MIN_PIECE_M2):
+            mesh = mesh_polygon(poly, height, cell_m=options.cell_m, lift=PAINT_LIFT_M + 0.004)
+            batch.add(key, _along_walk(mesh, *lie))
     for p in rb_parts:
         for key, g in p.paint:
             if key != "paint_white":
@@ -2095,7 +2107,8 @@ def build_network(
             _side_lines(part, lines, others, others_for_lines, cuts, height, batch)
 
     if hard:
-        batch.drape(("paint_white", "paint_yellow", "paint_green"), np.concatenate(hard))
+        batch.drape(("paint_white", "paint_yellow", "paint_green", "walk_brick", "walk_rainbow"),
+                     np.concatenate(hard))
 
     for d in net.decks:  # the other carriageway's bridge: its own surface, over the ground
         own = HeightField(None, [CentreLine(d.xz, d.model.centre[:, 1], d.model.outer)])
@@ -2601,6 +2614,29 @@ def _slits(
             gap = gap.buffer(0.005, quad_segs=1).difference(islands)
             out += _polygons(gap.intersection(disc.buffer(-1.0)), 0.0)
     return _union(out)
+
+
+def _walk_axes(arm) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """(a corner, unit vectors along and across, width) of an arm's paved crosswalk."""
+    side = np.array([-arm.axis[1], arm.axis[0]])
+    along = side + arm.axis * arm.lean[0]
+    stretch = float(np.hypot(*along))
+    along = along / stretch
+    across = np.array([along[1], -along[0]])
+    if across @ arm.axis < 0:
+        across = -across
+    wide = arm.crosswalk_wide / stretch
+    o = arm.origin + arm.axis * (arm.crosswalk_t - arm.lean[0] * arm.lean[1])
+    return o - across * wide / 2.0, along, across, wide
+
+
+def _along_walk(mesh: MeshData | None, start, along, across, wide: float) -> MeshData | None:
+    """The mesh with its texture laid along the crosswalk, once over its width."""
+    if mesh is None:
+        return None
+    p = np.asarray(mesh.positions, np.float64)[:, [0, 2]] - start
+    uv = np.stack([p @ along, p @ across], axis=1) / wide
+    return compute_tangents(dataclasses.replace(mesh, uvs=uv.astype(np.float32)))
 
 
 CURB_BACK_M = 0.55  # gutter and curb, between the asphalt and what the photo shows as the edge

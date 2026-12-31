@@ -144,6 +144,36 @@ def walk(size: int = 256) -> Image.Image:
     return _to_image(lum[..., None] * CONCRETE_TINT)
 
 
+def brick_walk(size: int = 512) -> Image.Image:
+    """A crosswalk of red paving in pale concrete frames, two panels over its width (v): bricks
+    of 20 x 10 cm in each, worn by the tyres."""
+    rng = _rng(151)
+    at = (np.arange(size) + 0.5) / size * 2.0
+    y, x = np.meshgrid(at % 1.0, at % 1.0, indexing="ij")
+    frame = np.minimum(np.minimum(x, 1.0 - x), np.minimum(y, 1.0 - y)) < 0.055
+    rows, cols = 13, 6
+    r = (y * rows).astype(int)
+    c = x * cols + 0.5 * (r % 2)
+    tone = rng.normal(0.0, 7.0, (rows, cols + 1))[r, c.astype(int)]
+    joint = (np.abs(c % 1.0 - 0.5) > 0.47) | (np.abs((y * rows) % 1.0 - 0.5) > 0.43)
+    rgb = np.array([150.0, 106.0, 90.0]) + tone[..., None] - 16.0 * joint[..., None]
+    rgb = np.where(frame[..., None], np.array([172.0, 162.0, 146.0]), rgb)
+    wear = _spectral_noise((size, size), rng, 1.6, min_cycles=2.0)
+    return _to_image((rgb * (1.0 + 0.05 * wear[..., None])).astype(np.float32))
+
+
+def rainbow_walk(size: int = 256) -> Image.Image:
+    """A crosswalk in the colours of the rainbow, a stripe each along it, between two white
+    lines."""
+    stripes = [(232, 232, 226), (196, 62, 58), (222, 128, 58), (226, 196, 78), (84, 146, 92),
+               (70, 104, 168), (120, 82, 146), (232, 232, 226)]  # fmt: skip
+    edge = np.array([0.0, 0.07, *np.linspace(0.07, 0.93, 7)[1:], 1.0])
+    v = (np.arange(size) + 0.5) / size
+    rgb = np.array(stripes, np.float32)[np.searchsorted(edge, v) - 1][:, None, :]
+    wear = _spectral_noise((size, size), _rng(152), 1.6, min_cycles=2.0)
+    return _to_image((rgb * (1.0 + 0.05 * wear[..., None])).astype(np.float32))
+
+
 def curb(width: int = 256, height: int = 512) -> Image.Image:
     """Curb and gutter in section (module notes): a gutter a little darker than the
     rest, a thin shaded foot, then the pale face, a crisp light edge and the top. The steps are

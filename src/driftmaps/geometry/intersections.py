@@ -294,6 +294,11 @@ class Arm:
     crosswalk_t: float | None = None  # ... the crosswalk's middle, the stop line's middle
     stop_t: float | None = None
     span: tuple[float, float] = (0.0, 0.0)  # across, + to the right of `axis`
+    # Paint that is not square to the axis: metres farther out per metre to the right, and how
+    # far right of `origin` the distances above hold.
+    lean: tuple[float, float] = (0.0, 0.0)
+    stop_lean: tuple[float, float] = (0.0, 0.0)
+    crosswalk_wide: float = CROSSWALK_LEN_M
 
     @property
     def direction(self) -> np.ndarray:
@@ -634,8 +639,8 @@ def lay_out(
     what the aerial photo shows (`photo_road.Mouth`, along the arm's axis), at signals and
     all-way stops.
 
-    The paint is square to the arm's axis, at one distance for both carriageways of a divided
-    road: the farther of their two clear points."""
+    The paint is square to the arm's axis (or leans as in the photo), at one distance for both
+    carriageways of a divided road: the farther of their two clear points."""
     gap = 6.0 if len(x.nodes) == 1 else 35.0
     bends = _route_turns(x.arms)
     unseen: list[Arm] = []  # at signals: crosswalks nothing tells the pattern of
@@ -664,6 +669,7 @@ def lay_out(
             photo = seen(arm)
         placed.append((arm, ds, o, axis, side, photo))
     reads = [p[-1] for p in placed]
+    _brick_walks(placed)
     none_there = _no_crosswalk(reads) if x.kind == "signal" else [False] * len(reads)
     for (arm, ds, o, axis, side, photo), none in zip(placed, none_there, strict=True):
         mapped, sure, at = None, None, []
@@ -692,7 +698,8 @@ def lay_out(
             t_std = arm.clear_t + CROSSWALK_EDGE_M + CROSSWALK_LEN_M / 2
             t_far = max(t_std, float(np.median(at))) if at else t_std
             if arm.photo == "seen":
-                t_far = float(np.clip(photo.at, t_std - 1.0, t_std + 14.0))
+                back = BRICK_BACK_M if kind in PAVED_WALKS else 1.0
+                t_far = float(np.clip(photo.at, t_std - back, t_std + 14.0))
             # Where it is mapped, unless the arm is too short for that (it splits just there).
             for t_cw in (t_far, t_std):
                 d_cw = [_station_at(lg, o, axis, t_cw) for lg in arm.legs]
@@ -714,10 +721,19 @@ def lay_out(
                     lat += [float((p + n * h - o) @ side) for h in (lg.half(d), -lg.half(d))]
                 arm.span = (min(lat), max(lat))
                 t_stop = t_cw + CROSSWALK_LEN_M / 2 + STOP_LINE_SETBACK_M + STOP_BAR_WIDTH_M / 2
+                if arm.photo == "seen" and t_cw == t_far:
+                    arm.lean = (photo.lean, sum(arm.span) / 2.0)
+                    arm.stop_lean = arm.lean
         if photo is not None and photo.stop is not None:  # where the photo has it
+            lat = [float((lg.at(d)[0] + lg.at(d)[2] * h - o) @ side)
+                   for lg, d in zip(arm.legs, ds, strict=True)
+                   for h in (lg.half(d), -lg.half(d))]  # fmt: skip
+            at = min(lat) + STOP_READ_AT * (max(lat) - min(lat))
+            here = arm.stop_lean[0] * (at - arm.stop_lean[1])
             first = arm.clear_t if arm.crosswalk is None else t_stop - STOP_LINE_SETBACK_M
-            if first < photo.stop < t_stop + STOP_SEEN_M:
+            if first < photo.stop - here < t_stop + STOP_SEEN_M:
                 t_stop = photo.stop
+                arm.stop_lean = (photo.stop_lean, at)
         for lg in arm.legs:
             lg.ctrl = arm.ctrl if lg.approach else None
             lg.all_way, lg.source = arm.all_way, arm.source
@@ -740,6 +756,26 @@ def lay_out(
             arm.crosswalk = known[0]
 
 
+PAVED_WALKS = ("brick", "rainbow")
+BRICK_SURE, BRICK_PARTS = 0.02, 0.5  # of `photo_road.Brick`: no doubt about it ...
+BRICK_FAINT = 0.004  # ... and worn away, where two others at the intersection are of brick
+BRICK_BACK_M = 7.0  # it may lie this far before the rule's place
+STOP_READ_AT = 0.22  # `read_mouth` gives the stop line's place this far across the road
+
+
+def _brick_walks(placed: Sequence[tuple]) -> None:
+    """Crosswalks of brick or red paving, where the photo shows them. A town paves all of an
+    intersection alike: next to two sure ones a faint one counts too."""
+    got = [(p[0], p[-1], p[-1].brick) for p in placed
+           if p[-1] is not None and getattr(p[-1], "brick", None) is not None]  # fmt: skip
+    got = [(a, r, b) for a, r, b in got if b.row > a.clear_t - 5.0]
+    sure = [b.score > BRICK_SURE and b.parts > BRICK_PARTS for _, _, b in got]
+    for (_, r, b), yes in zip(got, sure, strict=True):
+        if yes or (sum(sure) > 1 and r.kind is None and b.score > BRICK_FAINT):
+            r.kind, r.at, r.lean = "brick", b.row, b.slope
+            r.clear = r.likely_clear = False
+
+
 ROUTE_BEND_M = 14.0  # this far past the crossing road, the route's bend through a turn is over
 
 
@@ -760,38 +796,45 @@ def _route_turns(arms: Sequence[Arm]) -> bool:
     return len(way) == 2 and float(way[0] @ way[1]) > -0.85
 
 
-def _rect(o, axis, t0: float, t1: float, a0: float, a1: float) -> shapely.Polygon:
+def _rect(
+    o, axis, t0: float, t1: float, a0: float, a1: float, lean: tuple[float, float] = (0.0, 0.0)
+) -> shapely.Polygon:
+    """From `t0` to `t1` along `axis` and `a0` to `a1` to its right; with a `lean` (metres
+    farther out per metre to the right of the second number) its long sides are slanted."""
     side = np.array([-axis[1], axis[0]])
-    return shapely.Polygon([o + axis * t + side * a
+    return shapely.Polygon([o + axis * (t + lean[0] * (a - lean[1])) + side * a
                             for t, a in ((t0, a0), (t1, a0), (t1, a1), (t0, a1))])  # fmt: skip
 
 
 def crosswalk_polygons(arm: Arm, pavement: shapely.Geometry) -> list[shapely.Geometry]:
     """The arm's crosswalk on `pavement`, in one straight line over all its carriageways and on
     to the curbs, where the corners' curves have already widened the road: two lines ("lines"),
-    bars ("zebra") or both ("ladder")."""
+    bars ("zebra"), both ("ladder") or the whole band (`PAVED_WALKS`)."""
     if arm.crosswalk_t is None:
         return []
     o, axis, t = arm.origin, arm.axis, arm.crosswalk_t
     a0, a1 = arm.span
-    h = CROSSWALK_LEN_M / 2
-    own = _rect(o, axis, t - h, t + h, a0, a1)
-    wide = _rect(o, axis, t - h, t + h, a0 - CORNER_WIDENS_M, a1 + CORNER_WIDENS_M)
+    h, lean = arm.crosswalk_wide / 2, arm.lean
+    own = _rect(o, axis, t - h, t + h, a0, a1, lean)
+    wide = _rect(o, axis, t - h, t + h, a0 - CORNER_WIDENS_M, a1 + CORNER_WIDENS_M, lean)
     parts = shapely.get_parts(wide.intersection(pavement))
     pavement = shapely.union_all([p for p in parts if p.intersection(own).area > 0.01])
     if not pavement.is_empty:
         lat = (shapely.get_coordinates(pavement) - o) @ np.array([-axis[1], axis[0]])
         a0, a1 = min(a0, float(lat.min())), max(a1, float(lat.max()))
     out = []
+    if arm.crosswalk in PAVED_WALKS:
+        out.append(_rect(o, axis, t - h, t + h, a0, a1, lean).intersection(pavement))
     if arm.crosswalk in ("ladder", "lines"):
         for t0 in (t - h, t + h - CROSSWALK_LINE_M):
-            out.append(_rect(o, axis, t0, t0 + CROSSWALK_LINE_M, a0, a1).intersection(pavement))
+            line = _rect(o, axis, t0, t0 + CROSSWALK_LINE_M, a0, a1, lean)
+            out.append(line.intersection(pavement))
     if arm.crosswalk in ("ladder", "zebra"):
         n = max(1, int((a1 - a0 + ZEBRA_GAP_M) // (ZEBRA_BAR_M + ZEBRA_GAP_M)))
         used = n * ZEBRA_BAR_M + (n - 1) * ZEBRA_GAP_M
         for b in range(n):
             lo = a0 + (a1 - a0 - used) / 2 + b * (ZEBRA_BAR_M + ZEBRA_GAP_M)
-            bar = _rect(o, axis, t - h, t + h, lo, lo + ZEBRA_BAR_M)
+            bar = _rect(o, axis, t - h, t + h, lo, lo + ZEBRA_BAR_M, lean)
             cut = bar.intersection(pavement)
             if cut.area > 0.5 * bar.area:  # no slivers at a curb or a median
                 out.append(cut)
@@ -810,10 +853,10 @@ def corner_ground(x: Intersection) -> shapely.Geometry:
     arms = [a for a in x.arms if a.crosswalk_t is not None and a.axis is not None]
     h = CROSSWALK_LEN_M / 2 + LANDING_M
     out = [_rect(a.origin, a.axis, a.crosswalk_t - h, a.crosswalk_t + h,
-                 a.span[0] - LANDING_REACH_M, a.span[1] + LANDING_REACH_M)
+                 a.span[0] - LANDING_REACH_M, a.span[1] + LANDING_REACH_M, a.lean)
            for a in arms]  # fmt: skip
     past = [_rect(a.origin, a.axis, a.crosswalk_t + h, a.crosswalk_t + h + 60.0,
-                  a.span[0] - 15.0, a.span[1] + 15.0) for a in arms]  # fmt: skip
+                  a.span[0] - 15.0, a.span[1] + 15.0, a.lean) for a in arms]  # fmt: skip
     ground = shapely.union_all(out).difference(shapely.union_all(past))
     out = [ground]
     if x.kind == "signal":
@@ -832,7 +875,8 @@ def corner_ground(x: Intersection) -> shapely.Geometry:
                     lo, hi = (p.span[1], reach) if right else (-reach, p.span[0])
                     grow = CORNER_WIDENS_M  # the span's end may lie a little off the curb
                     lo, hi = (lo - grow, hi) if right else (lo, hi + grow)
-                    parts.append(_rect(p.origin, p.axis, -reach, p.crosswalk_t + h, lo, hi))
+                    parts.append(
+                        _rect(p.origin, p.axis, -reach, p.crosswalk_t + h, lo, hi, p.lean))
                 out.append(parts[0].intersection(parts[1]))
                 # Where the two crosswalks' middles meet.
                 m = np.array([a.axis, b.axis])
@@ -856,8 +900,10 @@ def _room_beside(arm: Arm, edge: float, inner: float, w: float, pavement) -> flo
     way = 1.0 if edge > inner else -1.0
     room = CORNER_WIDENS_M
     for t in (arm.stop_t - w, arm.stop_t + w):
-        p = arm.origin + arm.axis * t + side * (edge - way * 0.1)
-        ray = shapely.LineString([p, p + side * way * (CORNER_WIDENS_M + 0.1)])
+        lean, mid = arm.stop_lean
+        p = arm.origin + arm.axis * (t + lean * (edge - mid)) + side * (edge - way * 0.1)
+        along = side + arm.axis * lean
+        ray = shapely.LineString([p, p + along * way * (CORNER_WIDENS_M + 0.1)])
         first = [g for g in shapely.get_parts(ray.intersection(pavement))
                  if g.distance(shapely.Point(p)) < 0.02]  # fmt: skip
         room = min(room, max((g.length for g in first), default=0.0) - 0.1 - 0.05)
@@ -889,13 +935,13 @@ def stop_line_polygons(
         p, _, n = lg.at(d)
         a = sorted(float((p + n * v - arm.origin) @ side) for v in (lo, hi))
         w = STOP_BAR_WIDTH_M / 2
-        bar = _rect(arm.origin, arm.axis, arm.stop_t - w, arm.stop_t + w, *a)
+        bar = _rect(arm.origin, arm.axis, arm.stop_t - w, arm.stop_t + w, *a, arm.stop_lean)
         if pavement is not None:  # the drivers' right is the left of the axis (they arrive)
             more = _room_beside(arm, *(a if right_hand else a[::-1]), w, pavement)
             a = [a[0] - more, a[1]] if right_hand else [a[0], a[1] + more]
             if bays is not None and arm.divided:
                 a = _over_bay(arm, a, 1 if right_hand else 0, w, bays)
-            bar = _rect(arm.origin, arm.axis, arm.stop_t - w, arm.stop_t + w, *a)
+            bar = _rect(arm.origin, arm.axis, arm.stop_t - w, arm.stop_t + w, *a, arm.stop_lean)
         out.append(bar)
     return out
 
@@ -907,9 +953,10 @@ def _over_bay(arm: Arm, a: list[float], end: int, w: float, bays: shapely.Geomet
     """The stop line `a` (its two ends) with the end at the median moved over the turn lane."""
     way = 1.0 if end else -1.0
     lo, hi = sorted((a[end] - way * 0.3, a[end] + way * BAY_REACH_M))
-    strip = _rect(arm.origin, arm.axis, arm.stop_t - w, arm.stop_t + w, lo, hi)
+    strip = _rect(arm.origin, arm.axis, arm.stop_t - w, arm.stop_t + w, lo, hi, arm.stop_lean)
     side = np.array([-arm.axis[1], arm.axis[0]])
-    tip = arm.origin + arm.axis * arm.stop_t + side * a[end]
+    t = arm.stop_t + arm.stop_lean[0] * (a[end] - arm.stop_lean[1])
+    tip = arm.origin + arm.axis * t + side * a[end]
     for p in shapely.get_parts(strip.intersection(bays)):
         if p.geom_type == "Polygon" and p.distance(shapely.Point(tip)) < 0.6:
             v = (shapely.get_coordinates(p) - arm.origin) @ side * way

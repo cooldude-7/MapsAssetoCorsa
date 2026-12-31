@@ -549,6 +549,66 @@ ISLAND_BAND = 0.045  # ... or an island in a driveway, which has no stop line
 STOP_MIN = 0.06  # brightness of a stop line over the asphalt before and behind it
 
 
+BRICK_SLOPES = np.arange(-14, 15) * 0.05
+BRICK_WIDE = (26, 32, 38)  # rows: a crosswalk of brick or coloured, printed asphalt
+BRICK_MIN = 0.02  # this much redder than the road before and behind it (0-1) ...
+BRICK_PART = 0.4  # ... and by this share of that in most fifths of the road
+
+
+@dataclass
+class Brick:
+    """A crosswalk of brick or red paving: its middle (a row at the middle column), rows per
+    column it leans, rows it is wide, the pavement's colour (sRGB, 0-255) and its strength."""
+
+    row: float
+    slope: float
+    wide: float
+    colour: tuple[float, float, float]
+    score: float
+    parts: float
+
+
+def read_brick(px: np.ndarray) -> Brick | None:
+    """The red band across a street in a strip `px` (T, L, 3+) as for `read_mouth`."""
+    t, w = px.shape[:2]
+    if t < 90 or w < 32 or np.isfinite(px[..., 0]).mean() < 0.9:
+        return None
+    f = np.nan_to_num(px[..., :3]) / 255.0
+    red = f[..., 0] - 0.5 * (f[..., 1] + f[..., 2])
+    red = np.clip(red - np.median(red), -0.06, 0.09)
+    c, mid = np.arange(w), (w - 1) / 2.0
+    fifth = np.array_split(c, 5)
+    best = (-1.0, 0, 0.0, 0)
+    for slope in BRICK_SLOPES:
+        i = np.arange(t)[:, None] + np.round(slope * (c - mid)).astype(int)
+        g = red[np.clip(i, 0, t - 1), c[None, :]]
+        g = np.where((i >= 0) & (i < t), g, np.nan)
+        whole = np.isfinite(g).mean(axis=1) > 0.6
+        cum = np.concatenate([[0.0], np.cumsum(np.nan_to_num(np.nanmean(
+            np.where(whole[:, None], g, 0.0), axis=1)))])  # fmt: skip
+        for wide in BRICK_WIDE:
+            n = 10
+            k = np.arange(n + 3, t - wide - n - 3)
+            inner = (cum[k + wide] - cum[k]) / wide
+            before = (cum[k - 3] - cum[k - 3 - n]) / n
+            after = (cum[k + wide + 3 + n] - cum[k + wide + 3]) / n
+            v = inner - np.maximum(before, after)
+            v[~(whole[k - 3] & whole[k + wide + 3])] = -1.0
+            j = int(np.argmax(v))
+            if v[j] > best[0]:
+                best = (float(v[j]), int(k[j]), float(slope), wide)
+    score, k, slope, wide = best
+    if score < 0.5 * BRICK_MIN:
+        return None
+    i = np.clip(np.arange(-13, wide + 13)[:, None] + k
+                + np.round(slope * (c - mid)).astype(int), 0, t - 1)  # fmt: skip
+    g = red[i, c[None, :]]
+    part = [g[13:-13, q].mean() - max(g[:10, q].mean(), g[-10:, q].mean()) for q in fifth]
+    colour = np.median(f[i, c[None, :]][16:-16].reshape(-1, 3), axis=0) * 255.0
+    return Brick(k + wide / 2.0, slope, float(wide), tuple(colour.tolist()), score,
+                 float((np.array(part) > BRICK_PART * score).mean()))  # fmt: skip
+
+
 @dataclass
 class Mouth:
     """What the photo shows across a street's mouth (rows of `px`, metres down the strip).
@@ -561,6 +621,9 @@ class Mouth:
     clear: bool = False
     likely_clear: bool = False
     scores: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)  # bars, pair, band, stop
+    lean: float = 0.0  # metres down the strip per metre across it: the crosswalk ...
+    stop_lean: float = 0.0  # ... and the stop line do not lie square to the road
+    brick: Brick | None = None  # red paving across the road, also a faint one
 
 
 def read_mouth(px: np.ndarray, rows: int = 210) -> Mouth:
@@ -572,7 +635,7 @@ def read_mouth(px: np.ndarray, rows: int = 210) -> Mouth:
         return Mouth()
     f = np.nan_to_num(px[..., :3]) / 255.0
     c = np.arange(w)
-    bars, pair, band, stop = (0.0, 0), (0.0, 0), 0.0, (0.0, 0)
+    bars, pair, band, stop = (0.0, 0), (0.0, 0), 0.0, (0.0, 0, 0.0)
     for tilt in MOUTH_TILTS:
         i = np.clip(np.arange(t)[:, None] + np.round(tilt * (c - w / 2)).astype(int), 0, t - 1)
         g = f[i, c[None, :]]
@@ -581,17 +644,20 @@ def read_mouth(px: np.ndarray, rows: int = 210) -> Mouth:
         pair = max(pair, _pair(lum[:rows]))
         band = max(band, _band(g[:rows]))
         s, row = _stop_bar(lum)
-        stop = max(stop, (s, row + tilt * (0.22 * w - w / 2)))
+        stop = max(stop, (s, row + tilt * (0.22 * w - w / 2), tilt))
     scores = (bars[0], pair[0], band, stop[0])
     out = Mouth(scores=scores, stop=stop[1] * COL_M if stop[0] > STOP_MIN else None)
+    out.stop_lean = float(stop[2]) if out.stop is not None else 0.0
     if bars[0] > BARS_MIN:
-        out.kind, out.at = "ladder", bars[1] * COL_M
+        row, out.lean = _lean(f, bars[1], "ladder")
+        out.kind, out.at = "ladder", row * COL_M
         return out
     kind, at, _ = read_crosswalk(px[:rows])
+    if kind != "lines" and pair[0] > PAIR_MIN:
+        kind, at = "lines", pair[1] * COL_M
     if kind == "lines":
-        out.kind, out.at = kind, at
-    elif pair[0] > PAIR_MIN:
-        out.kind, out.at = "lines", pair[1] * COL_M
+        row, out.lean = _lean(f, int(round(at / COL_M)), "lines")
+        out.kind, out.at = kind, row * COL_M
     out.clear = (out.kind is None and bars[0] < BARS_NONE and pair[0] < PAIR_NONE
                  and band < (BAND_NONE if out.stop is not None else ISLAND_BAND))  # fmt: skip
     # With a stop line, a car or the shadow of a wire hides less than a crosswalk shows.
@@ -600,6 +666,47 @@ def read_mouth(px: np.ndarray, rows: int = 210) -> Mouth:
         and band < BAND_NONE
     )  # fmt: skip
     return out
+
+
+LEANS = np.arange(-40, 41) * 0.0125
+LEAN_BETTER = 1.12  # a leaning crosswalk fits this much better than a square one
+
+
+def _lean(f: np.ndarray, row: int, kind: str) -> tuple[float, float]:
+    """(middle row at the middle column, rows per column) of the crosswalk found near `row`."""
+    lum = f @ np.array([0.30, 0.59, 0.11])
+    t, w = lum.shape
+    c, mid = np.arange(w), (w - 1) / 2.0
+    if kind == "lines":
+        near = uniform_filter1d(lum, 2, axis=0)
+        wide = uniform_filter1d(lum, 3, axis=0)
+        v = np.clip(near - np.maximum(np.roll(wide, 5, 0), np.roll(wide, -5, 0)), -0.02, 0.05)
+    else:
+        v = np.clip(lum - np.median(lum, axis=0), -0.1, 0.35)
+    rows = np.arange(max(row - 45, 0), min(row + 46, t))
+    best: dict[bool, tuple[float, float, float]] = {}
+    for lean in LEANS:
+        i = np.clip(rows[:, None] + np.round(lean * (c - mid)).astype(int), 0, t - 1)
+        p = v[i, c[None, :]].mean(axis=1)
+        if kind == "lines":
+            got = [(float((p[:-g] + p[g:]).max()), int((p[:-g] + p[g:]).argmax()) + g / 2)
+                   for g in range(22, 41, 2)]  # fmt: skip
+        else:
+            cum = np.concatenate([[0.0], np.cumsum(p)])
+            got = []
+            for g in (24, 28, 32, 36):
+                k = np.arange(9, len(p) - g - 9)
+                e = ((cum[k + g] - cum[k]) / g
+                     - 0.5 * (cum[k] - cum[k - 8] + cum[k + g + 8] - cum[k + g]) / 8)  # fmt: skip
+                got.append((float(e.max()), int(k[e.argmax()]) + g / 2))
+        top = max(got)
+        for square in (True, False):
+            if (abs(lean) < 1e-9 or not square) and top[0] > best.get(square, (-9.0,))[0]:
+                best[square] = (top[0], float(rows[0] + top[1]), float(lean))
+    a, b = best[False], best[True]
+    if abs(a[1] - row) > 25:
+        return float(row), 0.0
+    return a[1:] if a[0] > LEAN_BETTER * max(b[0], 1e-6) else (b[1], 0.0)
 
 
 def _bars(lum: np.ndarray) -> tuple[float, int]:
@@ -678,62 +785,3 @@ def _stop_bar(lum: np.ndarray) -> tuple[float, int]:
     i += int(np.argmax(row[i : i + 6]))
     return float(row[i]), i
 
-
-BRICK_SLOPES = np.arange(-14, 15) * 0.05
-BRICK_WIDE = (26, 32, 38)  # rows: a crosswalk of brick or coloured, printed asphalt
-BRICK_MIN = 0.02  # this much redder than the road before and behind it (0-1) ...
-BRICK_PART = 0.4  # ... and by this share of that in most fifths of the road
-
-
-@dataclass
-class Brick:
-    """A crosswalk of brick or red paving: its middle (a row at the middle column), rows per
-    column it leans, rows it is wide, the pavement's colour (sRGB, 0-255) and its strength."""
-
-    row: float
-    slope: float
-    wide: float
-    colour: tuple[float, float, float]
-    score: float
-    parts: float
-
-
-def read_brick(px: np.ndarray) -> Brick | None:
-    """The red band across a street in a strip `px` (T, L, 3+) as for `read_mouth`."""
-    t, w = px.shape[:2]
-    if t < 90 or w < 32 or np.isfinite(px[..., 0]).mean() < 0.9:
-        return None
-    f = np.nan_to_num(px[..., :3]) / 255.0
-    red = f[..., 0] - 0.5 * (f[..., 1] + f[..., 2])
-    red = np.clip(red - np.median(red), -0.06, 0.09)
-    c, mid = np.arange(w), (w - 1) / 2.0
-    fifth = np.array_split(c, 5)
-    best = (-1.0, 0, 0.0, 0)
-    for slope in BRICK_SLOPES:
-        i = np.arange(t)[:, None] + np.round(slope * (c - mid)).astype(int)
-        g = red[np.clip(i, 0, t - 1), c[None, :]]
-        g = np.where((i >= 0) & (i < t), g, np.nan)
-        whole = np.isfinite(g).mean(axis=1) > 0.6
-        cum = np.concatenate([[0.0], np.cumsum(np.nan_to_num(np.nanmean(
-            np.where(whole[:, None], g, 0.0), axis=1)))])  # fmt: skip
-        for wide in BRICK_WIDE:
-            n = 10
-            k = np.arange(n + 3, t - wide - n - 3)
-            inner = (cum[k + wide] - cum[k]) / wide
-            before = (cum[k - 3] - cum[k - 3 - n]) / n
-            after = (cum[k + wide + 3 + n] - cum[k + wide + 3]) / n
-            v = inner - np.maximum(before, after)
-            v[~(whole[k - 3] & whole[k + wide + 3])] = -1.0
-            j = int(np.argmax(v))
-            if v[j] > best[0]:
-                best = (float(v[j]), int(k[j]), float(slope), wide)
-    score, k, slope, wide = best
-    if score < 0.5 * BRICK_MIN:
-        return None
-    i = np.clip(np.arange(-13, wide + 13)[:, None] + k
-                + np.round(slope * (c - mid)).astype(int), 0, t - 1)  # fmt: skip
-    g = red[i, c[None, :]]
-    part = [g[13:-13, q].mean() - max(g[:10, q].mean(), g[-10:, q].mean()) for q in fifth]
-    colour = np.median(f[i, c[None, :]][16:-16].reshape(-1, 3), axis=0) * 255.0
-    return Brick(k + wide / 2.0, slope, float(wide), tuple(colour.tolist()), score,
-                 float((np.array(part) > BRICK_PART * score).mean()))  # fmt: skip
