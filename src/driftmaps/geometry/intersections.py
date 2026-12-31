@@ -910,6 +910,73 @@ ARROW_SETBACK_M = 6.0
 ARROW_LEN_M = 4.2
 ARROW_SHAFT_M = 0.2
 ARROW_REPEAT_M = 28.0  # a turn lane's arrow is painted again this far back
+TURN_SOLID_M = 170.0  # a longer solid line is a bus or bicycle lane's
+LEFT_SOLID_M = 15.0  # a left-turn lane's line is solid so far back from the stop line,
+LEFT_SURE_M = 35.0  # ... or so far, whatever the count of the lanes that go on says
+RIGHT_SOLID_M = 25.0  # a right-turn lane's,
+RIGHT_MORE_M = 8.0  # ... and so much farther than the lines between the lanes that go on
+
+
+def _ways_on(x: Intersection, lg: Leg) -> dict[str, list[Leg]]:
+    """The legs traffic arriving on `lg` may leave by: "left", "straight" and "right"."""
+    t = -lg.direction
+    out: dict[str, list[Leg]] = {"left": [], "straight": [], "right": []}
+    for o in (o for a in x.arms for o in a.legs):
+        if o is lg or (o.oneway and o.approach):
+            continue
+        ahead = float(o.direction @ t)
+        side = float(o.direction[0] * t[1] - o.direction[1] * t[0])  # + left (Z is south)
+        if ahead > 0.75:
+            out["straight"].append(o)
+        elif ahead > -0.75:
+            out["left" if side > 0 else "right"].append(o)
+    return out
+
+
+def turn_mids(turns: Sequence[str], near: Sequence[float], there: Sequence[float]) -> list[float]:
+    """Where the outer lanes with these `turns` (at `near`) lie farther back, where the road has
+    the lanes `there`, maybe one less: NaN for a lane that is not in its place there."""
+    out = [math.nan] * len(turns)
+    if len(there) == len(turns):
+        return list(there)
+    for k in (0, -1):
+        if turns[k] and len(there) and abs(there[k] - near[k]) < 1.5:
+            out[k] = there[k]
+    return out
+
+
+def seen_turns(x: Intersection, lg: Leg, end: float) -> tuple[tuple[str, ...], float]:
+    """`turn:lanes` of the lanes arriving on `lg` at its stop line (station `end`) where the
+    map has none: an outer lane is for turning only if its line is solid in the photo, a road
+    leads off to that side and the road ahead goes on with fewer lanes. With how far back that
+    line is solid; ((), 0) if no lane is, or it may be for going straight as well."""
+    none = ((), 0.0)
+    if lg.lanes is None or lg.model is None or not lg.lanes.lines:
+        return none
+    solid = lg.lanes.solid_back(lg.model.s, end, lg.sgn < 0)
+    n = len(solid) + 1
+    if n < 2 or max(solid) < LEFT_SOLID_M:
+        return none
+    to = _ways_on(x, lg)
+    on = 0  # lanes that go on
+    for o in to["straight"]:
+        if o.lanes is not None and o.model is not None and o.length > 30.0:
+            i = o.model.index_at(o.s0 + o.sgn * min(40.0, 0.7 * o.length))
+            on = max(on, len(o.lanes.lane_centres(i, o.sgn > 0)))
+    inner = max(solid[1:-1], default=min(solid) if n == 3 else 0.0)
+    left, right = (far if far <= TURN_SOLID_M else 0.0 for far in (solid[0], solid[-1]))
+    if n == 2 and to["straight"] and to["left"] and to["right"]:
+        return none  # one line: it may be either lane's
+    turns = [""] * n
+    back = []
+    if to["left"] and left >= (LEFT_SOLID_M if on < n else LEFT_SURE_M):
+        turns[0] = "left"
+        back.append(left)
+    if to["right"] and right >= max(RIGHT_SOLID_M, inner + RIGHT_MORE_M) and (
+            on < n - len(back) and (n > 2 or not back)):  # fmt: skip
+        turns[-1] = "right"
+        back.append(right)
+    return (tuple(turns), min(back)) if back else none
 
 
 def arrow_pieces(turn: str) -> list[np.ndarray]:

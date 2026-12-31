@@ -23,7 +23,11 @@ from driftmaps.geometry.road_fit import (
     _hold,
     _inherit,
     _lane_beside,
+    _middle_lane,
+    _no_arrows,
+    _no_curbs,
     _no_stubs,
+    _one_centre,
     _open_out,
     _painted,
     _together,
@@ -557,6 +561,8 @@ def test_arrows_stand_between_the_painted_lines():
     assert three.lane_middles(20, True) == pytest.approx([3.2, -0.6, -3.8])
     three.lines = [PaintLine("white", np.full(n, 0.1), 0.1, np.ones(n - 1, bool), "lane")]
     assert np.isnan(three.lane_middles(20, True)[1])  # a line runs there: no arrow
+    three.lines = [PaintLine("white", np.full(n, 2.9), 0.1, np.ones(n - 1, bool), "lane")]
+    assert three.lane_middles(20, True)[0] == pytest.approx(4.15)  # a narrow turn lane
 
 
 def test_no_line_down_the_middle_of_a_lane():
@@ -643,3 +649,75 @@ def test_lanes_go_on_past_the_buffer_of_a_turn_lane():
     lines = [(3.4, 1), (4.8, 1), (8.3, 2), (11.8, 2), (15.3, 1)]
     assert _zones(0.0, lines, 17.0) == (4, 15.3)
     assert _zones(0.0, [(3.4, 1), (4.8, 1)], 6.4) == (1, 3.4)  # a buffered bike lane
+
+
+def test_the_pale_edge_of_a_curb_is_no_white_line():
+    r = np.arange(ROWS) * ROW_M
+    # 120 m along the edge of the sidewalk, the rest just inside the curb.
+    edge, lane = line(np.where(r < 120.0, 6.5, 4.5)), line(-4.3)  # (a real edge line)
+    _no_curbs([edge, lane], r, np.full(ROWS, 5.0), np.zeros(ROWS))
+    assert not edge.style[r > 120.0].any()
+    assert (lane.style == 1).all()
+
+
+def test_turn_arrows_one_behind_the_other_are_no_line():
+    n = 101
+    fit = RoadFit(np.full(n, 5.0), np.zeros(n), np.ones(n, bool), np.ones(n, bool), [])
+
+    def left(offs, one):
+        lines = [PaintLine("white", np.full(n, o), 0.1, np.ones(n - 1, bool), "lane") for o in offs]
+        return [float(p.offset[0]) for p in _no_arrows(lines, fit, np.full(n, one))]
+
+    assert left([3.4, 1.7, -1.7], True) == [1.7, -1.7]  # down the middle of the left lane
+    assert left([3.4, 1.7, -1.7], False) == [3.4, 1.7, -1.7]  # two ways: may be a bike lane
+    assert left([1.7, -1.7, -3.4], True) == [1.7, -1.7, -3.4]  # beside the other curb too
+
+
+def test_a_middle_turn_lane_goes_on_past_a_side_street():
+    s = np.arange(0.0, 201.0)
+    n = len(s)
+
+    def seen(before, after, half=4.7):
+        fit = RoadFit(np.full(n, half), np.zeros(n), np.ones(n, bool), np.ones(n, bool), [])
+        off = np.where(s < 100.0, before, after)
+        yellow = PaintLine("yellow", off, 0.12, (s[:-1] < 80.0) | (s[:-1] >= 120.0), "centre")
+        return _middle_lane([yellow], s, fit, np.zeros(n, bool))
+
+    one, two = seen(-1.6, -1.4)
+    assert -1.7 < one.offset[100] < -1.3 and 1.5 < two.offset[100] < 1.9
+    assert one.keep[80:120].any() and not one.keep[:80].any() and not one.keep[120:].any()
+    assert not seen(-1.6, 1.6)  # a crossing with a turn lane from either side
+    assert not seen(-1.6, -1.4, half=6.0)  # wide enough for something else
+    assert not seen(0.0, 0.0)  # two lanes
+
+
+def test_a_two_way_street_has_one_yellow_line():
+    half, two = np.full(ROWS, 8.0), np.zeros(ROWS, bool)
+    centre = lambda **k: line(0.2, colour="yellow", height=0.08, **k)  # noqa: E731
+
+    def left(*tracks, one=two):
+        out = _one_centre(list(tracks), half, half, one)
+        return sorted((t.colour, round(float(np.nanmedian(t.offset[t.style > 0])), 1),
+                       int((t.style > 0).sum())) for t in out)  # fmt: skip
+
+    whole = ("yellow", 0.2, ROWS)
+    curb = line(-7.0, 40, 100, colour="yellow", height=0.05)
+    assert left(centre(), curb) == [whole]
+    assert left(line(-7.0, 40, 100, colour="yellow", height=0.05), one=~two)  # one way: it stays
+    lane = lambda: line(-3.9, 50, 100, colour="yellow", style=2, height=0.05)  # noqa: E731
+    assert left(centre(), lane()) == [("white", -3.9, 50), whole]
+    assert left(centre(), lane(), line(-3.6, height=0.1)) == [("white", -3.6, ROWS), whole]
+    turn = line(3.5, 100, 300, colour="yellow", height=0.03)  # a middle turn lane, a median
+    assert left(centre(), turn) == [whole, ("yellow", 3.5, 200)]
+    short = line(3.5, 100, 140, colour="yellow", height=0.03)
+    assert left(centre(), short) == [("white", 3.5, 40), whole]
+    ramp = 0.2 + np.clip((np.arange(ROWS) - 200) / 30.0, -1, 1) * 1.5
+    assert left(centre(), line(ramp, 90, 200 + 110, colour="yellow", height=0.05)) == [whole]
+
+
+def test_the_yellow_line_goes_on_where_the_strong_one_ends():
+    half, two = np.full(ROWS, 6.0), np.zeros(ROWS, bool)
+    a = line(0.0, 0, 250, colour="yellow", height=0.08)
+    b = line(0.4, 250, ROWS, colour="yellow", height=0.03)
+    out = _one_centre([a, b], half, half, two)
+    assert sum(int((t.style > 0).sum()) for t in out) == ROWS

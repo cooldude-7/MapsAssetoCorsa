@@ -32,6 +32,7 @@ from scipy.ndimage import (
     gaussian_filter1d,
     grey_opening,
     label,
+    maximum_filter1d,
     median_filter,
     minimum_filter1d,
     percentile_filter,
@@ -797,10 +798,15 @@ def fit_road(
     for t in tracks:
         t.offset[t.rows] = _straight(t.offset[t.rows])
     fit.use = pick(use.astype(float)) > 0.5
+    if mostly_curbed:
+        _no_curbs(tracks, r, (f_l + f_r) / 2, (f_l - f_r) / 2)
+        tracks = _one_centre(tracks, f_l, f_r, one)
     fit.lines = [p for t in tracks for p in _paint(t, r, s, fit, one, mostly_curbed)]
-    fit.lines = _no_stubs(_beside_yellow(fit.lines), s)
+    fit.lines = _no_arrows(_beside_yellow(fit.lines), fit, pick(one.astype(float)) > 0.5)
+    fit.lines = _no_stubs(fit.lines, s)
     fit.lines = _beside_green(fit.lines, _green(read, s, fit))
     _travelled(fit, tracks, r, s, oneway)
+    fit.lines += _middle_lane(fit.lines, s, fit, pick(one.astype(float)) > 0.5)
     return fit
 
 
@@ -1424,6 +1430,162 @@ def _beside_yellow(lines: list[PaintLine]) -> list[PaintLine]:
                 keep = keep & ~(y.keep & (close[:-1] | close[1:]))
         out.append(PaintLine(p.colour, p.offset, p.width, keep, p.role))
     return [p for p in out if p.keep.any()]
+
+
+CURB_LINE_M = 0.9  # a white line may be the curb's pale edge this close to it ...
+CURB_OUT = 0.25  # ... if so much of it runs off the pavement
+
+
+def _no_curbs(tracks: list[Track], r: np.ndarray, half: np.ndarray, shift: np.ndarray) -> None:
+    """A white "line" that runs off the pavement farther along is the edge of the curb or of
+    the sidewalk: no paint where it comes close to the curb on the inside."""
+    for t in tracks:
+        if t.colour != "white":
+            continue
+        with np.errstate(invalid="ignore"):
+            room = half - np.abs(t.offset - shift)
+            seen = np.isfinite(room)
+            if np.mean(room[seen] < -0.3) > CURB_OUT:
+                t.style[seen & (room < CURB_LINE_M)] = 0
+
+
+CENTRE_CURB_M = 1.5  # a yellow line this close to the curb has no lane beside it
+SAME_LINE_M = 0.6  # two readings of one line
+MIDDLE_LANE_M = 30.0  # no second yellow line a lane away is shorter
+
+
+def _one_centre(
+    tracks: list[Track], left: np.ndarray, right: np.ndarray, one: np.ndarray
+) -> list[Track]:
+    """A two-way street has one yellow line, or the two of a turn lane or a painted median (OTM
+    Book 11). Of several the long, strong one near the middle is it, all along; another a lane
+    away is a white one that looks warm in the photo, one at the curb no paint at all."""
+    two = ~one
+    half, mid = (left + right) / 2, (left - right) / 2
+    live = lambda t: two & np.isfinite(t.offset) & (t.style > 0)  # noqa: E731
+    for t in tracks:
+        if t.colour == "yellow":
+            with np.errstate(invalid="ignore"):
+                t.style[two & (half - np.abs(t.offset - mid) < CENTRE_CURB_M)] = 0
+
+    def score(t: Track) -> float:
+        k = live(t)
+        near = np.clip(1.0 - np.abs(t.offset[k] - mid[k]) / np.maximum(half[k], 1.0), 0.0, 1.0)
+        return float(near.sum()) * min(t.height, DOUBLE_HEIGHT)
+
+    yellow = sorted((t for t in tracks if t.colour == "yellow" and live(t).any()),
+                    key=score, reverse=True)  # fmt: skip
+    white = [t for t in tracks if t.colour == "white"]
+    out = list(tracks)
+    line = np.full(len(half), np.nan)  # the centre line
+    pair = np.zeros(len(half), bool)  # ... that already has its second one
+    for t in yellow:
+        k = live(t)
+        d = t.offset - line
+        beside = k & np.isfinite(d)
+        if beside.any():
+            e = d[beside]
+            # A median may be short, a middle lane is as long as the queue in it.
+            least = SHORT_LINE_M if np.median(np.abs(e)) < LANE_MIN_M else MIDDLE_LANE_M
+            solid = (t.style[beside] == 1).mean() > 0.5 and len(e) * 0.5 >= least
+            apart = np.abs(e) > SAME_LINE_M
+            crosses = min((e > SAME_LINE_M).sum(), (e < -SAME_LINE_M).sum()) > 6
+            wide = (np.abs(e) >= ONE_LANE_M).mean() > 0.5
+            if apart.mean() < 0.3:
+                pass  # the same line, or its double
+            elif solid and not crosses and not wide and not pair[beside].any():
+                pair |= beside
+            else:
+                room = half - np.abs(t.offset - mid)
+                lane = beside & (np.abs(d) >= LANE_MIN_M) & (room >= LANE_MIN_M - 0.3)
+                for w in white:
+                    with np.errstate(invalid="ignore"):
+                        lane &= ~(np.abs(w.offset - t.offset) < LANE_MIN_M - 0.3)
+                if lane.sum() * 0.5 >= SHORT_LINE_M and lane.sum() > 0.6 * beside.sum():
+                    w = Track("white", np.where(lane, t.offset, np.nan), t.paint & lane,
+                              np.where(lane, t.style, 0), t.height, t.width_m, t.dash)  # fmt: skip
+                    white.append(w)
+                    out.append(w)
+                t.style[beside] = 0
+                k = k & ~beside
+        line = np.where(np.isnan(line) & k, t.offset, line)
+    return [t for t in out if len(t.rows) and (t.style > 0).any()]
+
+
+HALF_LANE_M = (0.9, 2.3)  # from its neighbours: a line down the middle of a turn lane
+SPLIT_LANE_M = (2.4, 4.4)  # ... that wide
+
+
+def _no_arrows(lines: list[PaintLine], fit: RoadFit, one: np.ndarray) -> list[PaintLine]:
+    """Without the white "line" down the middle of the lane along a median: its turn arrows,
+    one behind the other. (Along the other curb it may be a bike lane's.)"""
+    half = np.asarray(fit.half, float)[:-1]
+    at = [np.where(maximum_filter1d(p.keep.astype(np.uint8), 25) > 0,
+                   np.asarray(p.offset, float)[:-1], np.nan) for p in lines]  # fmt: skip
+    out = []
+    for j, p in enumerate(lines):
+        o = np.asarray(p.offset, float)[:-1]
+        left, right = half - o, np.full(len(o), np.inf)
+        alone = np.ones(len(o), bool)
+        for k, q in enumerate(at):
+            if k != j:
+                with np.errstate(invalid="ignore"):
+                    alone &= ~((q > o - HALF_LANE_M[0]) & (q < o + 6.0))
+                    right = np.where(q <= o - HALF_LANE_M[0], np.fmin(right, o - q), right)
+        a, b = HALF_LANE_M
+        mid = one[:-1] & alone & (left > a) & (left < b) & (right < b)
+        mid &= (left + right > SPLIT_LANE_M[0]) & (left + right < SPLIT_LANE_M[1])
+        keep = p.keep.copy()
+        if p.colour == "white" and mid[keep].any():
+            i = np.flatnonzero(keep)
+            for g in np.split(i, np.flatnonzero(np.diff(i) > 12) + 1):
+                whole = mid[g].mean() > 0.5
+                for h in np.split(g, np.flatnonzero(np.diff(mid[g].astype(int))) + 1):
+                    if whole or mid[h[0]] or (len(h) < 20 and mid[g].any()):  # a stub of it
+                        keep[h] = False
+        out.append(PaintLine(p.colour, p.offset, p.width, keep, p.role))
+    return [p for p in out if p.keep.any()]
+
+
+MIDDLE_GAP_M = (25.0, 60.0)  # the yellow line stops for so long beside a street's mouth
+MIDDLE_WIDTH_M = 3.2
+
+
+def _middle_lane(
+    lines: list[PaintLine], s: np.ndarray, fit: RoadFit, one: np.ndarray
+) -> list[PaintLine]:
+    """A road just three lanes wide, whose yellow line runs beside the middle one and stops for
+    a while without changing sides: that lane goes on, for turning left from both ways, between
+    broken white lines. (At a crossing the turn lane changes sides, or the road is wider.)"""
+    n = len(s) - 1
+    on, at = np.zeros(n, bool), np.full(n, np.nan)
+    for p in lines:
+        if p.colour == "yellow":
+            o = np.asarray(p.offset, float)[:-1]
+            at = np.where(p.keep & ~(np.abs(at) <= np.abs(o)), o, at)  # the nearest the middle
+            on |= p.keep
+    mid, out = 0.5 * (s[:-1] + s[1:]), []
+    runs, count = label(~on)
+    for j in range(1, count + 1):
+        k = np.flatnonzero(runs == j)
+        a, b = k[0] - 1, k[-1] + 1
+        if a < 0 or b >= n or not MIDDLE_GAP_M[0] <= s[b] - s[a + 1] <= MIDDLE_GAP_M[1]:
+            continue
+        c = np.arange(a, b + 1)
+        if one[c].any() or not (fit.use[c] & fit.measured[c]).all() or at[a] * at[b] <= 0.0:
+            continue
+        if not (on[max(a - 20, 0) : a].all() and on[b : b + 20].all()):
+            continue
+        first = np.interp(s, [mid[a], mid[b]], [at[a], at[b]])
+        other = first - np.sign(at[a]) * MIDDLE_WIDTH_M
+        left, right = fit.half - np.maximum(first, other), fit.half + np.minimum(first, other)
+        lane = np.concatenate([left[c], right[c]])
+        if lane.min() < LANE_MIN_M - 0.35 or lane.max() > MIDDLE_WIDTH_M + 0.6:
+            continue
+        keep = np.zeros(n, bool)
+        keep[k] = mid[k] % 9.0 < 3.0
+        out += [PaintLine("white", o, LANE_LINE_WIDTH_M, keep, "lane") for o in (first, other)]
+    return out
 
 
 def _beside_green(lines: list[PaintLine], green: list[PaintLine]) -> list[PaintLine]:

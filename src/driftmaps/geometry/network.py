@@ -3421,6 +3421,9 @@ def _side_arrows(x: Intersection) -> list[shapely.Geometry]:
             forward = lg.sgn < 0
             turns = lg.lanes.turn_fwd[i] if forward else lg.lanes.turn_bwd[i]
             centres = lg.lanes.lane_middles(i, forward)
+            tagged, back = any(turns), 0.0
+            if not tagged:
+                turns, back = ix.seen_turns(x, lg, end)
             if not turns or len(turns) != len(centres):
                 continue
             p, t, n = lg.at(d0)
@@ -3430,12 +3433,16 @@ def _side_arrows(x: Intersection) -> list[shapely.Geometry]:
                     out += ix.arrow_polygons(kind.split(":")[1], p + n * c, -t)
             d1 = d0 + ix.ARROW_REPEAT_M  # as on the route (`furniture._Planner.arrows`)
             i = lg.model.index_at(lg.s0 + lg.sgn * d1)
-            if d1 + 2.0 > lg.length or turns != (
-                lg.lanes.turn_fwd[i] if forward else lg.lanes.turn_bwd[i]
-            ):
+            there = lg.lanes.turn_fwd[i] if forward else lg.lanes.turn_bwd[i]
+            near, centres = centres, lg.lanes.lane_middles(i, forward)
+            if not tagged:
+                centres = ix.turn_mids(turns, near, centres)
+            long = turns == there if tagged else (
+                back >= ix.ARROW_SETBACK_M + ix.ARROW_LEN_M + ix.ARROW_REPEAT_M + 3.0)  # fmt: skip
+            if d1 + 2.0 > lg.length or not long:
                 continue
             p, t, n = lg.at(d1)
-            for turn, c in zip(turns, lg.lanes.lane_middles(i, forward), strict=True):
+            for turn, c in zip(turns, centres, strict=True):
                 kind = arrow_kind(turn)
                 if kind in ("arrow:left", "arrow:right") and np.isfinite(c):
                     out += ix.arrow_polygons(kind.split(":")[1], p + n * c, -t)
@@ -4092,6 +4099,9 @@ def build_driveways(
             return None
         path = np.array([edge_pt - n * 0.3, c])
         body = shapely.LineString(path).buffer(width / 2, cap_style="flat")
+        if osm_served is not None and osm_served.intersects(shapely.LineString(path)):
+            skip["driveway"] = skip.get("driveway", 0) + 1
+            return None  # the mapped one passes in front of the door: the way in is from there
         dw = body.difference(poly)
         if dw.is_empty:
             return None

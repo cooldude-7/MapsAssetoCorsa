@@ -2741,8 +2741,9 @@ def _photo_front(b: Building, door: list) -> tuple[tuple[np.ndarray, np.ndarray,
     return ((t * 0.5 * (lo + hi) + n * depth, n, wide),)
 
 
-def _house_drives(sc: _Scenery, geo: TrackGeometry, aerial):
-    """A `buildings.place_buildings(drives=...)` callback, or None without a photo."""
+def _house_drives(sc: _Scenery, geo: TrackGeometry, aerial, canopy: CanopyFn | None = None):
+    """A `buildings.place_buildings(drives=...)` callback, or None without a photo. `canopy`:
+    where trees hide the ground from it."""
     if aerial is None:
         return None
     streets = [(geo.near_model.centre[:, [0, 2]], float(np.median(geo.near_model.half_width)))]
@@ -2754,7 +2755,8 @@ def _house_drives(sc: _Scenery, geo: TrackGeometry, aerial):
         fronts = [b.front_normal if b.town and b.category in ("house", "townhouse") else None
                   for b in buildings]  # fmt: skip
         try:
-            return dict(find_drives([b.ring for b in buildings], fronts, streets, aerial.sample))
+            return dict(find_drives([b.ring for b in buildings], fronts, streets, aerial.sample,
+                                    canopy=canopy))  # fmt: skip
         except _DATA_ERRORS as e:
             warnings.warn(f"no driveways from the aerial photo ({_short(e)})", stacklevel=2)
             return {}
@@ -3112,7 +3114,7 @@ def _buildings(
             roof_fit=roof_fit, options=b_opts,
             streets=[(s.key, s.xz) for s in _streets(geo, sc.network)
                      if s.highway in LOCAL_STREETS or s.highway in TOWN_STREETS],
-            drives=_house_drives(sc, geo, aerial), shops=shops, inside=inside, lots=lots,
+            drives=_house_drives(sc, geo, aerial, c), shops=shops, inside=inside, lots=lots,
         )  # fmt: skip
 
     try:

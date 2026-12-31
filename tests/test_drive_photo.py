@@ -70,6 +70,26 @@ def test_without_a_photo_or_a_street_nothing_is_said():
     assert not _find(_photo(), streets=((np.array([[-60.0, 90.0], [60.0, 90.0]]), 4.0),))
 
 
+def test_under_a_tree_the_photo_knows_nothing():
+    """Leaves read as lawn: no verdict where they may hide a driveway, one where they do not."""
+
+    def crown(x0, x1):
+        return lambda xz: np.where((xz[:, 0] > x0) & (xz[:, 0] < x1) & (xz[:, 1] > -7.0), 9.0, 0.0)
+
+    def look(photo, canopy):
+        return find_drives([_ring(HOUSE)], [SOUTH], (STREET,), photo, canopy=canopy)
+
+    assert look(_photo(), None)[0].strips == ()
+    assert look(_photo(), crown(1.0, 5.0)) == {}  # wide enough for one
+    assert look(_photo(), crown(-1.0, 0.2))[0].strips == ()  # too narrow
+    eaves = look(_photo(), lambda xz: np.where(xz[:, 1] < -6.5, 5.0, 0.0))
+    assert eaves[0].strips == ()  # the house's own height hides nothing
+    seen = look(_photo(shapely.box(-5.0, -9.0, -2.0, 1.0)), crown(1.0, 5.0))[0]
+    assert len(seen.strips) == 1  # the driveway beside the tree
+    seen = look(_photo(shapely.box(1.0, -9.0, 4.0, 1.0)), crown(1.0, 5.0))[0]
+    assert len(seen.strips) == 1  # seen between the bare branches
+
+
 def _house(drives: Drives | None) -> Building:
     ring = _ring(HOUSE)
     out = ring + np.roll(ring, -1, axis=0) - 2 * np.array([0.0, -14.0])

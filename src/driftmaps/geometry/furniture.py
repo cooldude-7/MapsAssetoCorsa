@@ -94,6 +94,8 @@ from driftmaps.geometry.intersections import (
     ARROW_REPEAT_M,
     ARROW_SETBACK_M,
     arrow_pieces,
+    seen_turns,
+    turn_mids,
 )
 from driftmaps.geometry.junction_rules import arm_rules
 from driftmaps.geometry.pole_lines import line_directions, pair_wires
@@ -595,36 +597,48 @@ class _Planner:
         """The route has the urban cross-section (curbs, sidewalks) at station s."""
         return bool(self.urban[self.m.index_at(s)]) if self.urban is not None else False
 
-    def arrows(self, s_bar: float, forward: bool) -> None:
+    def arrows(self, s_bar: float, forward: bool, seen: tuple = ((), 0.0)) -> None:
         """Turn arrows from `turn:lanes` in each approach lane, their tips `ARROW_SETBACK_M`
-        before the stop line (OTM Book 11; only where some lane has a turn designation)."""
+        before the stop line (OTM Book 11; only where some lane has a turn designation).
+        `seen`: `intersections.seen_turns`, where the map has none."""
         if self.lanes is None:
             return
         d = 1.0 if forward else -1.0
         up = s_bar - d * 15.0  # the lanes as they arrive (a turn bay ends at the junction)
         if not self.frame.s0 <= up <= self.frame.s1:
             return
-        i = self.m.index_at(up)
-        turns = self.lanes.turn_fwd[i] if forward else self.lanes.turn_bwd[i]
+        base = s_bar - d * (ARROW_SETBACK_M + ARROW_LEN_M)
+        have = self.lanes.turn_fwd if forward else self.lanes.turn_bwd
+        i, j = self.m.index_at(up), self.m.index_at(base)
+        if not any(have[i]) and any(have[j]):
+            i = j  # a short bay
+        turns = have[i]
         centres = self.lanes.lane_middles(i, forward)
+        source, tagged = "osm", any(turns)
+        if not tagged:
+            (turns, back), source = seen, "photo"
         if not turns or len(turns) != len(centres) or not any(turns):
             return
-        base = s_bar - d * (ARROW_SETBACK_M + ARROW_LEN_M)
         for t, c in zip(turns, centres, strict=True):
             kind = arrow_kind(t)
             if kind and np.isfinite(c):
-                self.markings.append(Marking(kind, base, c - 0.5, c + 0.5, "osm", forward))
+                self.markings.append(Marking(kind, base, c - 0.5, c + 0.5, source, forward))
         # A turn lane's arrow is painted again where the lane is already there further back.
         base -= d * ARROW_REPEAT_M
         if not self.frame.s0 <= base <= self.frame.s1:
             return
         i = self.m.index_at(base)
-        if turns != (self.lanes.turn_fwd[i] if forward else self.lanes.turn_bwd[i]):
+        near, centres = centres, self.lanes.lane_middles(i, forward)
+        if not tagged:
+            if back < abs(base - s_bar) + 3.0:
+                return
+            centres = turn_mids(turns, near, centres)
+        elif turns != (self.lanes.turn_fwd[i] if forward else self.lanes.turn_bwd[i]):
             return
-        for t, c in zip(turns, self.lanes.lane_middles(i, forward), strict=True):
+        for t, c in zip(turns, centres, strict=True):
             kind = arrow_kind(t)
             if kind in ("arrow:left", "arrow:right") and np.isfinite(c):
-                self.markings.append(Marking(kind, base, c - 0.5, c + 0.5, "osm", forward))
+                self.markings.append(Marking(kind, base, c - 0.5, c + 0.5, source, forward))
 
     def _speed_at(self, s: float) -> int | None:
         return parse_speed(self._tags_at(s).get("maxspeed"))
@@ -886,7 +900,7 @@ class _Planner:
                     })  # fmt: skip
                     end = lg.stop_s if lg.stop_s is not None else lg.clear_s
                     if lg.approach and self.frame.s0 <= end <= self.frame.s1:
-                        self.arrows(end, forward)
+                        self.arrows(end, forward, seen_turns(x, lg, end))
         self.crossings_used = crossings
         if not nodes:
             return
@@ -1689,6 +1703,7 @@ def _rehang(plan: SignalPlan, surface: DrivableSurface) -> None:
     arms = [p for p in plan.poles if not p.post]
     if not arms:
         return
+    _side_heads_in_sight(arms)
     at = np.array([p.xz for p in arms])
     free = surface.distance(at) >= CLEARANCE_M
     free |= np.array([p.boulevard for p in arms])
@@ -1724,6 +1739,31 @@ def _rehang(plan: SignalPlan, surface: DrivableSurface) -> None:
             near.ped.extend(pole.ped)
             near.buttons.extend(pole.buttons)
         plan.poles = [q for q in plan.poles if q is not pole]
+
+
+def _side_heads_in_sight(poles: Sequence[SignalPole]) -> None:
+    """An approach's far-left head on the crossing street's own pole, where that pole ended up out
+    of its drivers' sight (`_far_left`), goes to the approach's far-right pole."""
+    for host in poles:
+        if host.median or not host.heads:
+            continue
+        for k in reversed(range(len(host.side))):
+            home = next((q for q in poles if q is not host and q.heads and q.edge is not None
+                         and np.array_equal(q.origin, host.origin)
+                         and float(q.axis @ -host.side[k]) > 0.999), None)  # fmt: skip
+            if home is None:
+                continue
+            r = np.array([-home.axis[1], home.axis[0]])
+            off = host.side_lat[k] - float((host.xz - host.origin) @ r)
+            right = float((home.xz - home.origin) @ r) - home.edge
+            if off - SIDE_ARM_M[1] <= max(OUT_OF_SIGHT_M, right):
+                continue
+            f, go = host.side.pop(k), host.side_go.pop(k)
+            del host.side_lat[k]
+            if not _second_on_arm(home):
+                home.side.append(f)
+                home.side_go.append(go)
+                home.side_lat.append(-math.inf)
 
 
 def _second_on_arm(pole: SignalPole) -> bool:

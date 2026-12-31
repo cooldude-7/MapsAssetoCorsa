@@ -57,6 +57,7 @@ BROKEN_GAP_M = 6.0
 BROKEN_GAP_RURAL_M = 9.0
 LANE_LINE_WIDTH_M = 0.10
 LANE_LEAST_M, LANE_MOST_M = 2.3, 5.5  # room between two lines that is one lane
+ARROW_LANE_M = 2.0  # room enough for an arrow where the lane is known
 
 _TURN_ONLY = frozenset({"left", "right", "sharp_left", "sharp_right", "slight_left",
                         "slight_right", "reverse", "merge_to_left", "merge_to_right"})  # fmt: skip
@@ -195,7 +196,48 @@ class RoadLanes:
         out = [float(mids[np.argmin(np.abs(mids - c))]) if len(mids) else c for c in centres]
         near = all(abs(o - c) < 1.8 for o, c in zip(out, centres, strict=True))
         out = out if near and len(set(out)) == len(out) else centres
-        return [c if np.min(np.abs(at - c)) > 0.5 * LANE_LEAST_M - 0.05 else np.nan for c in out]
+        for k, c in enumerate(out):
+            if np.min(np.abs(at - c)) <= 0.5 * LANE_LEAST_M - 0.05:
+                j = int(np.clip(np.searchsorted(at, c), 1, len(at) - 1))  # the gap it lies in
+                mid = float(0.5 * (at[j - 1] + at[j]))
+                fits = ARROW_LANE_M <= at[j] - at[j - 1] < LANE_MOST_M and abs(mid - c) < 1.2
+                out[k] = mid if fits else np.nan
+        return out
+
+
+    def solid_back(self, s: np.ndarray, end: float, forward: bool) -> list[float]:
+        """Per line between two lanes of one direction, left to right as driven: how far it
+        is painted solid back from the stop line at station `end` (0: dashed, or none seen
+        in the photo). The last metres before the stop line do not count."""
+        d = 1.0 if forward else -1.0
+
+        def at(back: float) -> int:
+            return int(np.clip(np.searchsorted(s, end - d * back), 0, len(s) - 2))
+
+        i = at(SOLID_FROM_M)
+        centres = self.lane_centres(i, forward)
+        out = [0.0] * max(len(centres) - 1, 0)
+        for p in self.lines:
+            if p.colour != "white" or p.role != "lane":
+                continue
+            o = float(p.offset[i])
+            k = next((k for k in range(len(out))
+                      if min(centres[k : k + 2]) < o < max(centres[k : k + 2])), None)  # fmt: skip
+            if k is None:
+                continue
+            far = back = SOLID_FROM_M
+            while back < SOLID_LOOK_M and s[0] < end - d * back < s[-1] and back - far < 2.0:
+                j = at(back)
+                if p.keep[j] and abs(p.offset[j] - o) < LANE_LEAST_M:
+                    far = back
+                back += 0.5
+            if far > SOLID_FROM_M:
+                out[k] = max(out[k], far)
+        return out
+
+
+SOLID_FROM_M = 12.0  # a line may stop this far before the stop line
+SOLID_LOOK_M = 200.0
 
 
 def road_lanes(
