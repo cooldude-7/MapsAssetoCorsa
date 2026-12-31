@@ -991,7 +991,7 @@ def _use(
     return "retail"
 
 
-_BESIDE_LANE_M = 0.3
+_BESIDE_LANE_M, _BESIDE_LANE_KEEP = 0.3, 0.8
 
 
 def _clip_off(
@@ -1914,10 +1914,12 @@ def place_buildings(
             cand.append((d_edge, fp, poly, int(ctx), lm))  # lanes run under a canopy
             continue
         clear = _BESIDE_LANE_M if poly.area < o.trim_min_m2 else o.town_clearance_m
-        if d_edge >= clear and paved_out is not None and poly.intersects(
-                paved_out) and not poly.intersects(paved_near):  # fmt: skip
-            cand.append((d_edge, fp, poly, int(ctx), lm))  # a gatehouse right beside its lane
-            continue
+        if d_edge >= clear and paved_out is not None and poly.intersects(paved_out):
+            # A gatehouse right beside its lane, whose curb may be drawn a little into it.
+            cut = _clip_off(poly, paved_near, _BESIDE_LANE_KEEP)
+            if cut is not None:
+                cand.append((d_edge, fp, cut, int(ctx), lm))
+                continue
         if ctx >= 1 or urban >= o.urban_clearance:
             if (lm or poly.area >= o.trim_min_m2) and paved_out is not None:
                 cut = _clip_off(poly, paved_out, o.landmark_keep)  # a lane under its canopy

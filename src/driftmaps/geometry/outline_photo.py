@@ -65,6 +65,7 @@ VERGE_WIDE_M, VERGE_LIGHT = (1.0, 1.9), 1.15
 # only if the first leaves something wrong.
 STEEP, STEEP_COST = (2, 4), 0.06
 MISSED = 0.4
+FREE_LONG_M = 5.0
 LOST_M, GRASS_AHEAD_M = 3.0, 0.9
 WALK_LIGHT, WALK_SEEN, WALK_WIDE_M = 1.3, 1.2, 0.75
 LANE_HALF_M, LANE_IN_M, LANE_LONG_M = (4.0, 5.0), (1.3, 3.5), 12.0
@@ -274,7 +275,9 @@ def read_edges(
             if missed is not None:
                 missed[on] = np.nan
         near = np.clip((none_m - far) / (none_m - full_m), 0.0, 1.0)
-        free = lost | (np.isfinite(seen) & (sure > SOFT))  # (a curb that is seen needs no hold)
+        # A curb seen for long needs no hold; a bush at a corner is one for a metre or two.
+        plain = np.isfinite(seen) & (sure > SOFT)
+        free = lost | binary_opening(plain, np.ones(int(FREE_LONG_M / ALONG_M), bool))
         hold = np.where(free, 0.0, np.where(np.isfinite(home), HOLD, 0.0))
         hold += HOLD_END * (1.0 - near) ** 5
         move = as_laid(want, np.minimum(2.0 * near, 1.0) * sure, p, normal, ring.length / n,

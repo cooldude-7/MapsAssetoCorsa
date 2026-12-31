@@ -534,3 +534,31 @@ def test_no_corner_squeezes_a_street_for_a_few_metres():
         slim[name] = now.intersection(across).length
     assert slim["before"] < 4.5
     assert slim["after"] > 6.4 - outline_photo.LANE_IN_M[0]
+
+
+def test_a_bush_at_the_corner_puts_no_kink_in_its_curb():
+    """The corner's curb is flush but for a bush of 1.5 m in front of it: that is no curb, and
+    the outline has no angle there. Drawn with one, the check finds it."""
+    from driftmaps.geometry import outline_photo
+    from driftmaps.mapcheck.edges import breaks
+
+    cross = shapely.box(-60, -5, 60, 5).union(shapely.box(-5, -60, 5, 60))
+    real = cross.buffer(8.0).buffer(-8.0).intersection(shapely.box(-50, -50, 50, 50))
+    bush = shapely.box(4.2, 11.0, 7.0, 13.0)
+    shapely.prepare([real, bush])
+
+    def ground(x, z):
+        flush = (x > 0.0) & (z > 0.0) & (x + z < 26.0)
+        curb = ~shapely.contains_xy(real, x, z) & ~flush
+        return 0.01 * x + CURB * (curb | shapely.contains_xy(bush, x, z))
+
+    patch = curb_scan.CurbScan(Reader(ground, lambda x, z: 0 * x + DARK)).patch((0.0, 0.0), 45.0)
+    read = partial(read_edges, None, centre=(0, 0), behind_m=0.52, full_m=24.0, none_m=36.0,
+                   scan=patch, first=real)  # fmt: skip
+    more, less = _until_it_fits(real, read(real), shapely.Point(0, 0).buffer(50.0), read,
+                                outline_photo.TIMES)  # fmt: skip
+    now = real.union(more).difference(less).intersection(shapely.Point(0, 0).buffer(30.0))
+    inner = [q for q in breaks(shapely.get_coordinates(now.exterior)) if np.hypot(*q) < 25.0]
+    assert inner == []
+    notched = now.difference(shapely.box(3.0, 11.0, 9.0, 20.0))
+    assert any(np.hypot(*q) < 25.0 for q in breaks(shapely.get_coordinates(notched.exterior)))

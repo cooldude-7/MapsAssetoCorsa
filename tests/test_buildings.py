@@ -862,3 +862,8 @@ def test_a_gatehouse_on_the_grass_beside_its_lane_stays():
     on = shapely.box(-6, 20, 5, 80)  # the asphalt runs through it
     assert "gate" not in {b.id for b in place_buildings(
         [*town, gate], PROJ, model, ground, lanes=on, **how)}  # fmt: skip
+    # A curb drawn half a metre into it takes a corner off it, not the gatehouse away.
+    into = shapely.box(-6, 20, 0.5, 80)
+    got = [b for b in place_buildings([*town, gate], PROJ, model, ground, lanes=into, **how)
+           if b.id == "gate"]  # fmt: skip
+    assert got and shapely.Polygon(got[0].ring).intersection(into).area < 0.01

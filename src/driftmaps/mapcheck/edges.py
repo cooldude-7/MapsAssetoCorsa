@@ -20,6 +20,7 @@ SPAN_M = 3.0  # directions are compared over this length
 BACK_DEG = 15.0  # the edge bends the wrong way by this much
 SHARP_DEG = 60.0  # ... or the right way, tighter than a radius of 2.9 m
 SAME_M = 2.0
+CORNER_M, CORNER_DEG = 1.0, 48.0  # no curb turns by so much within so short a length
 SWING_DEG = (4.0, 25.0)  # an edge that turns this way and that by so much, ...
 SWINGS, SWINGS_M = 4, 32.0  # ... so many times over this length, wobbles
 
@@ -89,6 +90,25 @@ def odd_corners(pavement: shapely.Geometry, centre) -> list[tuple[np.ndarray, fl
     return out
 
 
+def breaks(outline: np.ndarray) -> list[np.ndarray]:
+    """Places where a closed outline (K, 2) breaks off at an angle. Whatever bends a real curb
+    has, it is bent: the tightest nose has a radius of a metre and more."""
+    step = 0.25
+    line = shapely.LineString(outline)
+    n, k = int(line.length / step), int(CORNER_M / step)
+    if n < 4 * k:
+        return []
+    p = shapely.get_coordinates(shapely.line_interpolate_point(line, np.arange(n) * step))
+    a, b = p - np.roll(p, k, axis=0), np.roll(p, -k, axis=0) - p
+    cross, dot = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(axis=1)
+    turn = np.degrees(np.abs(np.arctan2(cross, dot)))
+    out: list[np.ndarray] = []
+    for j in np.flatnonzero(turn > CORNER_DEG)[np.argsort(-turn[turn > CORNER_DEG])]:
+        if all(np.hypot(*(p[j] - q)) > SPAN_M + SAME_M for q in out):
+            out.append(p[j])
+    return out
+
+
 def _corners_negative(p: np.ndarray) -> bool:
     """Whether the outline runs so that a street's corner (asphalt outside the bend) turns
     negative: anticlockwise ones do."""
@@ -123,6 +143,11 @@ def edges(ctx: Ctx) -> dict[str, list[dict]]:
                 if np.hypot(*(at - x.centre)) < NEAR_M and not known:
                     swings.append({**ctx.where(at), "node": x.nodes[0]})
         odd = [(shapely.get_coordinates(p.centroid)[0], 0.0) for p in spurs + dents]
+        rim = disc.boundary  # (there the streets are cut off)
+        odd += [(q, CORNER_DEG) for poly in shapely.get_parts(solid_whole)
+                for q in breaks(np.asarray(poly.exterior.coords))
+                if rim.distance(shapely.Point(q)) > SPAN_M
+                and all(np.hypot(*(q - o[0])) > SAME_M for o in odd)]  # fmt: skip
         odd = [q for q in odd if np.hypot(*(q[0] - x.centre)) < NEAR_M]
         if curbs is None or curbs.patch(x.centre, 10.0) is None:
             odd += odd_corners(whole, x.centre)
