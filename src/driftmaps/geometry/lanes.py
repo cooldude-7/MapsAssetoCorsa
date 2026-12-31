@@ -198,6 +198,41 @@ class RoadLanes:
         return [c if np.min(np.abs(at - c)) > 0.5 * LANE_LEAST_M - 0.05 else np.nan for c in out]
 
 
+    def solid_back(self, s: np.ndarray, end: float, forward: bool) -> list[float]:
+        """Per line between two lanes of one direction, left to right as driven: how far it
+        is painted solid back from the stop line at station `end` (0: dashed, or none seen
+        in the photo). The last metres before the stop line do not count."""
+        d = 1.0 if forward else -1.0
+
+        def at(back: float) -> int:
+            return int(np.clip(np.searchsorted(s, end - d * back), 0, len(s) - 2))
+
+        i = at(SOLID_FROM_M)
+        centres = self.lane_centres(i, forward)
+        out = [0.0] * max(len(centres) - 1, 0)
+        for p in self.lines:
+            if p.colour != "white" or p.role != "lane":
+                continue
+            o = float(p.offset[i])
+            k = next((k for k in range(len(out))
+                      if min(centres[k : k + 2]) < o < max(centres[k : k + 2])), None)  # fmt: skip
+            if k is None:
+                continue
+            far = back = SOLID_FROM_M
+            while back < SOLID_LOOK_M and s[0] < end - d * back < s[-1] and back - far < 2.0:
+                j = at(back)
+                if p.keep[j] and abs(p.offset[j] - o) < LANE_LEAST_M:
+                    far = back
+                back += 0.5
+            if far > SOLID_FROM_M:
+                out[k] = max(out[k], far)
+        return out
+
+
+SOLID_FROM_M = 12.0  # a line may stop this far before the stop line
+SOLID_LOOK_M = 200.0
+
+
 def road_lanes(
     half_width: np.ndarray,
     ways: Sequence[WayLanes],

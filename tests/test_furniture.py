@@ -561,7 +561,7 @@ def test_a_photographed_stop_line_is_not_painted_beside_the_planned_one():
     arm = SimpleNamespace(
         ctrl="stop", approach=True, highway="residential",
         legs=[SimpleNamespace(kind="route_in", node=2, s0=200.0, highway="residential",
-                              all_way=False, ctrl="stop", stop_s=192.0, clear_s=195.0,
+                              all_way=False, ctrl="stop", stop_s=192.0, clear_s=195.0, lanes=None,
                               approach=True)],
     )  # fmt: skip
     x = SimpleNamespace(arms=[arm], nodes=(2,), crossings=set())

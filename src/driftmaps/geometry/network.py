@@ -3311,6 +3311,9 @@ def _side_arrows(x: Intersection) -> list[shapely.Geometry]:
             forward = lg.sgn < 0
             turns = lg.lanes.turn_fwd[i] if forward else lg.lanes.turn_bwd[i]
             centres = lg.lanes.lane_middles(i, forward)
+            tagged, back = any(turns), 0.0
+            if not tagged:
+                turns, back = ix.seen_turns(x, lg, end)
             if not turns or len(turns) != len(centres):
                 continue
             p, t, n = lg.at(d0)
@@ -3320,12 +3323,16 @@ def _side_arrows(x: Intersection) -> list[shapely.Geometry]:
                     out += ix.arrow_polygons(kind.split(":")[1], p + n * c, -t)
             d1 = d0 + ix.ARROW_REPEAT_M  # as on the route (`furniture._Planner.arrows`)
             i = lg.model.index_at(lg.s0 + lg.sgn * d1)
-            if d1 + 2.0 > lg.length or turns != (
-                lg.lanes.turn_fwd[i] if forward else lg.lanes.turn_bwd[i]
-            ):
+            there = lg.lanes.turn_fwd[i] if forward else lg.lanes.turn_bwd[i]
+            centres = lg.lanes.lane_middles(i, forward)
+            long = turns == there if tagged else (
+                len(centres) == len(turns)
+                and back >= ix.ARROW_SETBACK_M + ix.ARROW_LEN_M + ix.ARROW_REPEAT_M + 3.0
+            )  # fmt: skip
+            if d1 + 2.0 > lg.length or not long:
                 continue
             p, t, n = lg.at(d1)
-            for turn, c in zip(turns, lg.lanes.lane_middles(i, forward), strict=True):
+            for turn, c in zip(turns, centres, strict=True):
                 kind = arrow_kind(turn)
                 if kind in ("arrow:left", "arrow:right") and np.isfinite(c):
                     out += ix.arrow_polygons(kind.split(":")[1], p + n * c, -t)

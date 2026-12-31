@@ -381,6 +381,21 @@ def test_an_approach_keeps_two_heads_when_a_corner_has_no_room(full):
     assert len(heads) == 2 and abs(heads[0][1] - heads[1][1]) >= 3.0
 
 
+def test_a_head_on_a_crossing_streets_pole_out_of_sight_goes_to_the_right():
+    """The far-left corner is so wide that the pole there stands far beside the lanes."""
+
+    def heads(z):
+        host = _pole("sig:1:1", (12.0, z), heads=[(-20.0, "through")],
+                     side=[np.array([-1.0, 0.0])], side_go=[True], side_lat=[0.0])  # fmt: skip
+        host.axis, host.edge = np.array([0.0, -1.0]), -20.0
+        poles = [_right_pole(), host]
+        fu._side_heads_in_sight(poles)
+        return [float(h[1]) for p in poles for h, t in head_places(p, p.xz) if t[0] > 0.9]
+
+    assert min(heads(-10.0)) < -3.0  # near enough: it stays
+    assert len(heads(-24.0)) == 2 and min(heads(-24.0)) > 0.0
+
+
 def test_the_two_heads_of_an_approach_do_not_hide_each_other():
     """The far median lies right of the approach's own: in line with the primary head, that one
     moves out along its arm; right of the pole's arm, the second head goes to the corner."""
