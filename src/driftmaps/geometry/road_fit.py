@@ -1877,6 +1877,7 @@ class PhotoRoads:
     route_left: np.ndarray | None = None  # (N, 2)
     roads: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # points of all ways
     known: object | None = None  # cKDTree of the stations whose lines the photo shows
+    curb_points: list = field(default_factory=list)  # (N, 2) each: every curb as scanned
     _used: list = field(default_factory=list)
     _site: list = field(default_factory=list)  # stations of roads built after the photo
 
@@ -1958,8 +1959,10 @@ class PhotoRoads:
         found = street_curbs.read_curbs(self.scan, p, n, want, want, self._green, lawns)
         # (`fit_road` takes the gutter and the curb off what the photo shows of a curbed road)
         back = CURB_BACK_M * (np.interp(read.s, s, np.asarray(curbed, float)) > 0.5)
-        for side, at in (("left", found.left), ("right", found.right)):
+        for side, at, out in (("left", found.left, n), ("right", found.right, -n)):
             seen = np.isfinite(at)
+            if not lawns:  # (where a lawn begins is no sharp line)
+                self.curb_points.append((p + out * at[:, None])[seen & (back > 0.0)])
             edge = at - street_curbs.FACE_M + back
             setattr(read, side, np.where(seen, edge, getattr(read, side)))
             setattr(read, f"curb_{side}", seen)

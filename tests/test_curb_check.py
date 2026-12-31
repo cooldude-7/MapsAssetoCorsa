@@ -153,3 +153,43 @@ def test_a_driveway_opens_the_curb_but_not_the_street_beside_it():
     assert "curb_off_photo" not in photo_edge.photo_edge(c)
     c.net.polygons["asphalt"] = REAL.difference(shapely.box(HALF - 1, 6, 12, 15)).buffer(-GUTTER)
     assert "curb_off_photo" in photo_edge.photo_edge(c)  # too narrow there is still wrong
+
+
+def test_corners_built_out_between_intersections_are_followed():
+    """Mid-block the curbs step in by 2 m on both sides for 20 m: the street follows them there,
+    and the places to look at come from the curbs that the scan showed along it."""
+    from driftmaps.geometry.intersections import Intersection
+    from driftmaps.geometry.network import _off_their_curbs, _photo_outline
+
+    street = shapely.box(-90, -HALF, 90, HALF)
+    narrow = shapely.box(20, -HALF, 40, -HALF + 2).union(shapely.box(20, HALF - 2, 40, HALF))
+    real = street.difference(narrow).buffer(-1.5).buffer(3.0).buffer(-1.5)
+
+    class Narrowed(Reader):
+        def points(self, areas):
+            got = super().points(areas)
+            y = got.y - CURB * ~shapely.contains_xy(REAL, got.xz)
+            got.y = y + CURB * ~shapely.contains_xy(real, got.xz)
+            return got
+
+    x = np.arange(-60.0, 60.0, 0.5)
+    rays = shapely.linestrings([[(v, -9), (v, 9)] for v in x])
+    cut = shapely.intersection(rays, real)
+    points = np.concatenate([shapely.get_coordinates(shapely.get_point(cut, k)) for k in (0, 1)])
+    built = street.buffer(-GUTTER)
+    crossing = Intersection(centre=np.zeros(2), nodes=(1,), arms=[], kind="stop")
+    places = _off_their_curbs(points, built, [crossing], shapely.Polygon())
+    ((middle, reach),) = places
+    assert abs(middle[0] - 30) < 2 and abs(middle[1]) < 1 and 12 < reach < 24
+    assert _off_their_curbs(points, real.buffer(-GUTTER), [crossing], shapely.Polygon()) == []
+
+    corner = SimpleNamespace(node=1, xz=np.zeros(2), fillets=shapely.Polygon())
+    carriage = [built]
+    over, _ = _photo_outline(
+        [crossing], [corner], {1}, [SimpleNamespace(paved=True)], carriage,
+        np.zeros(0, object), None, curb_scan.CurbScan(Narrowed()), between=places,
+    )  # fmt: skip
+    assert over.is_empty
+    now = carriage[0].union(corner.fillets)
+    want = real.buffer(-GUTTER)
+    assert now.symmetric_difference(want).area < 0.25 * built.difference(want).area

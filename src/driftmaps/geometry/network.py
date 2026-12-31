@@ -1778,6 +1778,20 @@ def build_network(
             net.intersections, junctions, {j.node for j in curbed_corners}, sides, carriage,
             asphalt_q[~hidden_seg], net.photo_pixels, curbs, [p for p, _ in medians], net.verges,
         )  # fmt: skip
+        seen = getattr(photo_roads, "curb_points", ())
+        if curbs is not None and seen:
+            road = _union([*carriage, *asphalt_q[~hidden_seg],
+                           *(j.fillets for j in junctions if j.fillets is not None)])
+            keep = _union([*(p for p, _ in medians), *(p.pavement for p in rb_parts)])
+            road = road.difference(route_cut).buffer(0.1).buffer(-0.1)
+            places = _off_their_curbs(np.concatenate(seen), road, net.intersections, keep)
+            if places:
+                more_cut, _ = _photo_outline(
+                    net.intersections, junctions, {j.node for j in curbed_corners}, sides,
+                    carriage, asphalt_q[~hidden_seg], net.photo_pixels, curbs,
+                    [p for p, _ in medians], net.verges, between=places,
+                )  # fmt: skip
+                route_cut = _union([route_cut, more_cut])
     if photo_roads is not None:
         for x, own in lane_walks.find(net.intersections, sides, photo_roads.pixels):
             x.lane_walks.append(own)
@@ -2704,6 +2718,9 @@ JOG_M, JOG_MOST_M2 = 6.0, 4.0
 SCAN_BEYOND_M = 12.0
 SCAN_ISLAND_LEAST_M2 = 2.0
 PHOTO_CORNER_KINDS = ("signal", "all_way", "stop", "yield")
+# Between the intersections: curbs so far off the street as built, for so long ...
+BETWEEN_OFF_M, BETWEEN_MOST_M, BETWEEN_LEAST_M = 0.5, 3.0, 4.0
+BETWEEN_GAP_M, BETWEEN_EASE_M = 6.0, 14.0
 
 
 def _own_roads(x: Intersection, sides: Sequence[SideRoad]) -> set[int]:
@@ -2804,14 +2821,15 @@ def _photo_outline(
     xs: Sequence[Intersection], junctions: Sequence[Junction], curbed: set[int],
     sides: Sequence[SideRoad], carriage: list[shapely.Geometry], route_quads: np.ndarray, pixels,
     curbs: CurbScan | None = None, medians: Sequence[shapely.Geometry] = (),
-    verges: shapely.Geometry | None = None,
+    verges: shapely.Geometry | None = None, between: Sequence[tuple[np.ndarray, float]] = (),
 ) -> tuple[shapely.Geometry, list[tuple[shapely.Geometry, list[shapely.Polygon]]]]:  # fmt: skip
     """The curbs of the intersections moved to where the laser scan has them (`curbs`), or
     else onto the edge the photo shows (`outline_photo`).
     What is added counts as a corner's; what is taken comes off the side roads and corners.
     Changes `carriage`, the corner fills and the arms' own polygons. Returns what the route has
     too much: its surface is one strip and stays, the curb and the grass lie over it. And per
-    intersection with a scan the disc it was read in and the islands that stand there."""
+    intersection with a scan the disc it was read in and the islands that stand there.
+    `between`: instead of the intersections' the curbs at these places (middle, metres round it)."""
     from driftmaps.geometry import outline_photo as op
 
     by_node = {j.node: j for j in junctions}
@@ -2820,31 +2838,34 @@ def _photo_outline(
         mine = [by_node[n] for n in x.nodes if n in by_node and by_node[n].fillets is not None]
         if x.kind in PHOTO_CORNER_KINDS and mine and any(j.node in curbed for j in mine):
             full, none = (op.FULL_M, op.NONE_M) if x.kind == "signal" else op.SMALL_M
-            todo.append((x, mine, full, none))
-    places = [(x.centre, none + op.SCAN_REACH_M + 0.5) for x, _, _, none in todo]
+            todo.append((x.centre, x.arms, mine, full, none))
+    corners = [j for j in junctions if j.fillets is not None]
+    if between:
+        todo = [(at, (), corners, m, m + BETWEEN_EASE_M) for at, m in between if corners]
+    places = [(at, none + op.SCAN_REACH_M + 0.5) for at, *_, none in todo]
     scans = curbs.patches(places) if curbs is not None else repeat(None)
-    for (x, mine, full, none), scan in zip(todo, scans, strict=False):
-        disc = shapely.Point(x.centre).buffer(none + 14.0)
+    for (centre, arms, mine, full, none), scan in zip(todo, scans, strict=False):
+        disc = shapely.Point(centre).buffer(none + 14.0)
         at = [k for k, g in enumerate(carriage) if g.intersects(disc) and sides[k].paved]
         quads = route_quads[shapely.intersects(route_quads, disc)]
-        fills = [j for j in junctions if j.fillets is not None and j.fillets.intersects(disc)]
+        fills = [j for j in corners if j.fillets.intersects(disc)]
         whole = _union([*(carriage[k].intersection(disc) for k in at), *quads,
                         *(j.fillets for j in fills)]).buffer(0.1).buffer(-0.1)  # fmt: skip
-        edges = op.read_edges(pixels, whole, x.centre, CURB_BACK_M, full, none, scan,
+        edges = op.read_edges(pixels, whole, centre, CURB_BACK_M, full, none, scan,
                               verges=verges)
         if not edges and scan is None:
             continue
-        again = partial(op.read_edges, pixels, centre=x.centre, behind_m=CURB_BACK_M,
+        again = partial(op.read_edges, pixels, centre=centre, behind_m=CURB_BACK_M,
                         full_m=full, none_m=none, scan=scan, first=whole,
                         verges=verges)  # fmt: skip
         times = op.TIMES if scan is not None else 1
         more, less = _until_it_fits(whole, edges, disc, again, times, medians)
-        if scan is not None:
+        if scan is not None and not between:
             road = _road_and_islands(whole.union(more).difference(less), medians, disc)
             found, land = curb_scan.standing(scan, road, disc)
             found = curb_scan.with_holes(scan, found, _union([m for m in medians
                                                               if m.intersects(disc)]))  # fmt: skip
-            stand.append((shapely.Point(x.centre).buffer(full), found))
+            stand.append((shapely.Point(centre).buffer(full), found))
             if land:  # up to the edge, with the gap between
                 gap = curb_scan.BESIDE_M + 0.2
                 land = _union(land)
@@ -2860,7 +2881,7 @@ def _photo_outline(
             for j in fills:
                 if j.fillets.intersects(less):
                     j.fillets = _clean(j.fillets.difference(less))
-            for arm in x.arms:
+            for arm in arms:
                 for lg in arm.legs:
                     if lg.poly is not None and lg.kind == "side":
                         lg.poly = _clean(lg.poly.difference(less))
@@ -2871,6 +2892,47 @@ def _photo_outline(
             j = min(mine, key=lambda j: p.distance(shapely.Point(j.xz)))
             j.fillets = _clean(_union([j.fillets, p]).buffer(0.02).buffer(-0.02))
     return _union(over), stand
+
+
+def _off_their_curbs(
+    points: np.ndarray, road: shapely.Geometry, xs: Sequence[Intersection],
+    keep_out: shapely.Geometry,
+) -> list[tuple[np.ndarray, float]]:  # fmt: skip
+    """Where between the intersections the real curbs (`points` (N, 2) of the scan) leave the
+    built `road` for a while, as corners built out into the street and bus bays do: (middle,
+    metres round it). A street of one width goes straight past those."""
+    from driftmaps.geometry import outline_photo as op
+    from driftmaps.geometry.street_curbs import FACE_M
+
+    if not len(points) or road.is_empty:
+        return []
+    edge = road.boundary
+    shapely.prepare(edge)
+    shapely.prepare(road)
+    points = np.unique(np.round(points, 1), axis=0)
+    at = shapely.points(points)
+    off = shapely.distance(edge, at)
+    off = np.where(shapely.contains(road, at), -off, off) - FACE_M
+    bad = (np.abs(off) > BETWEEN_OFF_M) & (np.abs(off) < BETWEEN_MOST_M)
+    bad &= ~shapely.dwithin(at, keep_out, 1.0)
+    for x in xs:
+        if x.kind in PHOTO_CORNER_KINDS:
+            full = op.FULL_M if x.kind == "signal" else op.SMALL_M[0]
+            bad &= np.hypot(*(points - x.centre).T) > full - 2.0
+    out = []
+    # (a car or a driveway in the curb does not end a stretch; both sides are one place)
+    for p in _polygons(shapely.union_all(shapely.buffer(at[bad], BETWEEN_GAP_M)), 0.0):
+        mine = points[bad][shapely.contains(p, at[bad])]
+        middle = mine.mean(axis=0)
+        way = np.linalg.svd(mine - middle, full_matrices=False)[2][0]
+        u = (mine - middle) @ way
+        if np.ptp(u) < BETWEEN_LEAST_M or len(mine) * op.ALONG_M < BETWEEN_LEAST_M:
+            continue
+        parts = int(np.ptp(u) // (2.0 * op.FULL_M)) + 1
+        step = np.ptp(u) / parts
+        out += [(middle + way * (u.min() + (k + 0.5) * step), 0.5 * step + BETWEEN_GAP_M)
+                for k in range(parts)]  # fmt: skip
+    return out
 
 
 def _until_it_fits(
