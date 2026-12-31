@@ -10,6 +10,7 @@ import dataclasses
 import json
 import math
 import warnings
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -27,7 +28,7 @@ from driftmaps.app.server import ApiError, _parse_area
 from driftmaps.area import build_area
 from driftmaps.build import BuildOptions
 from driftmaps.elevation.sources import CogSource, SourceInfo
-from driftmaps.geo.area import AreaError, AreaSpec, parse_area, plan_area
+from driftmaps.geo.area import AreaError, AreaSpec, parse_area, plan_area, plan_grown_area
 from driftmaps.geo.named_places import parse_named_places
 from driftmaps.geo.overpass import NetworkData, OsmNode, Way, paved_within
 from driftmaps.geo.project import LocalProjection
@@ -165,6 +166,63 @@ def test_sweep_leaves_nothing_out():
     d = b - a
     t = np.clip(((q[:, None] - a) * d).sum(-1) / np.maximum((d * d).sum(-1), 1e-9), 0.0, 1.0)
     assert np.linalg.norm(q[:, None] - a - t[..., None] * d, axis=-1).min(axis=1).max() < 26.0
+
+
+def test_a_box_without_a_street_for_the_start_line_grows():
+    lon, lat = PROJ.to_lonlat(600.0, 300.0)
+    small = AreaSpec.around(float(lat), float(lon), 400.0)
+    for plan in (plan_area, lambda *a, **kw: plan_grown_area(*a, grow_m=0.0, **kw)):
+        with pytest.raises(AreaError, match="long enough"):
+            plan(small, behind_m=150.0, osm=town())
+    plan = plan_grown_area(small, behind_m=150.0, osm=town())
+    assert 599.0 < plan.spec.size_m[0] < 1201.0
+    assert plan.spec.centre == pytest.approx(small.centre)
+    assert "made bigger" in plan.warning
+    same = plan_grown_area(SPEC, behind_m=150.0, osm=town())
+    assert same.spec == SPEC and not same.warning  # a box that works stays as it is
+
+
+def _streets(*lines) -> NetworkData:
+    """Straight streets ((x0, y0), (x1, y1), highway), joined where their ends are the same."""
+    ids: dict[tuple[float, float], int] = {}
+    ways = []
+    for k, (a, b, highway) in enumerate(lines):
+        xy = np.linspace(a, b, 2 + int(math.dist(a, b) // 50.0))
+        lon, lat = PROJ.to_lonlat(xy[:, 0], xy[:, 1])
+        nodes = tuple(ids.setdefault(tuple(p), 1 + len(ids)) for p in np.round(xy, 1).tolist())
+        ways.append(Way(1 + k, nodes, np.stack([lon, lat], -1),
+                        {"highway": highway, "name": f"S{k}", "surface": "asphalt"}))  # fmt: skip
+    return replace(town(), ways=ways)
+
+
+def test_the_start_street_leads_to_the_main_road():
+    """A longer street of its own beside the main road's block is not the start."""
+    box = AreaSpec.around(*ORIGIN, 800.0)
+    osm = _streets(((-390, -300), (390, -300), "residential"),  # on its own
+                   ((-600, 100), (0, 100), "secondary"), ((0, 100), (600, 100), "secondary"),
+                   ((0, 100), (0, 390), "residential"))  # fmt: skip
+    plan = plan_area(box, behind_m=150.0, osm=osm)
+    assert plan.spine_name in ("S1", "S2") and plan.reached > 0.6
+    assert "S0" in plan.unreachable
+
+
+def test_a_box_whose_main_road_cannot_be_reached_grows():
+    # The block's own street meets the (one-way, so no start) main road 450 m from the middle.
+    osm = _streets(((0, -300), (0, 100), "residential"), ((0, 100), (450, 100), "residential"),
+                   ((450, 100), (450, 0), "residential"), ((450, 0), (450, -150), "residential"),
+                   ((450, -150), (-600, -150), "primary"))  # fmt: skip
+    for w in osm.ways[4:]:
+        w.tags["oneway"] = "yes"
+    small = AreaSpec.around(*ORIGIN, 640.0)
+    assert plan_area(small, behind_m=150.0, osm=osm).reached < 0.6
+    plan = plan_grown_area(small, behind_m=150.0, osm=osm)
+    assert plan.reached > 0.9 and plan.spec.size_m[0] > 900.0
+    assert "main roads" in plan.warning
+
+
+def test_the_smallest_box_is_not_refused_for_its_rounding():
+    for lat in np.linspace(43.0, 46.0, 40):
+        AreaSpec.around(float(lat), -80.0, 400.0).check()
 
 
 def test_plan():

@@ -14,7 +14,7 @@ from driftmaps.geo.mapillary import MapFeature
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.street_features import OsmNode, StreetFeatures
 from driftmaps.geometry import furniture as fu
-from driftmaps.geometry.clearance import CLEARANCE_M, DrivableSurface
+from driftmaps.geometry.clearance import BOULEVARD, CLEARANCE_M, DrivableSurface, clear_items
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.signals import (
     ARM_Y_M,
@@ -443,3 +443,35 @@ def test_the_second_head_is_not_nearer_than_the_first_when_the_crosswalk_is_clos
         assert any(np.allclose(f, -t) for f in host.side)  # carries it, no pole beside it
         assert (float(host.xz @ t) > 4.6) == moved
         assert len([p for p in poles if not p.post]) == 4
+
+
+def _service_road():
+    """6 m of grass beside an eastbound street, then a service road: behind that road an arm
+    would end 9 m beside the lanes."""
+    road = shapely.box(-60, -7, 60, 7).union(shapely.box(-7, -60, 7, 7))
+    grass, service = shapely.box(-60, 7, 60, 13), shapely.box(-60, 13, 60, 20)
+    whole = shapely.union_all([road, grass, service])
+    return DrivableSurface(whole, road.union(service), [], [], "right", grass)
+
+
+def test_a_pole_stands_on_the_boulevard_where_a_service_road_runs_along_the_street():
+    plan, surface = SignalPlan([_right_pole(), _left_pole()]), _service_road()
+    fu._fit_poles(plan, surface)
+    pole = next(p for p in plan.poles if p.heads)
+    assert pole.boulevard and 8.0 < pole.xz[1] < 12.0
+    ((arm, _),) = pole.arm_heads(pole.xz)
+    assert pole.xz[1] - arm == pytest.approx(5.0)  # the head hangs over its lane
+    # The later pass that keeps things off the pavement leaves it there.
+    item = fu._item(fu.SIGNAL_TRAFFIC, pole.xz, np.array([-1.0, 0.0]), lambda xz: np.zeros(len(xz)),
+                    "rule", BOULEVARD, pole.ref)  # fmt: skip
+    sizes = dict(plate_width=lambda kind: 0.0, sign_gap_m=0.3, pole_edge_m=1.5)
+    (kept,) = clear_items([item], surface, lambda xz: np.zeros(len(xz)), **sizes).items
+    assert kept.position[2] == pytest.approx(pole.xz[1], abs=0.05)
+
+
+def test_both_heads_hang_on_the_arm_at_a_very_wide_corner():
+    pole = _right_pole(xz=(12.0, 17.0))  # 11 m beside the lanes' edge
+    assert fu._second_on_arm(pole) and len(pole.arm_heads(pole.xz)) == 2
+    a, b = (along for along, _ in pole.arm_heads(pole.xz))
+    assert abs(a - b) == pytest.approx(fu.HEADS_APART_M, abs=0.1)
+    assert not fu._second_on_arm(_right_pole())  # an ordinary corner

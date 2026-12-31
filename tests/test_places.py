@@ -25,6 +25,7 @@ from driftmaps.geo.overpass import _cache_path, query_cache_key
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geometry import place_layouts as lay
 from driftmaps.geometry import place_photo as photo
+from driftmaps.geometry import plazas
 from driftmaps.geometry.aerial_ground import AerialGround
 from driftmaps.geometry.clearance import DrivableSurface, _Road
 from driftmaps.geometry.places import (
@@ -382,7 +383,8 @@ def test_a_plaza_lot_without_aisles_gets_rows_lights_and_its_ground():
     out = plan_places(places, replace(_ctx(PlazaPhoto()), buildings=[store]))
     b = out.built
     assert b["parking"] == 1 and b["parking:rows_by_shape"] == 1
-    assert out.stalls > 60 and out.props["lot_light"] >= 2 and out.props["curb_island"] >= 4
+    assert out.stalls > 60 and out.props["lot_light"] >= 2
+    assert "curb_island" not in out.props  # none in the photo: none made up
     # the pavement between the lot and the store is paved too (the car the photo shows there
     # stands there); around the plaza only a rim is: a street there keeps its photo
     assert b["parking:photo_pavement"] >= 1 and b["parking:cars_in_photo"] == 1
@@ -393,10 +395,12 @@ def test_a_plaza_lot_without_aisles_gets_rows_lights_and_its_ground():
     asphalt = [m.mesh for m in out.meshes if m.name.startswith("places_asphalt")]
     x = np.concatenate([m.positions[:, 0] for m in asphalt])
     assert x.min() < 8.0 and x.max() < 104.0  # the mapped lot is 20..100
-    assert any(m.name.startswith("places_grass") for m in out.meshes)  # the islands
-    # without a photo: the rows all the same, no ground beyond the lot
+    assert not any(m.name.startswith("places_grass") for m in out.meshes)
+    # without a photo: the rows all the same, their end islands by rule, no ground beyond the lot
     plain = plan_places(places, _ctx())
-    assert plain.stalls == out.stalls and plain.built["parking:photo_pavement"] == 0
+    assert plain.props["curb_island"] >= 4
+    assert any(m.name.startswith("places_grass") for m in plain.meshes)
+    assert 60 < plain.stalls < out.stalls and plain.built["parking:photo_pavement"] == 0
     assert plain.stall_cars == [None] * plain.stalls
 
 
@@ -464,14 +468,17 @@ def test_non_running_oval_is_a_gravel_band():
     assert grass.built["track:dirt_oval"] == 0
 
 
-def test_drivable_corridor_joins_touching_lots():
+def test_drivable_corridor_joins_the_plazas_ground():
     places = gp.parse_places(_payload())
     corridor = shapely.box(-300, -12, 300, 12)
-    xz = np.stack([np.linspace(-250, 250, 51), np.zeros(51)], axis=1)
-    new, ids = drivable_corridor(places, PROJ, corridor, xz)
+    lots = [p for a, p in area_polygons(places, PROJ) if a.kind == "parking"]
+    region = shapely.box(-250, -140, 250, 140)
+    zone = plazas.drive_zone(lots, [], region, corridor)
+    new, ids = drivable_corridor(places, PROJ, corridor, zone)
     assert ids == frozenset({2})  # the lot 3 m off the corridor's edge; not the far ones
     assert new.contains(shapely.Point(60, 30)) and new.contains(shapely.Point(60, 13.5))
-    assert drivable_corridor(places, PROJ, shapely.box(-300, -8, 300, 8), xz)[1] == frozenset()
+    far = plazas.drive_zone(lots, [], region, shapely.box(-300, -8, 300, 8))
+    assert far.is_empty and drivable_corridor(places, PROJ, corridor, far)[1] == frozenset()
     out = plan_places(places, _ctx(reachable=ids))
     assert out.drivable_lots == 1
     assert any(m.name.startswith("1ROAD_places") for m in out.meshes)

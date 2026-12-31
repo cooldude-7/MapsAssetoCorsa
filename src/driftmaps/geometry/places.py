@@ -35,10 +35,11 @@ water).
   photo shows a car in it (`PlacesBuild.stall_cars`, for `geometry.parked_cars`). The
   pavement the photo shows around the lots (the lanes between a plaza's lots, unmapped rows)
   is paved too, with the cars the photo shows on it (`_Planner.plaza_ground`). Skipped
-  where the photo shows mostly vegetation. Lots within `DRIVABLE_GAP_M` of the drivable
-  corridor and within `DRIVABLE_REACH_M` of the route (physical terrain under all of them)
-  are `1ROAD` physics and join the hidden walls' corridor (`drivable_corridor`): drivable;
-  others are visual only.
+  where the photo shows mostly vegetation. The lots, their mapped aisles,
+  drive-throughs and driveways and the ground between them that hang together with the streets
+  (`geometry.plazas.drive_zone`; on an A to B map within `DRIVABLE_REACH_M` of the route) join
+  the hidden walls' corridor (`drivable_corridor`) and are `1ROAD` physics: drivable, without
+  a step at the street's edge (`plazas.Level`). Others are visual only.
 - bus stops (`highway=bus_stop`, `public_transport=platform` + `bus=yes`) within
   `STOP_REACH_M` of a built road: a sign on a pole `SIGN_BEHIND_M` behind the edge of the
   drivable surface (`clearance.DrivableSurface`) on the stop's side, a shelter (`shelter=yes`)
@@ -72,13 +73,16 @@ from scipy.spatial import cKDTree
 
 from driftmaps.ac.model import BlendMode, DepthMode, Material, MaterialProperty, TextureMapping
 from driftmaps.ac.place_textures import ATLAS, GLASS, MESH, TILE_M, place_texture, swatch_uv
+from driftmaps.ac.plaza_textures import FACES, PLAZA_ATLAS, plaza_texture, text_cells
+from driftmaps.ac.plaza_textures import WIDTH as ATLAS_W
 from driftmaps.ac.scene import DECAL_FLAGS, HIDDEN_WALL_FLAGS, Scene, ks_per_pixel
 from driftmaps.geo.places import OsmArea, Places
 from driftmaps.geometry import lot_details as lots
 from driftmaps.geometry import place_layouts as lay
 from driftmaps.geometry import place_photo as photo
-from driftmaps.geometry import shores
-from driftmaps.geometry.place_props import PropSet
+from driftmaps.geometry import plazas, shores
+from driftmaps.geometry.place_props import PropSet, _quad4
+from driftmaps.geometry.plazas import Level, PlazaPlan, Store
 from driftmaps.geometry.primitives import MeshData, merge
 from driftmaps.geometry.terrain import Terrain
 from driftmaps.rows import unique_rows
@@ -93,12 +97,13 @@ __all__ = [
     "plan_places",
 ]
 
-DRIVABLE_GAP_M = 4.0
 DRIVABLE_REACH_M = 140.0  # TerrainOptions.near_m (150 m of physical terrain) less a margin
 STOP_REACH_M = 25.0
 ROWS_MIN_M2 = 300.0  # a lot this big with no mapped aisle gets rows of its own
 PLAZA_REACH_M = 22.0  # pavement in the photo this near a built lot is paved too ...
 PLAZA_GAP_M = 12.0  # ... where it lies between lots and buildings no farther apart than twice this
+GAP_FILL_M = 1.2  # scraps of photo up to twice this wide between a plaza's pavement pieces ...
+GAP_FILL_M2 = 90.0  # ... or enclosed by them, up to this large, are paved
 PLAZA_RIM_M = 3.0  # ... or this close around them
 SIGN_BEHIND_M = 0.9
 SHELTER_BEHIND_M = 3.4
@@ -148,12 +153,14 @@ MATERIALS: dict[str, tuple[str, str, str]] = {
     "lake": ("dm_pl_lake", "dm_pl_lake", "water"),
     "rock": ("dm_pl_rock", "dm_pl_rock", "plain"),
     "sand": ("dm_pl_sand", "dm_pl_sand", "plain"),
+    "plaza": (PLAZA_ATLAS, PLAZA_ATLAS, "texts"),
     "atlas": ("dm_places", ATLAS, "plain"),
     "sign": ("dm_places_sign", ATLAS, "bright"),
     "mesh": ("dm_pl_mesh", MESH, "alpha"),
     "glass": ("dm_pl_glass", GLASS, "glass"),
     "asphalt": ("road", "asphalt", "build"),
     "gravel": ("gravel", "gravel", "build"),
+    "brick": ("dm_pl_brick", "dm_pl_brick", "plain"),
     "grass": ("grass", "grass", "build"),
     "paint": ("paint_white", "paint_white", "build"),
     "paint_yellow": ("paint_yellow", "paint_yellow", "build"),
@@ -176,6 +183,9 @@ class PlaceContext:
     walks: Sequence[np.ndarray] = ()  # municipal sidewalk lines
     reachable: frozenset[int] = frozenset()  # lot ids joined to the wall corridor
     water: object | None = None  # `water.WaterPlan`; None: the ponds among the places
+    plaza: PlazaPlan | None = None  # the lots' lanes, entrances and drivable ground
+    stores: Sequence[Store] = ()  # the stores and canopies among the buildings
+    posts: np.ndarray | None = None  # (N, 2) signs, poles and lights that stand already
 
 
 @dataclass
@@ -198,8 +208,11 @@ class PlacesBuild:
     # per stall: the photo shows a car there (None: no photo), for geometry.parked_cars
     stall_cars: list = field(default_factory=list, repr=False)
     drivable_lots: int = 0
+    taken: list = field(default_factory=list, repr=False)  # the ground every place covers
     seconds: float = 0.0
     log: list[tuple[int, str, list[str]]] = field(default_factory=list)  # (osm id, kind, what)
+    texts: tuple[str, ...] = ()  # on the plazas' signs (`ac.plaza_textures`)
+    no_trees: list[shapely.Geometry] = field(default_factory=list)  # lanes, pylon signs
 
     def stats(self) -> dict:
         return {
@@ -274,36 +287,24 @@ def _near_areas(
 
 
 def drivable_corridor(
-    places: Places, projection, corridor: shapely.Geometry, route_xz: np.ndarray
+    places: Places, projection, corridor: shapely.Geometry, zone: shapely.Geometry
 ) -> tuple[shapely.Geometry, frozenset[int]]:
-    """The hidden walls' corridor with the parking lots that touch it (within
-    `DRIVABLE_GAP_M`) and lie within `DRIVABLE_REACH_M` of the route joined in, and those lots'
-    ids."""
-    reach = shapely.LineString(route_xz).buffer(DRIVABLE_REACH_M)
-    shapely.prepare(reach)
-    shapely.prepare(corridor)
-    joined, ids = [], []
-    for a, poly in area_polygons(places, projection):
-        if a.kind != "parking" or a.tags.get("access") in ("no",):
-            continue
-        if not reach.contains(poly) or corridor.distance(poly) > DRIVABLE_GAP_M:
-            continue
-        bridge = poly.buffer(DRIVABLE_GAP_M + 0.5).intersection(
-            corridor.buffer(DRIVABLE_GAP_M + 0.5)
-        )
-        joined += [poly, bridge]
-        ids.append(a.id)
-    if not joined:
+    """The hidden walls' corridor with the plazas' drivable ground (`plazas.drive_zone`)
+    joined in, and the ids of the parking lots in it: a car can get to those."""
+    if zone.is_empty:
         return corridor, frozenset()
-    out = shapely.union_all([corridor, *joined])
-    return shapely.make_valid(out), frozenset(ids)
+    shapely.prepare(zone)
+    ids = [a.id for a, poly in area_polygons(places, projection)
+           if a.kind == "parking" and a.tags.get("access") != "no" and zone.intersects(poly)
+           and zone.intersection(poly).area > 0.3 * poly.area]  # fmt: skip
+    return shapely.make_valid(shapely.union(corridor, zone)), frozenset(ids)
 
 
 class Drape:
     """Polygons clipped against the terrain's triangles, as meshes on its planes."""
 
-    def __init__(self, terrain: Terrain) -> None:
-        self.t = terrain
+    def __init__(self, terrain: Terrain, level: Level | None = None) -> None:
+        self.t, self.level = terrain, level
         self.tri = terrain.triangles
         self.xz = terrain.points[self.tri]  # (T, 3, 2)
         self.lo = self.xz.min(axis=1)
@@ -335,7 +336,20 @@ class Drape:
     def mesh(
         self, geom: shapely.Geometry, lift: float, uv: Callable[[np.ndarray], np.ndarray]
     ) -> MeshData | None:
+        """`geom` `lift` over the ground, coming down to a street's edge (`plazas.Level`)."""
         if geom is None or geom.is_empty:
+            return None
+        if self.level is None or not self.level.strip.intersects(geom):
+            return self._mesh(geom, lift, uv)
+        near = geom.intersection(self.level.strip)
+        parts = [self._mesh(shapely.segmentize(near, 1.0), lift, uv, self.level)]
+        if not near.equals(geom):
+            parts.append(self._mesh(geom.difference(self.level.strip), lift, uv))
+        parts = [m for m in parts if m is not None]
+        return merge(parts) if len(parts) > 1 else parts[0] if parts else None
+
+    def _mesh(self, geom, lift: float, uv, level=None) -> MeshData | None:
+        if geom.is_empty:
             return None
         x0, z0, x1, z1 = geom.bounds
         cand = np.flatnonzero(
@@ -392,6 +406,8 @@ class Drape:
         tri[ny < 0] = tri[ny < 0][:, [0, 2, 1]]
         if not len(tri):
             return None
+        if level is not None:
+            p[:, 1] -= level(p[:, [0, 2]])
         uvs = uv(p[:, [0, 2]])
         return MeshData(p, nrm[first], uvs, np.zeros_like(p), tri.reshape(-1))
 
@@ -444,18 +460,28 @@ def _swatch(name: str):
 class _Planner:
     def __init__(self, ctx: PlaceContext, o: PlaceOptions) -> None:
         self.ctx, self.o = ctx, o
-        self.drape = Drape(ctx.terrain)
+        section = ctx.plaza.section if ctx.plaza is not None else ctx.paved
+        self.plaza = ctx.plaza or PlazaPlan()
+        self.drape = Drape(ctx.terrain, None if section.is_empty else Level(section, o.lift_m))
         self.out = PlacesBuild()
         self.groups: dict[tuple, list[MeshData]] = {}
         self.taken: list[shapely.Geometry] = []
         self.props = PropSet(ctx.ground)
         self.keep = ctx.paved.buffer(0.3) if not ctx.paved.is_empty else ctx.paved
+        self.road = ctx.paved.buffer(0.01) if not ctx.paved.is_empty else ctx.paved
         self.route = shapely.LineString(ctx.route_xz)
         self.lots: list[shapely.Geometry] = []  # asphalt lots built
+        self.beds: list[shapely.Polygon] = []  # planted islands
+        self.by_photo = ctx.aerial is not None  # the islands are where the photo shows them
+        self.paving: list[shapely.Geometry] = []  # all that is paved of the plazas
         self.lot_stalls: list[tuple[int, int]] = []  # each lot's part of `out.stall_rects`
+        self.boards: list[tuple[np.ndarray, str]] = []  # (4 corners, face of the plaza atlas)
+        self.paint_at: list[tuple[shapely.Polygon, lay.Frame, str]] = []
         bl = [shapely.Polygon(r) for r in ctx.buildings if len(r) >= 3]
         self.blds = shapely.union_all([b.buffer(0) for b in bl]) if bl else shapely.Polygon()
         shapely.prepare(self.blds)
+        through = [ln.area() for ln in self.plaza.lanes if ln.kind != "aisle"]
+        self.through = shapely.union_all(through) if through else None
 
     # -- output -------------------------------------------------------------------------------
 
@@ -468,10 +494,12 @@ class _Planner:
             return
         self.groups.setdefault((group, material, self._cell(mesh)), []).append(mesh)
 
-    def free(self, geom: shapely.Geometry) -> shapely.Geometry:
-        g = geom
-        if not self.keep.is_empty:
-            g = g.difference(self.keep)
+    def free(self, geom: shapely.Geometry, tight: bool = False) -> shapely.Geometry:
+        """`geom` off the roads and off what is built; `tight`: right up to the road's edge (a
+        plaza's pavement)."""
+        g, keep = geom, self.road if tight else self.keep
+        if not keep.is_empty:
+            g = g.difference(keep)
         if self.taken:
             g = g.difference(shapely.union_all(self.taken))
         return g
@@ -523,6 +551,7 @@ class _Planner:
             self.out.meshes.append(PlaceMesh(f"{prefix}c{k:03d}", mat, m, flags))
             k += 1
         self.out.props = dict(self.props.count)
+        self.out.taken = list(self.taken)
         return self.out
 
     def flush_props(self) -> None:
@@ -776,13 +805,14 @@ class _Planner:
         s = a.tags.get("surface", "")
         mat = "gravel" if s in GRAVEL_SURFACES else "asphalt"
         drivable = a.id in self.ctx.reachable
-        g = self.free(poly)
+        g = self.free(poly, tight=True)
         if g.is_empty:
             return
         tile = 16.0 if mat == "asphalt" else 2.0
         self.emit(self.drape.mesh(g, self.o.lift_m, _planar(tile)), mat,
                   "lot" if drivable else "surface")  # fmt: skip
         self.taken.append(poly)
+        self.paving.append(g)
         if mat == "asphalt":
             mine = []
             shapely.prepare(poly)
@@ -792,6 +822,12 @@ class _Planner:
                     if part.geom_type == "LineString" and part.length > 4.0:
                         mine.append(np.asarray(part.coords))
             off = self.blds if not self.blds.is_empty else None
+            beds = self.planted(g)
+            if beds:  # nor on a planted island
+                grown = shapely.union_all(beds).buffer(-0.3)
+                off = grown if off is None else shapely.union(off, grown)
+            if self.through is not None:  # no stall on a drive-through lane or a driveway
+                off = self.through if off is None else shapely.union(off, self.through)
             if not mine and poly.area >= ROWS_MIN_M2:
                 # No aisle is mapped: straight rows as the photo shows them, else along the
                 # lot's long side, and none on the roads that cross the lot.
@@ -802,9 +838,9 @@ class _Planner:
                 if mine:
                     self.out.built["parking:rows_by_photo" if along is not None
                                    else "parking:rows_by_shape"] += 1  # fmt: skip
-                if not self.keep.is_empty:
-                    road = self.keep.intersection(poly.envelope)
-                    off = road if off is None else shapely.union(off, road)
+            if mine and not self.keep.is_empty:
+                road = self.keep.intersection(poly.envelope)
+                off = road if off is None else shapely.union(off, road)
             if mine:
                 first = len(self.out.stall_rects)
                 ln, n = lay.parking_stalls(poly, mine, off, self.out.stall_rects)
@@ -812,10 +848,10 @@ class _Planner:
                 self.out.built["parking:yellow_lines"] += yellow
                 self.lines(ln, g.buffer(0.05), material="paint_yellow" if yellow else "paint")
                 self.out.stalls += n
-                self.lot_stalls.append((first, len(self.out.stall_rects)))
                 seen = photo.stall_cars(self.ctx.aerial, poly, self.out.stall_rects[first:])
                 self.out.stall_cars += seen if seen is not None else [None] * n
                 self.lot_details(first)
+                self.lot_stalls.append((first, len(self.out.stall_rects)))
             self.lots.append(poly)
         for hole in poly.interiors if poly.geom_type == "Polygon" else []:
             isl = shapely.Polygon(hole)
@@ -829,18 +865,24 @@ class _Planner:
         stalls start at `out.stall_rects[first]` (`geometry.lot_details`); never on a road.
         The stalls they take are stalls no more."""
         stalls = self.out.stall_rects[first:]
-        plan = lots.plan_lot(stalls)
+        mapped = [p for p, _ in self.plaza.points("corral")]
+        own = [k for p in mapped for k, q in enumerate(stalls) if q.contains(shapely.Point(p))]
+        plan = lots.plan_lot(stalls, islands=not self.by_photo, corrals=not own)
+        if own:
+            for row in lots.rows_of(stalls):
+                for k in own:
+                    if row.first <= k < row.first + row.n and k not in plan.gone:
+                        mid = np.asarray(stalls[k].exterior.coords)[:4].mean(axis=0)
+                        plan.corrals.append((mid, row.d, row.w, row.depth))
+                        plan.gone.add(k)
         road = self.keep
 
         def clear(g: shapely.Geometry) -> bool:
             return road.is_empty or not road.intersects(g)
 
         for isl in plan.islands:
-            if not clear(isl):
-                continue
-            self.curb(np.asarray(isl.exterior.coords))
-            self.surface(isl.buffer(-0.12, join_style="mitre"), "grass", _planar(4.0),
-                         lift=0.1, take=False)  # fmt: skip
+            if clear(isl):
+                self.island(isl, "grass")
         for xz, along in plan.poles:
             at = shapely.Point(xz).buffer(0.7)
             if clear(at) and not self.blds.intersects(at):
@@ -853,6 +895,317 @@ class _Planner:
         cars = self.out.stall_cars[first:]
         self.out.stall_cars[first:] = [cars[i] for i in keep]
         self.out.stalls -= len(plan.gone)
+
+    def island(self, g: shapely.Polygon, material: str) -> None:
+        """A curbed island in the pavement."""
+        self.curb(np.asarray(g.exterior.coords))
+        inner = g.buffer(-0.12, join_style="mitre")
+        uv = _planar(4.0) if material == "grass" else _swatch(material)
+        self.surface(inner, "grass" if material == "grass" else "atlas", uv, lift=0.1, take=False)
+
+    def planted(self, ground: shapely.Geometry) -> list[shapely.Polygon]:
+        """The planted islands the photo shows in a piece of pavement, built: lawn, or mulch
+        where they are brown. Clear of the streets."""
+        out = []
+        for g, green in photo.planted(self.ctx.aerial, ground):
+            if (not self.blds.is_empty and self.blds.intersection(g).area > 0.2 * g.area
+                    or self.through is not None
+                    and self.through.intersection(g).area > 0.5 * g.area):  # fmt: skip
+                continue
+            for q in _polys(g.difference(self.keep)):
+                if q.area >= photo.PLANTED_M2:
+                    self.island(shapely.Polygon(q.exterior),
+                                "grass" if green > photo.GREEN_SHARE else "mulch")  # fmt: skip
+                    self.out.built["parking:planted"] += 1
+                    out.append(q)
+        self.beds += out
+        return out
+
+    def ground_group(self, g: shapely.Geometry) -> str:
+        """The mesh group of a piece of a plaza's pavement: "lot" where a car can get to."""
+        z = self.plaza.zone
+        inside = not z.is_empty and z.intersection(g).area > 0.5 * g.area
+        return "lot" if inside else "surface"
+
+    def lot_lanes(self) -> None:
+        """The mapped lanes of the plazas outside the lots' own polygons, paved like them."""
+        for ln in self.plaza.lanes:
+            if self.route.distance(ln.line) > self.o.max_distance_m:
+                continue
+            area = ln.area()
+            if not self.blds.is_empty and ln.tags.get("covered") != "yes":
+                area = area.difference(self.blds.buffer(0.2, quad_segs=1))
+            fr = photo.fractions(self.ctx.aerial, area)
+            if fr is not None and fr["veg"] > 0.6 and fr["pave"] < 0.2:
+                self.out.skipped["lane:green_in_photo"] += 1
+                continue
+            g = shapely.union_all([p for p in _polys(self.free(area, tight=True)) if p.area > 0.5])
+            if g.is_empty:
+                continue
+            mat = "gravel" if ln.tags.get("surface") in GRAVEL_SURFACES else "asphalt"
+            tile = 16.0 if mat == "asphalt" else 2.0
+            self.emit(self.drape.mesh(g, self.o.lift_m, _planar(tile)), mat, self.ground_group(g))
+            self.taken.append(g)
+            self.paving.append(g)
+            self.lots.append(g)  # (the pavement the photo shows beside it joins it)
+            self.out.built["parking:lanes"] += 1
+
+    # -- plazas: paint, signs, drive-throughs (`geometry.plazas`) -------------------------------
+
+    def board(self, c: np.ndarray, facing: np.ndarray, w: float, h: float, face: str) -> None:
+        """A sign face `w` x `h` with its middle at 3D `c`, read by who it is `facing` (XZ)."""
+        r = np.array([facing[1], 0.0, -facing[0]]) * (0.5 * w)  # the reader's right
+        up = np.array([0.0, 0.5 * h, 0.0])
+        c = np.asarray(c, float)
+        self.boards.append((np.array([c - r - up, c + r - up, c + r + up, c - r + up]), face))
+
+    def flush_boards(self) -> None:
+        cells, height = text_cells(sorted({f for _, f in self.boards if f not in FACES}))
+        self.out.texts = tuple(cells)
+
+        def rect(face: str) -> np.ndarray | None:
+            got = FACES.get(face) or cells.get(face)
+            if got is None:
+                return None
+            x, y, w, h = got
+            return np.array([(x + 1) / ATLAS_W, (y + 1) / height, (x + w - 1) / ATLAS_W,
+                             (y + h - 1) / height])  # fmt: skip
+
+        for pts, face in self.boards:
+            uv = rect(face)
+            if uv is not None:
+                u0, v0, u1, v1 = uv
+                self.emit(_quad4(pts, [[u0, v1], [u1, v1], [u1, v0], [u0, v0]]), "plaza", "props")
+        for g, f, face in self.paint_at:
+            u0, v0, u1, v1 = rect(face)
+
+            def uv(xz: np.ndarray, f=f, r=(u0, v0, u1, v1)) -> np.ndarray:
+                q = np.clip(f.local(xz) / np.array([f.L, f.W]) + 0.5, 0.0, 1.0)
+                return np.stack([r[0] + q[:, 0] * (r[2] - r[0]), r[1] + q[:, 1] * (r[3] - r[1])], 1)
+
+            self.emit(self.drape.mesh(g, self.o.lift_m + self.o.line_lift_m, uv), "plaza", "lines")
+
+    def plaza_paint(self, places: Places) -> None:
+        """Arrows, stop bars and crosswalks on the plazas' pavement; accessible stalls."""
+        if not self.paving:
+            return
+        ground = shapely.union_all(self.paving)
+        shapely.prepare(ground)
+        white: list[shapely.Geometry] = []
+        arrows = [a for ln in self.plaza.lanes for a in plazas.lane_arrows(ln)]
+        for g in arrows:
+            if ground.contains(g) and self.blds.distance(g) > 0.8:
+                white.append(g)
+                self.out.built["plaza:arrow"] += 1
+        for s in self.plaza.stops:
+            if ground.intersection(s.bar).area > 0.7 * s.bar.area:
+                white.append(s.bar)
+                self.out.built["plaza:stop_bar"] += 1
+        for kind, xz, tags in self.plaza.things:
+            if kind != "crossing" or len(xz) < 2 or not ground.intersects(shapely.LineString(xz)):
+                continue
+            how = tags.get("crossing:markings", "")
+            if how in ("no", "surface") or tags.get("crossing") == "unmarked":
+                continue
+            line = shapely.LineString(xz).intersection(ground.buffer(0.3))
+            parts = [p for p in shapely.get_parts(line) if p.length > 2.5
+                     and p.geom_type == "LineString"]  # fmt: skip
+            known = bool(how) or tags.get("crossing") in ("marked", "zebra", "uncontrolled")
+            for p in parts:
+                if not known and not photo.striped(self.ctx.aerial, p.buffer(1.3)):
+                    continue
+                bars = [b for b in plazas.crossing_bars(np.asarray(p.coords))
+                        if ground.contains(b)]  # fmt: skip
+                white += bars
+                self.out.built["plaza:crosswalk"] += bool(bars)
+        mapped = shapely.union_all(white) if white else shapely.Polygon()
+        paint = photo.paint_seen(self.ctx.aerial, ground)
+        seen = [b for b in paint.bars if mapped.distance(b) > 2.5]  # drawn by the map already
+        self.out.built["plaza:bar_in_photo"] += len(seen)
+        white += seen
+        brick = [q for b in photo.brick_seen(self.ctx.aerial, ground)
+                 for q in _polys(b.intersection(ground)) if q.area > 6.0]
+        if brick:
+            g = shapely.union_all(brick)
+            self.emit(self.drape.mesh(g, self.o.lift_m + 0.015, _planar(2.0)), "brick", "lines")
+            self.out.built["plaza:brick"] += len(brick)
+        if white:
+            self.lines(shapely.union_all(white), lift=0.004)
+        yellow = paint.yellow + self.bumps()
+        if yellow:
+            self.out.built["plaza:yellow_bar"] += len(yellow)
+            self.lines(shapely.union_all(yellow).intersection(ground), lift=0.002,
+                       material="paint_yellow")  # fmt: skip
+        self.accessible(paint.accessible)
+
+    def bumps(self) -> list[shapely.Geometry]:
+        """The mapped speed bumps on the lanes: painted across the lane."""
+        out = []
+        for p, _ in self.plaza.points("bump"):
+            pt = shapely.Point(p)
+            ln = min(self.plaza.lanes, key=lambda q: q.line.distance(pt), default=None)
+            if ln is None or ln.line.distance(pt) > 1.5:
+                continue
+            s = ln.line.project(pt)
+            a, b = (np.asarray(ln.line.interpolate(max(s + e, 0.0)).coords[0]) for e in (-1, 1))
+            d = (b - a) / max(float(np.linalg.norm(b - a)), 1e-9)
+            n = np.array([-d[1], d[0]]) * (0.5 * ln.width - 0.3)
+            out.append(shapely.buffer(shapely.LineString([p - n, p + n]), 0.3, cap_style="flat"))
+        return out
+
+    def accessible(self, seen: Sequence[np.ndarray]) -> None:
+        """The accessible stalls: the blue symbol on the ground, the sign at their head."""
+        stalls = self.out.stall_rects
+        fronts = [p for s in self.ctx.stores for p in s.fronts]
+        mapped = [p for p, _ in self.plaza.points("accessible")]
+        mapped += seen
+        for k in plazas.accessible_stalls(stalls, mapped, fronts, self.lot_stalls):
+            q = np.asarray(stalls[k].exterior.coords)[:4]
+            d = q[1] - q[0]
+            depth = float(np.linalg.norm(d))
+            d = d / depth
+            mid = 0.5 * (q[0] + q[3])
+            f = lay.Frame(mid + d * 2.0, np.array([-d[1], d[0]]), -d, 1.4, 1.4)
+            sym = shapely.Polygon(f.xz(np.array([[-0.7, -0.7], [0.7, -0.7], [0.7, 0.7],
+                                                 [-0.7, 0.7]])))  # fmt: skip
+            self.paint_at.append((sym, f, "accessible_paint"))
+            head = mid + d * (depth + 0.12)
+            if self.keep.is_empty or not self.keep.contains(shapely.Point(head)):
+                y = self.props.post(head, 1.95, 0.05, "galv")
+                self.board([head[0] - d[0] * 0.035, y + 1.62, head[1] - d[1] * 0.035], -d, 0.3,
+                           0.45, "accessible")  # fmt: skip
+                self.props.block(np.array([head[0], y + 1.62, head[1]]), (0.3, 0.45, 0.02), d,
+                                 "alu")  # fmt: skip
+            self.out.built["plaza:accessible_stall"] += 1
+
+    def plaza_signs(self) -> None:
+        """Pylon signs, price signs and what stands along the drive-throughs."""
+        plan, stores = self.plaza, self.ctx.stores
+        paved = shapely.union_all([self.keep, plan.section, *self.paving,
+                                   *(ln.area() for ln in plan.lanes)])  # fmt: skip
+        solid = shapely.union(paved, self.blds.buffer(1.0))
+        shapely.prepare(solid)
+        placed: list[shapely.Geometry] = []
+
+        posts = shapely.multipoints(self.ctx.posts) if self.ctx.posts is not None and len(
+            self.ctx.posts) else shapely.Point()  # fmt: skip
+
+        def clear(g: shapely.Geometry) -> bool:
+            if solid.intersects(g) or any(g.distance(o) < 4.0 for o in placed):
+                return False
+            return posts.is_empty or g.distance(posts) > 2.0
+
+        doors = [*zip(plan.doors, plan.door_rank, strict=True),
+                 *zip(plan.road_doors, plan.road_rank, strict=True)]  # fmt: skip
+        doors = [(e, r) for e, r in doors if r >= 2]  # from a street, not between two lots
+        shops = [(p, n, s.polygon.area / len(s.shops)) for s in stores for p, n, _ in s.shops if n]
+        grounds, rest = [], self.plaza.zone
+        for kind, xz, tags in plan.things:
+            if kind == "plaza" and len(xz) >= 4:
+                g = shapely.make_valid(shapely.Polygon(xz))
+                grounds.append((g, tags.get("name", "")))
+                rest = rest.difference(g.buffer(5.0))
+        grounds += [(g.buffer(12.0), "") for g in _polys(rest) if g.area > 1500.0]
+        signs = plazas.pylons(grounds, doors, shops, clear)
+        for p in signs:
+            placed.append(shapely.Point(p.xz).buffer(2.0))
+            self.pylon(p)
+            self.out.built["plaza:pylon"] += 1
+        for p in plazas.price_signs(plan.fuel, doors, clear):
+            placed.append(shapely.Point(p.xz).buffer(2.0))
+            self.pylon(p)
+            self.out.built["plaza:price_sign"] += 1
+        self.out.no_trees += [*placed, *(ln.area() for ln in plan.lanes)]
+        blds = [s.polygon for s in stores if not s.canopy]
+        for ln in plazas.joined_drive_throughs(plan.lanes):
+            got = plazas.drive_through(ln, blds)
+            if got is not None and self.route.distance(ln.line) <= self.o.max_distance_m:
+                self.drive_through(got)
+
+    def pylon(self, p) -> None:
+        """A sign on two posts over a masonry foot, the same on both faces."""
+        w, h = p.size
+        n = np.array([-p.along[1], p.along[0]])  # across the sign
+        # The faces look up and down the street: the board stands square to it.
+        x, y, z = p.xz[0], self.props._y(p.xz), p.xz[1]
+        self.props.block(np.array([x, y + 0.35, z]), (w + 0.3, 0.9, 0.9), p.along, "concrete")
+        for s in (-1.0, 1.0):
+            at = p.xz + n * s * (0.5 * w - 0.15)
+            self.props.beam(np.array([at[0], y + 0.6, at[1]]), np.array([at[0], y + h, at[1]]),
+                            0.24, "dark")  # fmt: skip
+        self.props.hidden(np.array([x, y + 1.2, z]), (w + 0.3, 2.6, 0.9), p.along)
+        rows: list[tuple[str, ...]] = [("=" + p.title,)] if p.title else []
+        if len(p.names) > 5:
+            rows += [p.names[k : k + 2] for k in range(0, len(p.names), 2)]
+        else:
+            rows += [(n_,) for n_ in p.names]
+        top, inner = y + h - 0.12, w - 0.36
+        heights = [min(inner / (4.0 if len(r) == 1 else 8.0), 0.7) for r in rows]
+        body = sum(heights) + 0.08 * (len(rows) + 1)
+        self.props.block(np.array([x, top - 0.5 * body, z]), (inner, body, 0.3), p.along, "dark")
+        for f in (p.along, -p.along):
+            r = np.array([f[1], -f[0]])
+            yy = top - 0.08
+            for row, hh in zip(rows, heights, strict=True):
+                cell = inner / len(row)
+                for k, name in enumerate(row):
+                    at = p.xz + r * ((k + 0.5) * cell - 0.5 * inner) + f * 0.17
+                    self.board([at[0], yy - 0.5 * hh, at[1]], f, min(cell - 0.08, 4.0 * hh), hh,
+                               name)  # fmt: skip
+                yy -= hh + 0.08
+
+    def drive_through(self, d) -> None:
+        """The pick-up window, the menu board with its post, the clearance bar."""
+        wall, out = d.window
+        y = self.props._y(wall + out * 0.5)
+        at = wall + out * 0.12
+        self.props.block(np.array([at[0], y + 1.55, at[1]]), (1.7, 1.3, 0.3), out, "alu")
+        at = wall + out * 0.28
+        self.props.block(np.array([at[0], y + 1.6, at[1]]), (1.4, 0.95, 0.03), out, "glass")
+        at = wall + out * 0.35
+        self.props.block(np.array([at[0], y + 2.4, at[1]]), (2.2, 0.12, 0.8), out, "dark")
+        self.out.built["drive_through"] += 1
+        solid = shapely.union(self.keep, self.blds)
+
+        def beside(p: np.ndarray, going: np.ndarray, more: float) -> np.ndarray:
+            return p + np.array([-going[1], going[0]]) * d.side * (0.5 * d.width + more)
+
+        if d.menu is not None:
+            p, going = d.menu
+            to_lane = -np.array([-going[1], going[0]]) * d.side
+            # turned towards the car that drives up; along the lane where that is too tight
+            for more, turn in ((0.9, 0.6), (0.5, 0.0)):
+                at = beside(p, going, more)
+                face = to_lane * math.sqrt(1.0 - turn * turn) - going * turn
+                r = np.array([-face[1], face[0]]) * 1.05
+                if not solid.intersects(shapely.LineString([at - r, at + r]).buffer(0.15)):
+                    break
+            else:
+                at = None
+            if at is not None:
+                y = self.props._y(at)
+                self.props.block(np.array([at[0], y + 0.35, at[1]]), (0.5, 0.8, 0.3), face, "dark")
+                self.props.block(np.array([at[0], y + 1.45, at[1]]), (2.1, 1.6, 0.18), face,
+                                 "dark")  # fmt: skip
+                c = at + face * 0.1
+                self.board([c[0], y + 1.45, c[1]], face, 2.0, 1.5, "menu")
+                self.props.hidden(np.array([at[0], y + 1.0, at[1]]), (2.1, 2.0, 0.3), face)
+                self.out.built["drive_through:menu"] += 1
+        if d.bar is not None:
+            p, going = d.bar
+            at = beside(p, going, 0.5)
+            if not solid.intersects(shapely.Point(at).buffer(0.4)):
+                y = self.props.post(at, 3.3, 0.14, "yellow")
+                tip = p - (at - p) * 0.6
+                self.props.beam(np.array([at[0], y + 3.2, at[1]]),
+                                np.array([tip[0], y + 3.2, tip[1]]), 0.1, "yellow")  # fmt: skip
+                mid = 0.5 * (at + tip)
+                self.props.block(np.array([mid[0], y + 2.85, mid[1]]), (2.6, 0.22, 0.05), going,
+                                 "yellow")  # fmt: skip
+                c = mid - going * 0.03
+                self.board([c[0], y + 2.85, c[1]], -going, 2.6, 0.22, "clearance")
+                self.props.hidden(np.array([at[0], y + 1.0, at[1]]), (0.3, 2.2, 0.3), going)
+                self.out.built["drive_through:clearance"] += 1
 
     def plaza_ground(self) -> None:
         """The pavement the photo shows around the built lots but the map has no polygon for
@@ -875,7 +1228,7 @@ class _Planner:
         zone = zone.intersection(built.buffer(PLAZA_REACH_M, quad_segs=2))
         if not self.blds.is_empty:
             zone = zone.difference(self.blds.buffer(0.3, quad_segs=1))
-        zone = self.free(zone)
+        zone = self.free(zone, tight=True)
         reach = built.buffer(1.5, quad_segs=2)
         shapely.prepare(reach)
         n = 0
@@ -894,8 +1247,14 @@ class _Planner:
             for g in _polys(found):
                 if g.area < 40.0 or not reach.intersects(g):
                     continue
-                self.emit(self.drape.mesh(g, self.o.lift_m, _planar(16.0)), "asphalt", "surface")
+                self.emit(self.drape.mesh(g, self.o.lift_m, _planar(16.0)), "asphalt",
+                          self.ground_group(g))  # fmt: skip
                 self.taken.append(g)
+                self.paving.append(g)
+                for hole in g.interiors:  # a bed in the photo stands in a curb too
+                    bed = shapely.Polygon(hole)
+                    if photo.PLANTED_M2 <= bed.area <= 800.0:
+                        self.planted(bed.buffer(0.7))
                 n += 1
                 # The cars the photo shows there stand there (a place each, no lines: the
                 # map has no stalls for them).
@@ -909,6 +1268,38 @@ class _Planner:
                         self.out.built["parking:cars_in_photo"] += 1
         if n:
             self.out.built["parking:photo_pavement"] += n
+        self.fill_gaps(zone)
+
+    def fill_gaps(self, near: shapely.Geometry) -> None:
+        """Scraps of photo left between the pieces of a plaza's pavement are pavement too, if
+        they are not planted."""
+        solid = shapely.union_all([*self.taken, self.road])
+        if not self.blds.is_empty:
+            solid = shapely.union(solid, self.blds)
+        paved = shapely.union_all(self.paving) if self.paving else shapely.Polygon()
+        closed = solid
+        for r in (GAP_FILL_M, -GAP_FILL_M):
+            closed = closed.buffer(r, join_style="mitre")
+        holes = [shapely.Polygon(r) for p in _polys(solid) for r in p.interiors]
+        closed = shapely.union_all([closed, *(h for h in holes if h.area < GAP_FILL_M2)])
+        gaps = self.free(closed.difference(solid).intersection(near.buffer(8.0)), tight=True)
+        beds = shapely.union_all(self.beds) if self.beds else shapely.Polygon()
+        found = []
+        for g in _polys(gaps):
+            if g.area < 0.05 or g.area > GAP_FILL_M2 or paved.distance(g) > 0.3:
+                continue
+            if g.area > 6.0:
+                green = photo.green_share(self.ctx.aerial, g)
+                if green is None or green > 0.4 or beds.intersection(g).area > 0.3 * g.area:
+                    continue
+            found.append(g.buffer(0.01, join_style="mitre"))
+        if found:
+            for g in _polys(shapely.union_all(found)):
+                self.emit(self.drape.mesh(g, self.o.lift_m, _planar(16.0)), "asphalt",
+                          self.ground_group(g))  # fmt: skip
+                self.taken.append(g)
+                self.paving.append(g)
+            self.out.built["parking:gaps"] += len(found)
 
     def curb(self, ring: np.ndarray) -> None:
         p = np.asarray(ring, float)
@@ -1099,6 +1490,8 @@ def photo_jobs(
             gx, gz = np.meshgrid((x0 + x1) / 2 + t, (z0 + z1) / 2 + t)
             at = np.stack([gx.ravel(), gz.ravel()], axis=1)
             out.append((at, max(res, size / 1024)))  # as in place_photo.patch
+            if a.kind == "parking" and not pad:  # its paint and islands, in windows of 90 m
+                out.append((at, 0.2))
     return out
 
 
@@ -1149,7 +1542,10 @@ def plan_places(
         aisles = [_xz(ctx.projection, w.lonlat) for w in places.aisles]
         for a, p in by_kind.get("parking", []):
             pl.logged(pl.parking, a, p, aisles)
+        pl.lot_lanes()
         pl.plaza_ground()
+        pl.plaza_paint(places)
+        pl.plaza_signs()
     if o.water and ctx.water is not None:
         pl.water_plan(ctx.water)
     elif o.water:
@@ -1158,6 +1554,7 @@ def plan_places(
     if o.bus_stops:
         pl.bus_stops(places)
     pl.flush_props()
+    pl.flush_boards()
     out = pl.finish()
     out.seconds = time.perf_counter() - t0
     return out
@@ -1179,7 +1576,7 @@ def _props(ambient: float, diffuse: float, spec: float, exp: float, alpha_ref: f
     ]
 
 
-def _material(scene: Scene, key: str, ext: str) -> int:
+def _material(scene: Scene, key: str, ext: str, texts: Sequence[str] = ()) -> int:
     name, stem, style = MATERIALS[key]
     for i, mat in enumerate(scene.materials):
         if mat.name == name:
@@ -1188,10 +1585,11 @@ def _material(scene: Scene, key: str, ext: str) -> int:
     if style == "build":
         return scene.material(name, tex)
     if tex not in scene.textures:
-        scene.textures[tex] = place_texture(tex)
+        scene.textures[tex] = (plaza_texture(texts, tex) if style == "texts"
+                               else place_texture(tex))  # fmt: skip
     if style == "plain":
         mat = ks_per_pixel(name, tex)
-    elif style == "bright":
+    elif style in ("bright", "texts"):
         mat = ks_per_pixel(name, tex, bright=True)
     elif style == "water":
         mat = ks_per_pixel(name, tex)
@@ -1225,4 +1623,4 @@ def add_places(scene: Scene, build: PlacesBuild, ext: str,
     for pm in build.meshes:
         mesh = pm.mesh
         key = "scenery_collision" if pm.name.startswith("1WALL") else "places"
-        add(mesh, pm.name, _material(scene, pm.material, ext), key, **pm.flags)
+        add(mesh, pm.name, _material(scene, pm.material, ext, build.texts), key, **pm.flags)

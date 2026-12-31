@@ -483,6 +483,7 @@ _DEFAULT_PEAK_M = {"shed": 3.2, "garage": 4.0, "house": 6.0, "townhouse": 9.5, "
                    "commercial": 6.0}  # fmt: skip
 _MIN_EAVE_M = {"shed": 2.0, "garage": 2.3, "house": 2.4, "townhouse": 2.4, "barn": 3.0,
                "commercial": 3.0}  # fmt: skip
+_LOW_EAVE_M = {"shed": 3.5, "garage": 5.0}  # walls taller than this were not measured on it
 _MAX_RISE_M = {"shed": 2.5, "garage": 3.5, "house": 6.0, "townhouse": 4.0, "barn": 9.0,
                "commercial": 4.0}  # fmt: skip
 # A commercial building (shops, offices, apartments) with a measured eave and peak keeps its
@@ -2034,6 +2035,13 @@ def place_buildings(
             src, eave, rise, shape = "lidar_pc", fit.eave_h, fit.rise, fit.shape
             if fit.across:  # the ridge runs along the short axis (same handedness)
                 L, S, hl, hw = S, -L, hw, hl
+        if (eave > _LOW_EAVE_M.get(cat, math.inf) and not is_roof
+                and _measured(fp)[0] is None and fp.height_m is None
+                and not fp.levels):  # fmt: skip
+            # The lidar saw the tree above it: a garden shed is no tower.
+            src, eave, rise, shape, cat = _heights(
+                dataclasses.replace(fp, ms_height_m=None), cat, poly.area, poly.length, hw,
+                hl / max(hw, 1e-9), None, 0.0, o, seed, town)  # fmt: skip
         if cat == "barn" and fp.kind not in _BARN_KINDS | _GARAGE_KINDS and eave > _BARN_EAVE_M:
             cat = "commercial"  # three storeys of wall are no barn
         if not town and cat == "house" and fp.kind == "yes" and poly.area >= 450.0:

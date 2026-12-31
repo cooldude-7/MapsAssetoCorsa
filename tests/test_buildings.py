@@ -461,6 +461,22 @@ def _place_one(ring, tags=None, canopy=None, ms_height=None, **opts):
     return out[0]
 
 
+def test_a_shed_under_a_tree_is_no_tower():
+    def tree(xz):
+        return np.full(len(xz), 11.0)
+
+    shed = _rect(-2, 30, 4, 3.5)
+    b = _place_one(shed, {"building": "yes"}, canopy=tree)
+    assert b.category == "shed" and b.eave_h < 3.5 and b.height_source == "default"
+    low = _place_one(shed, {"building": "yes"}, canopy=lambda xz: np.full(len(xz), 2.8))
+    assert low.height_source == "lidar"  # one that was measured keeps its height
+    garage = _place_one(_rect(-3, 30, 6, 6), {"building": "garage"}, canopy=tree)
+    assert garage.eave_h < 5.0
+    # A house is that tall, and so is a shed whose height the map gives.
+    assert _place_one(_rect(-6, 30, 12, 8), canopy=tree).eave_h > 9.0
+    assert _place_one(shed, {"building": "yes", "height": "8"}, canopy=tree).eave_h > 5.0
+
+
 def test_roof_types_from_tags_kind_size_and_lidar():
     house = _rect(-6, 30, 12, 8)
     b = _place_one(house)

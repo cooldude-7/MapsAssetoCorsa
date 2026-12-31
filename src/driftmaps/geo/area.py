@@ -40,11 +40,14 @@ __all__ = [
     "pair_ends",
     "parse_area",
     "plan_area",
+    "plan_grown_area",
     "strokes",
 ]
 
 M_PER_DEG = 111_320.0
 MIN_SIDE_M = 400.0
+GROW_M, GROW_STEP_M = 800.0, 200.0  # `plan_grown_area`
+REACH_SHARE = 0.6  # ... and when less than this of the streets can be reached
 MAX_AREA_KM2 = 6.25  # refused above this: everything is loaded at once
 TOWN_KM_PER_KM2 = 4.0  # residential streets: a town, not farmland
 WARN_AREA_KM2 = 4.2  # 2 x 2 km is what the size budget is made for
@@ -67,6 +70,10 @@ _RANK = {"motorway": 7, "trunk": 6, "primary": 5, "secondary": 4, "tertiary": 3,
 
 class AreaError(ValueError):
     """The area cannot be built; the message says why in plain words."""
+
+
+class AreaTooSmall(AreaError):
+    """No street in the area can hold the start line and pits; a bigger area may have one."""
 
 
 def street_rank(highway: str) -> int:
@@ -120,7 +127,7 @@ class AreaSpec:
         ):
             raise AreaError("the area's corners are not a valid box")
         w, h = self.size_m
-        if min(w, h) < MIN_SIDE_M:
+        if min(w, h) < MIN_SIDE_M - 1.0:  # (a box of just that size, in rounded degrees)
             raise AreaError(
                 f"the area is {w / 1000:.2f} x {h / 1000:.2f} km; each side must be at least "
                 f"{MIN_SIDE_M / 1000:.1f} km"
@@ -649,6 +656,7 @@ class AreaPlan:
     street_km: float
     unreachable: list[str] = field(default_factory=list)  # streets left out, by name
     warning: str | None = None
+    reached: float = 1.0  # the share of the box's streets (by weight, `_way_km`) that is kept
 
 
 def _kept(ways: Sequence[NetWay], inside, start: set[int]) -> tuple[set[int], dict[int, set[int]]]:
@@ -675,6 +683,24 @@ def _kept(ways: Sequence[NetWay], inside, start: set[int]) -> tuple[set[int], di
     return seen, nodes_of
 
 
+_WEIGHT = {"motorway": 0.0, "trunk": 3.0, "primary": 3.0, "secondary": 3.0, "tertiary": 2.0,
+           "service": 0.2}  # fmt: skip
+
+
+def _way_km(ways: Sequence[NetWay], inside) -> dict[int, float]:
+    """Way id -> its length in the box, km; a main road counts more, a parking lane less."""
+    out = {}
+    for w in ways:
+        if way_kind(w.tags) not in ("road", "ring"):
+            continue
+        xy = np.asarray(w.xz) * np.array([1.0, -1.0])
+        seg = np.linalg.norm(np.diff(xy, axis=0), axis=1)
+        cls = w.tags.get("highway", "").removesuffix("_link")
+        out[w.id] = float(seg[inside(0.5 * (xy[1:] + xy[:-1]))].sum()) / 1000.0
+        out[w.id] *= _WEIGHT.get(cls, 1.0)
+    return out
+
+
 def _own_ends(spine: Spine, ways: list[Way], proj: LocalProjection) -> tuple[Spine, list[Way]]:
     """Where the spine's ribbon stops inside the box (short of a corner or a dead end), put a
     node there: the rest of that street is then a side road that starts at the ribbon's end."""
@@ -698,6 +724,41 @@ def _own_ends(spine: Spine, ways: list[Way], proj: LocalProjection) -> tuple[Spi
         part = (xy, (*passed[:-1], new))
         spine = replace(spine, **{"before" if k == 0 else "after": part})
     return spine, ways
+
+
+def plan_grown_area(spec: AreaSpec, *, grow_m: float = GROW_M, **kw) -> AreaPlan:
+    """`plan_area`, with the box made bigger (by up to `grow_m`, in steps) when no street in it
+    can hold the start line and pits, or when that street does not lead to the main roads: any
+    place on the map gives a track of that place."""
+    best: tuple[AreaPlan, float] | None = None
+    error: AreaTooSmall | None = None
+    w, h = spec.size_m
+    for grown in np.arange(0.0, grow_m + 1.0, GROW_STEP_M):
+        if grown and (w + grown) * (h + grown) / 1e6 > MAX_AREA_KM2:
+            break
+        lat = grown / 2.0 / M_PER_DEG
+        dlon = lat / max(math.cos(math.radians(spec.centre[0])), 0.1)
+        box = AreaSpec(spec.south - lat, spec.west - dlon, spec.north + lat, spec.east + dlon)
+        try:
+            plan = plan_area(box if grown else spec, **kw)
+        except AreaTooSmall as e:
+            error = error or e
+            continue
+        if best is None or plan.reached > best[0].reached + 0.1:
+            best = plan, float(grown)
+        if plan.reached >= REACH_SHARE:
+            break
+    if best is None:
+        raise error or AreaTooSmall("this area is too small")
+    plan, grown = best
+    if grown:
+        why = "The main roads of the area you chose do not meet inside it"
+        if error:
+            why = "No street in the area you chose was long enough for the start line and pits"
+        w, h = plan.spec.size_m
+        note = f"{why}, so it was made bigger: {w / 1000:.1f} x {h / 1000:.1f} km."
+        plan = replace(plan, warning=" ".join(x for x in (note, plan.warning) if x))
+    return plan
 
 
 def plan_area(
@@ -735,13 +796,26 @@ def plan_area(
         ways.append(NetWay(w.id, w.nodes, xy * np.array([1.0, -1.0]), w.tags))
     chains = area_chains(ways)
     if not any(inside(c.xy).any() for c in chains):
-        raise AreaError("there are no public streets in this area")
+        raise AreaTooSmall("there are no public streets in this area")
     spines = find_spines(chains, strokes(chains), inside, behind_m)
     if not spines:
-        raise AreaError(
+        raise AreaTooSmall(
             "this area has no straight-on two-way street long enough for the start line and "
             f"pits (about {SPINE_MIN_M:.0f} m); move it or make it bigger"
         )
+    # Only from a street that leads to (nearly) all the streets there are: the box may hold a
+    # crescent of its own beside the main road, and what cannot be reached is left out.
+    km_of = _way_km(ways, inside)
+    reach: dict[int, float] = {}  # by the smallest way id of what is reached from it
+    share = []
+    for sp in spines:
+        known = next((k for k in reach if k in set(sp.path)), None)
+        got = _kept(ways, inside, set(sp.path))[0] if known is None else None
+        share.append(sum(km_of.get(w, 0.0) for w in got) if got is not None else reach[known])
+        if got is not None:
+            reach.update({n: share[-1] for w in ways if w.id in got for n in w.nodes})
+    spines = [sp for sp, km in zip(spines, share, strict=True) if km >= 0.8 * max(share)]
+    reached = max(share) / max(sum(km_of.values()), 1e-9)
     # The best street that a lap can use; without any lap, simply the best street.
     laps = ((sp, find_loop(chains, inside, sp, behind_m)) for sp in spines[:8])
     spine, _ = next((x for x in laps if x[1]), (spines[0], None))
@@ -782,5 +856,5 @@ def plan_area(
         spec, data, route, (beyond(spine.before), beyond(spine.after)), spine.run_up_m,
         spine.run_off_m, spine.name,
         np.array([where[n] for n in nodes]) if nodes else None, nodes, km,
-        sorted(lost), warning,
+        sorted(lost), warning, reached,
     )  # fmt: skip

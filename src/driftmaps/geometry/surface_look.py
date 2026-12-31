@@ -683,7 +683,7 @@ class SurfaceLook:
             tu, tv = TILE_M["curb"]
             mesh = self.curb.apply(mesh, tu, tv, snap=(0.0, 0.30, 0.63))
             return [replace(piece, material="curb", texture="curb", mesh=mesh)]
-        if name.startswith("1ROAD_sw_net") and self.curb is not None:
+        if name.startswith(("1ROAD_sw_net", "1ROAD_fr_net")) and self.curb is not None:
             t = TILE_M["walk"]
             return [replace(piece, material="walk", texture="walk",
                             mesh=self.curb.apply(mesh, t, t))]  # fmt: skip

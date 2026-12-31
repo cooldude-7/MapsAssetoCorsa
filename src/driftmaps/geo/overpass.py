@@ -33,6 +33,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -98,6 +99,10 @@ RATE_LIMIT_PAUSE_S = 30.0
 RACE_MIRRORS = 3  # mirrors raced per pass; the first good answer wins
 # ASSUMED: a healthy mirror answers a small query in a few seconds; only then is the next asked.
 RACE_STAGGER_S = 3.0
+
+
+# A stub this long, this near another road's line: two 6 m wide lanes there are one pavement.
+STUB_LEAST_M, STUB_MOST_M, STUB_BESIDE_M = 15.0, 45.0, 7.0
 
 
 class OverpassError(RuntimeError):
@@ -600,8 +605,12 @@ def paved_within(ways: Sequence[Way], known, proj) -> tuple[Way, ...]:
     """`ways` with stale surfaces corrected: subdivision streets are often mapped while they are
     built and stay tagged `surface=unpaved` for years. In a dense street grid (within
     TOWN_REACH_M) a named residential street is asphalt, unless the tag names what else it is
-    (gravel, dirt). `known`: the polygon the ways were fetched for, in `proj`'s metres."""
+    (gravel, dirt). `known`: the polygon the ways were fetched for, in `proj`'s metres.
+    Without the stubs that are no road of their own (`_doubled_stubs`)."""
     import shapely
+
+    gone = _doubled_stubs(ways, proj)
+    ways = [w for w in ways if w.id not in gone]
 
     def stale(w: Way) -> bool:
         t = w.tags
@@ -624,3 +633,30 @@ def paved_within(ways: Sequence[Way], known, proj) -> tuple[Way, ...]:
                 w = replace(w, tags={**w.tags, "surface": "asphalt"})
         out.append(w)
     return tuple(out)
+
+
+def _doubled_stubs(ways: Sequence[Way], proj) -> set[int]:
+    """Ids of the short unnamed service roads that lead nowhere, beside another road all the way:
+    the ramp down to a garage under a building. Built, it is a notch in that road's edge."""
+    import shapely
+
+    uses = Counter(n for w in ways for n in {*w.nodes})
+    line = {w.id: shapely.LineString(proj.to_xy(w.lonlat)) for w in ways if len(w.lonlat) >= 2}
+    out: set[int] = set()
+    for w in ways:
+        if w.tags.get("highway") != "service" or {"name", "service"} & {*w.tags}:
+            continue
+        if w.id not in line:
+            continue
+        lone = [uses[w.nodes[0]] == 1, uses[w.nodes[-1]] == 1]
+        own = line[w.id]
+        if sum(lone) != 1 or not STUB_LEAST_M < own.length < STUB_MOST_M:
+            continue
+        others = [g for k, g in line.items() if k != w.id and k not in out]
+        near = shapely.dwithin(others, own, STUB_BESIDE_M)
+        if near.any():
+            road = shapely.union_all(np.array(others)[near]).buffer(STUB_BESIDE_M)
+            end = shapely.Point(own.coords[0 if lone[0] else -1])
+            if road.covers(end) and road.intersection(own).length > 0.8 * own.length:
+                out.add(w.id)
+    return out

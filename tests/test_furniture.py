@@ -25,6 +25,7 @@ from driftmaps.geo.street_features import OsmLine, OsmNode, StreetFeatures
 from driftmaps.geometry import furniture as fu
 from driftmaps.geometry.area_furniture import _without_lines
 from driftmaps.geometry.clearance import CLEARANCE_M, DrivableSurface, clear_items
+from driftmaps.geometry.lanes import WayLanes, road_lanes
 from driftmaps.geometry.primitives import merge
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.roundabouts import Roundabout
@@ -536,6 +537,22 @@ def test_two_rule_signs_squeezed_onto_one_spot_leave_one():
     res = clear_items([a, far], surface, ground, plate_width=lambda k: 0.75, sign_gap_m=2.0,
                       pole_edge_m=fu.POLE_EDGE_M)  # fmt: skip
     assert len(res.items) == 2
+
+
+def test_a_photographed_arrow_lies_in_its_own_lane():
+    """Its position is metres off: a turn arrow goes to the outer lane on its side."""
+    n = len(STRAIGHT.s)
+    lanes = road_lanes(np.full(n, 7.0), [WayLanes(4, 0)] * n)  # one way, 3.5 m lanes
+    ahead = "marking--discrete--arrow--"
+    mly = [_feature("a", ahead + "left--g1", 200, -1.0), _feature("b", ahead + "right--g1", 250, 0),
+           _feature("c", ahead + "straight--g1", 300, -2.2)]  # fmt: skip
+    wide = RoadModel(STRAIGHT.s, STRAIGHT.centre, 7.0, 1.0, True, False)
+    plan = fu.plan_furniture(wide, PROJ, CROSSING, ground, s_range=(0.0, 1000.0), way_id=WAY_ID,
+                             lanes=lanes, mapillary=mly)  # fmt: skip
+    got = {m.kind: (m.l0 + m.l1) / 2 for m in plan.markings if m.source == "mapillary"}
+    assert got["arrow:left"] == pytest.approx(5.25)
+    assert got["arrow:right"] == pytest.approx(-5.25)
+    assert got["arrow:straight"] == pytest.approx(1.75)
 
 
 def test_a_photographed_stop_line_is_not_painted_beside_the_planned_one():

@@ -10,30 +10,32 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 
 ## What's new in this version
 
-**The maps**
+**Real water**
 
-- **Stores look like stores.** Flat roofs, glass fronts facing the parking lot, and each shop's name on a plain sign. Before, many
-  were drawn as brick houses, and in free roam whole plazas were only a flat photo on the ground.
-- **Long drives aren't empty any more.** Every route used to get the same number of buildings, so a long one ran out. Now a
-  longer road gets more.
-- **Downtown main streets** have shops at street level with their names, also under apartments and offices. Corner
-  shops face both streets. Gas stations have a canopy with pumps under it.
-- **Parking lots are alive.** Parked cars where the aerial photo shows cars, better lined up stalls, light poles and grass islands.
-- **Oakville's side streets** have their black lantern street lights, green hydro boxes and fire hydrants.
-- **The sidewalk carries on across a bridge**, and the hole at the bridge's corner is closed.
-- Fixed: some roads could stop a build with an error.
+- **The lake, rivers, creeks and ponds are water**, with rock, sand, walls or grass along the shore. Bridges over water are open
+  underneath.
+- **Harbours** have docks, boats in the water and on shore, breakwaters and lighthouses. Where each boat is moored is partly a guess.
 
-**The app**
+**Downtown and plazas**
 
-- **It says how long a map still takes.**
-- **Continue this map:** a build that was stopped or cut off goes on without downloading everything again.
-- **Finding the road can't hang any more.** It gives up after 40 seconds and offers to try again.
-- **Closing the window during a build** asks first.
+- **Main streets are paved from the curb to the shop doors.** There used to be a grass strip. Street trees stand in openings.
+- **Plazas have real entrances** you can drive into, with paved lanes, planted islands, painted arrows, drive-throughs,
+  accessible stalls and a sign with the shops' names. Gas stations have a price sign (the prices are made up).
+- **Buildings that vanished** because their outline touched the road are back.
 
-**Build your maps again** to get the new look; maps you already have stay as they are. Files from the big Oakville and
-Burlington download are kept and used.
+**Everywhere**
 
-**Also new since 0.9.2:** intersections follow Ontario's rules, road lines are whole, and fences join a house or another fence.
+- **Parks:** footpaths, squares, flower beds, swimming pools, and golf courses with greens, fairways and sand.
+- **Railways** with level crossings, plus water towers, hydro towers, cemeteries, benches and bins, where the map has them.
+- **Roads:** more turn lanes are found, roads lie closer to where the aerial photo shows them, and traffic lights hang over
+  their own lanes.
+- **Free roam works in more places.** An area whose main roads don't meet inside it, or with no street long enough for the
+  start line, is made bigger instead of refused or left almost empty. The app tells you when it does that.
+
+**Good to know**
+
+- **Build your maps again** to get all this; maps you already have stay as they are.
+- Railway tracks still disappear under the sidewalk at some crossings.
 
 ---
 
