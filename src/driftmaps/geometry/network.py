@@ -1854,6 +1854,8 @@ def build_network(
         [*carriage, *(j.fillets for j in junctions), *(p.pavement for p in rb_parts), box_fill]
     )
     slits = _slits(net.intersections, paved_raw, asphalt_q[~hidden_seg], islands_all)
+    slits = _union([slits, _beside_islands(_union([paved_raw, slits]), islands_all,
+                                           asphalt_q[~hidden_seg])])  # fmt: skip
     box_fill, paved_raw = _union([box_fill, slits]), _union([paved_raw, slits])
     cover = _union([paved_raw, islands_all])
     if not route_cut.is_empty:  # (over the edge: the route's own curb ends there)
@@ -2672,6 +2674,7 @@ def _clean(g: shapely.Geometry) -> shapely.Geometry:
 LEAST_MOVE_M = 0.05  # a strip of road this narrow is rounding; dropping wider ones leaves steps
 SLIT_M = 0.2  # a gap this narrow between two pieces of an intersection's road is none
 SLIT_NEAR_M = 45.0
+STRIP_M, STRIP_ALONG = 1.4, 0.25
 
 
 def _slits(
@@ -2691,6 +2694,26 @@ def _slits(
         if not gap.is_empty:  # (a hair wider: it has to meet both sides)
             gap = gap.buffer(0.005, quad_segs=1).difference(islands)
             out += _polygons(gap.intersection(disc.buffer(-1.0)), 0.0)
+    return _union(out)
+
+
+def _beside_islands(paved, islands, route_quads: np.ndarray) -> shapely.Geometry:
+    """The narrow strips of nothing between an island as scanned and a road that was drawn round
+    a smaller or larger one: the road goes up to the island's curb."""
+    out = []
+    for p in _polygons(islands, 0.05):
+        area = p.buffer(8.0)
+        near = route_quads[shapely.intersects(route_quads, area)]
+        raw = _union([paved.intersection(area), *near, p])
+        whole = raw.buffer(0.05).buffer(-0.05)
+        ends = whole.difference(raw).intersection(p.buffer(0.3))  # (where a strip runs out)
+        out.append(ends.buffer(0.005, quad_segs=1).difference(p))
+        for q in _polygons(whole, 0.0):
+            for r in q.interiors:
+                gap = shapely.Polygon(r)
+                along = r.intersection(p.buffer(0.1)).length
+                if along > STRIP_ALONG * r.length and gap.buffer(-0.5 * STRIP_M).is_empty:
+                    out.append(gap.buffer(0.06, quad_segs=1).difference(p))
     return _union(out)
 
 

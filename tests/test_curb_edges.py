@@ -109,3 +109,18 @@ def test_a_curb_that_swings_to_and_fro_is_found_and_corners_and_bays_are_not():
     far = np.stack([x, -5 + 0.35 * np.sin(2 * np.pi * x / 12.0)], axis=1)
     wavy = shapely.Polygon([*far, (80, 5), (-80, 5)])
     assert wobbles(np.asarray(wavy.exterior.coords))
+
+
+def test_no_strip_of_nothing_is_left_round_an_island():
+    """A bulb's road was drawn round a circle, the island that stands there is a drop: thin
+    crescents between them are road. A lawn between two roads stays, and so does a wide gap."""
+    from driftmaps.geometry.network import _beside_islands
+
+    ring = shapely.Point(0, 0).buffer(13.0).difference(shapely.Point(0, 0).buffer(6.0))
+    drop = shapely.affinity.scale(shapely.Point(0, 0).buffer(6.0), 0.85, 1.0)
+    none = np.zeros(0, object)
+    whole = shapely.union_all([ring, drop, _beside_islands(ring, drop, none)])
+    assert shapely.Point(0, 0).buffer(12.9).difference(whole).area < 0.05
+    assert _beside_islands(ring, drop, none).intersection(drop).area < 0.05
+    small = shapely.Point(0, 0).buffer(3.0)
+    assert _beside_islands(ring, small, none).is_empty
