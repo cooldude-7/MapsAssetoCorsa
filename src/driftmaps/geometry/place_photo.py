@@ -433,8 +433,25 @@ def striped(aerial, band: shapely.Geometry, res: float = 0.15) -> bool:
 # What is painted and planted in a parking lot (Ontario 2023 orthophoto, 8 cm pixels: the
 # symbols, hatching and planted islands show clearly).
 PLANTED_M2 = 6.0
+GREEN_SHARE = 0.35  # of an island that is lawn, not mulch
 PAINT_RES_M = 0.15
 CAR_LIKE_M2 = 14.0
+MULCH_NDVI = 0.06  # brown and over this: planted, at least MULCH_OVER over the pavement
+MULCH_OVER = 0.027
+MULCH_MOST_M2 = 200.0  # a larger brown area is pavement or bare ground
+
+
+def _mulch_ndvi(aerial, ground: shapely.Geometry) -> float:
+    """From which NDVI on brown is planted here: the pavement around `ground` reads 0.03 in one
+    photo and 0.07 in the next, as much as mulch does in the first."""
+    p = patch(aerial, shapely.box(*ground.bounds).buffer(10.0, join_style="mitre"), 0.0, 0.8)
+    if p is None:
+        return MULCH_NDVI
+    ndvi, _, lum = _bands(p.px)[4:]
+    pave = (ndvi < 0.15) & (lum > 0.3) & (lum < 0.75)
+    if pave.sum() < 50:
+        return MULCH_NDVI
+    return max(MULCH_NDVI, float(np.median(ndvi[pave])) + MULCH_OVER)
 
 
 def planted(aerial, ground: shapely.Geometry, res: float = 0.25) -> list[tuple]:
@@ -445,7 +462,8 @@ def planted(aerial, ground: shapely.Geometry, res: float = 0.25) -> list[tuple]:
     if p is None:
         return []
     r, _, b, _, ndvi, red, lum = _bands(p.px)
-    m = (r - b > 8.0) & (ndvi > 0.06) & (lum < 0.62) & p.inside(ground)
+    brown = _mulch_ndvi(aerial, ground)
+    m = (r - b > 8.0) & (ndvi > brown) & (lum < 0.62) & p.inside(ground)
     k = max(1, int(round(0.5 / p.res)))
     m = ndimage.binary_closing(m, iterations=k)
     m = ndimage.binary_fill_holes(ndimage.binary_opening(m, iterations=k))
@@ -462,6 +480,8 @@ def planted(aerial, ground: shapely.Geometry, res: float = 0.25) -> list[tuple]:
         # rounded like a curb, without the pixels' steps
         poly = poly.buffer(0.6).buffer(-1.1).buffer(0.6).simplify(0.18)
         green = float((ndvi[sl][blob] > 0.18).mean())
+        if area > MULCH_MOST_M2 and green <= GREEN_SHARE:
+            continue
         out += [(q, green) for q in shapely.get_parts(poly)
                 if q.geom_type == "Polygon" and q.area >= PLANTED_M2]  # fmt: skip
     return out
@@ -476,7 +496,8 @@ def green_share(aerial, geom: shapely.Geometry) -> float | None:
     inside = p.inside(geom)
     if inside.sum() < 10:
         return None
-    return float(((ndvi > 0.2) | ((ndvi > 0.06) & (r - b > 8.0)))[inside].mean())
+    brown = _mulch_ndvi(aerial, geom)
+    return float(((ndvi > 0.2) | ((ndvi > brown) & (r - b > 8.0)))[inside].mean())
 
 
 @dataclass

@@ -232,6 +232,20 @@ def test_the_photo_shows_islands_symbols_and_bars():
     assert photo.paint_seen(None, lot).yellow == []
 
 
+def test_pavement_is_not_mulch_where_a_photo_reads_all_ground_warmer():
+    class Warm(LotPhoto):
+        def square(self, x0, z0, size, px):
+            out = super().square(x0, z0, size, px)
+            out[..., 2] -= 10.0
+            out[..., 3] *= 1.36  # more infrared from everything
+            return out
+
+    lot = shapely.box(0, 0, 60, 60)
+    beds = [g for g, _ in photo.planted(Warm(), lot)]
+    assert sum(g.area for g in beds) < 60.0
+    assert any(g.intersects(LotPhoto.THINGS[0][0]) for g in beds)
+
+
 def _network(bare=None):
     """A curbed street along X and a service road off it at x = 100."""
     n = 201

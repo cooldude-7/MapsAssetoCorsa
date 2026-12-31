@@ -905,7 +905,8 @@ class _Planner:
                 continue
             for q in _polys(g.difference(self.keep)):
                 if q.area >= photo.PLANTED_M2:
-                    self.island(shapely.Polygon(q.exterior), "grass" if green > 0.35 else "mulch")
+                    self.island(shapely.Polygon(q.exterior),
+                                "grass" if green > photo.GREEN_SHARE else "mulch")  # fmt: skip
                     self.out.built["parking:planted"] += 1
                     out.append(q)
         self.beds += out
