@@ -1,0 +1,153 @@
+"""Curbs drawn onto the edge the photo shows (`geometry.outline_photo`), and crosswalks as they
+are: leaning, of red brick, or in rainbow colours over a turn lane."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import shapely
+
+from driftmaps.geometry import intersections as ix
+from driftmaps.geometry import lane_walks
+from driftmaps.geometry import outline_photo as op
+from driftmaps.geometry.network import _photo_outline
+from driftmaps.geometry.photo_road import read_brick, read_mouth
+
+GREY, OLD, LAWN = (112.0, 111.0, 108.0), (150.0, 147.0, 140.0), (92.0, 104.0, 70.0)
+WALK, RED = (178.0, 172.0, 160.0), (152.0, 118.0, 104.0)
+# As it really is: curb and gutter reach 0.55 m past the asphalt; the stem was never repaved.
+REAL = shapely.box(-70, -5, 70, 5).union(shapely.box(-4, 0, 4, 70))
+REAL = REAL.buffer(9.0).buffer(-9.0)
+
+
+def photo(xz):
+    rng = np.random.default_rng(3)
+    x, z = np.asarray(xz, float).T
+    out = np.full((len(x), 4), 120.0)
+    edge = REAL.buffer(0.55)
+    out[:, :3] = LAWN
+    beside = shapely.contains_xy(edge.buffer(1.6), x, z) & (z < 0)
+    out[beside, :3] = WALK  # a sidewalk right at the curb on the far side
+    road = shapely.contains_xy(edge, x, z)
+    out[road, :3] = GREY
+    out[road & (z > 14), :3] = OLD
+    return out + rng.normal(0, 2.0, out.shape)
+
+
+def built():
+    """The arms 1.5 m too narrow on one side, 1.2 m too wide on the other."""
+    return shapely.box(-70, -6.2, 70, 3.5).union(shapely.box(-4, 0, 4, 70)).buffer(6).buffer(-6)
+
+
+def off(got, of=REAL, within=26.0):
+    """The largest distance between two outlines near the middle."""
+    disc = shapely.Point(0, 0).buffer(within)
+    a, b = got.boundary.intersection(disc), of.boundary
+    return max(shapely.distance(shapely.points(p), b)
+               for p in shapely.get_coordinates(shapely.segmentize(a, 0.5)))  # fmt: skip
+
+
+def test_the_outline_moves_onto_the_real_curb():
+    assert off(built()) > 1.0
+    edges = op.read_edges(photo, built(), (0, 0), 0.55)
+    more, less = op.redrawn(built(), edges)
+    assert more.geom_type in ("Polygon", "MultiPolygon") and more.area > 20
+    got = built().union(more).difference(less).buffer(0.05).buffer(-0.05)  # (`_slits`)
+    assert off(got) < 0.6
+
+
+def test_without_a_photo_nothing_moves():
+    assert op.read_edges(lambda q: np.full((len(q), 4), np.nan), built(), (0, 0), 0.55) == []
+
+
+def test_the_build_step_adds_cuts_and_reports_what_the_route_has_too_much():
+    route = np.array([shapely.box(a, -6.2, a + 2, 3.5) for a in range(-70, 70, 2)], object)
+    stem = shapely.box(-4, 0, 4, 70)
+    j = SimpleNamespace(node=1, xz=(0.0, 0.0),
+                        fillets=built().difference(shapely.union_all([stem, *route])))  # fmt: skip
+    leg = ix.Leg(np.array([0.0, 1.0]), "residential", "side", 0, poly=stem)
+    x = ix.Intersection((1,), [ix.Arm([leg])], "signal")
+    side = SimpleNamespace(paved=True)
+    carriage = [stem]
+    cut = _photo_outline([x], [j], {1}, [side], carriage, route, photo)
+    whole = shapely.union_all([carriage[0], j.fillets, *route]).difference(cut)
+    assert off(whole.buffer(0.05).buffer(-0.05)) < 0.6
+    assert cut.area > 30 and cut.bounds[3] < -4.0
+    # A rural junction has no curb to move.
+    assert _photo_outline([x], [j], set(), [side], carriage, route, photo).is_empty
+
+
+def strip(paint, rows=380, cols=130):
+    rng = np.random.default_rng(4)
+    r, c = np.meshgrid(np.arange(rows), np.arange(cols), indexing="ij")
+    px = np.empty((rows, cols, 4))
+    px[..., :3], px[..., 3] = GREY, 120.0
+    paint(px, r, c - (cols - 1) / 2)
+    return np.clip(px + rng.normal(0, 3.0, px.shape), 0, 255)
+
+
+def test_a_crosswalk_of_red_brick_and_its_angle():
+    def paint(px, r, c):
+        px[np.abs(r - 150 - 0.3 * c) < 14, :3] = RED
+
+    got = read_brick(strip(paint))
+    assert got.score > ix.BRICK_SURE and got.parts > ix.BRICK_PARTS
+    assert got.row == pytest.approx(150, abs=4) and got.slope == pytest.approx(0.3, abs=0.051)
+    bare = read_brick(strip(lambda px, r, c: None))
+    assert bare is None or bare.score < ix.BRICK_SURE
+
+
+@pytest.mark.parametrize("lean", [0.0, 0.12])
+@pytest.mark.parametrize("kind", ["ladder", "lines"])
+def test_a_white_crosswalk_and_its_angle(kind, lean):
+    def paint(px, r, c):
+        at = r - 90 - lean * c
+        on = (np.abs(np.abs(at) - 15) < 1.2) | ((np.abs(at) < 15) & (c % 12 < 6)
+                                               if kind == "ladder" else False)
+        px[on, :3] = (222, 221, 216)
+
+    got = read_mouth(strip(paint, 320))
+    assert got.kind == kind and got.at == pytest.approx(9.0, abs=0.35)
+    assert got.lean == pytest.approx(lean, abs=0.03)
+
+
+def test_faint_brick_counts_next_to_two_sure_ones():
+    def mouth(score):
+        brick = SimpleNamespace(row=9.0, slope=0.1, score=score, parts=0.8)
+        return SimpleNamespace(kind=None, at=None, lean=0.0, clear=True, likely_clear=True,
+                               brick=brick)  # fmt: skip
+
+    arm = SimpleNamespace(clear_t=8.0)
+    for scores, want in (((0.04, 0.03, 0.008), 3), ((0.04, 0.008, 0.008), 1), ((0.01,), 0)):
+        reads = [mouth(v) for v in scores]
+        ix._brick_walks([(arm, r) for r in reads])
+        assert sum(r.kind == "brick" for r in reads) == want
+
+
+STRIPES = [(196, 90, 80), (214, 150, 90), (200, 180, 110), (110, 140, 110), (100, 112, 140),
+           (110, 98, 130)]  # fmt: skip
+
+
+def lane_photo(xz):
+    out = np.full((len(xz), 4), 120.0)
+    out[:, :3] = GREY
+    for i, colour in enumerate(STRIPES):
+        out[np.floor((np.asarray(xz)[:, 1] - 30.0) / 0.5) == i, :3] = colour
+    return out + np.random.default_rng(5).normal(0, 2.0, out.shape)
+
+
+def test_the_rainbow_over_a_turn_lane():
+    s = np.arange(0, 60.0)
+    lane = SimpleNamespace(highway="primary_link", oneway=1, xz=np.stack([0 * s, s], axis=1),
+                           model=SimpleNamespace(half_width=np.full(60, 2.5)))  # fmt: skip
+    street = SimpleNamespace(highway="primary", oneway=0)
+    x = ix.Intersection((1,), [], "signal", centre=np.array([12.0, 30.0]))
+    ((at, arm),) = lane_walks.find([x], [lane, street], lane_photo)
+    assert at is x and arm.crosswalk == "rainbow"
+    assert arm.origin[1] == pytest.approx(31.5, abs=0.3)
+    (band,) = ix.crosswalk_polygons(arm, shapely.box(-2.5, 0, 2.5, 60))
+    assert band.area == pytest.approx(5.0 * arm.crosswalk_wide, rel=0.02)
+    grey = lambda q: np.tile([*GREY, 120.0], (len(q), 1))  # noqa: E731
+    assert lane_walks.find([x], [lane], grey) == []

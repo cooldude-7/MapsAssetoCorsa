@@ -17,6 +17,7 @@ from scipy.ndimage import uniform_filter1d
 from scipy.sparse import diags
 from scipy.sparse.linalg import spsolve
 
+from driftmaps.geometry.clip import only_areas
 from driftmaps.geometry.corner_photo import like_road_here
 
 ALONG_M = 0.5
@@ -141,4 +142,11 @@ def redrawn(
         less += list(strips[size < -0.02])
     grow = shapely.union_all(more).buffer(0.02).buffer(-0.01) if more else shapely.Polygon()
     cut = shapely.union_all(less) if less else shapely.Polygon()
-    return grow.difference(asphalt), cut.difference(grow).intersection(asphalt)
+    # On a millimetre grid: the strips' edges all but coincide with the asphalt's.
+    asphalt, grow, cut = (_flat(g) for g in (asphalt, grow, cut))
+    added, taken = grow.difference(asphalt), cut.difference(grow).intersection(asphalt)
+    return _flat(added), _flat(taken)
+
+
+def _flat(g: shapely.Geometry) -> shapely.Geometry:
+    return only_areas(shapely.set_precision(only_areas(shapely.make_valid(g)), 0.001))

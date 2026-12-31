@@ -68,7 +68,7 @@ from driftmaps.geo.attributes import (
     surface_class,
 )
 from driftmaps.geometry import intersections as ix
-from driftmaps.geometry import median_photo
+from driftmaps.geometry import lane_walks, median_photo
 from driftmaps.geometry.barriers import ScenePiece
 from driftmaps.geometry.clip import only_areas
 from driftmaps.geometry.divided import carriageway_key
@@ -952,6 +952,7 @@ class RoadNetwork:
     # cuts once the driveways are known; the build adds them to the KN5 last).
     urban_bands: dict[str, shapely.Geometry] = field(default_factory=dict, repr=False)
     urban_base: shapely.Geometry = field(default_factory=shapely.Polygon, repr=False)
+    route_cut: shapely.Geometry = field(default_factory=shapely.Polygon)  # curb and grass over it
     route_urban_seg: np.ndarray | None = field(default=None, repr=False)
     urban_pieces: list[ScenePiece] = field(default_factory=list)
 
@@ -1756,9 +1757,13 @@ def build_network(
         _photo_corners(net.intersections, junctions, sides, carriage, asphalt_q[~hidden_seg],
                        photo_roads.pixels)  # fmt: skip
     _even_sides(net.intersections, junctions, sides, carriage, asphalt_q[~hidden_seg])
+    route_cut = shapely.Polygon()
     if photo_roads is not None:
-        _photo_outline(net.intersections, junctions, {j.node for j in curbed_corners}, sides,
-                       carriage, asphalt_q[~hidden_seg], photo_roads.pixels)  # fmt: skip
+        route_cut = _photo_outline(
+            net.intersections, junctions, {j.node for j in curbed_corners}, sides, carriage,
+            asphalt_q[~hidden_seg], photo_roads.pixels)  # fmt: skip
+        for x, own in lane_walks.find(net.intersections, sides, photo_roads.pixels):
+            x.lane_walks.append(own)
     medians, nose_fill = _cut_noses(medians, net.intersections)
     if refuges:
         near = _union([ix.refuge_cut(a) for x in net.intersections for a in x.arms])
@@ -1794,6 +1799,9 @@ def build_network(
     slits = _slits(net.intersections, paved_raw, asphalt_q[~hidden_seg], islands_all)
     box_fill, paved_raw = _union([box_fill, slits]), _union([paved_raw, slits])
     cover = _union([paved_raw, islands_all])
+    if not route_cut.is_empty:  # (over the edge: the route's own curb ends there)
+        cover = _union([cover, route_cut.buffer(0.3)])
+        net.route_cut = route_cut
     near = np.zeros(n_st - 1, bool)
     if not cover.is_empty:
         mids = 0.5 * (route_xz[:-1] + route_xz[1:])
@@ -1909,6 +1917,7 @@ def build_network(
         _open_ends(sides, carriage, {built[i] for i in level if i in built}, by_node, bare,
                    route_kept, {j.node: j.fillets for j in junctions if j.fillets is not None})
         if bare is not None else None,
+        route_cut,
     )  # fmt: skip
     gap = _urban_gap(
         sh_left_q, sh_right_q, removed, near_idx[route_useg[near_idx]],
@@ -2032,6 +2041,14 @@ def build_network(
                 corners = [j.fillets for j in junctions if j.node in x.nodes]
                 pave = _union([*(lg.poly for lg in arm.legs), nose_fill, *corners])
                 stop_paint += _beside(ix.stop_line_polygons(arm, right_hand, pave, painted), other)
+        for arm in x.lane_walks:
+            lane = shapely.Point(arm.origin).buffer(15.0)
+            pave = paved_raw.intersection(lane).difference(islands_all)
+            walk = ix.crosswalk_polygons(arm, pave.difference(laid))
+            if arm.crosswalk in ix.PAVED_WALKS:
+                paved_walks += [(f"walk_{arm.crosswalk}", g, *_walk_axes(arm)) for g in walk]
+            else:
+                stop_paint += walk
         stop_paint += _side_arrows(x, net.photo_arrows)
     if options.stop_bars:
         stop_paint += bay_paint
@@ -2639,6 +2656,8 @@ def _along_walk(mesh: MeshData | None, start, along, across, wide: float) -> Mes
     return compute_tangents(dataclasses.replace(mesh, uvs=uv.astype(np.float32)))
 
 
+ROUTE_CUT_LEAST_M = 0.3  # the route's edge is left where it is this little too far out
+ROUTE_CUT_LIFT_M = 0.012  # the gutter over the route's asphalt
 CURB_BACK_M = 0.55  # gutter and curb, between the asphalt and what the photo shows as the edge
 PHOTO_CORNER_M2 = 1.5  # smaller fills are seams, not corners
 PHOTO_CORNER_KINDS = ("signal", "all_way", "stop", "yield")
@@ -2727,14 +2746,15 @@ def _even_sides(
 def _photo_outline(
     xs: Sequence[Intersection], junctions: Sequence[Junction], curbed: set[int],
     sides: Sequence[SideRoad], carriage: list[shapely.Geometry], route_quads: np.ndarray, pixels,
-) -> None:  # fmt: skip
+) -> shapely.Geometry:  # fmt: skip
     """The curbs of the intersections moved onto the edge the photo shows (`outline_photo`).
-    What is added counts as a corner's; what is taken comes off the side roads and corners
-    (the route's own surface keeps its width). Changes `carriage`, the corner fills and the
-    arms' own polygons."""
+    What is added counts as a corner's; what is taken comes off the side roads and corners.
+    Changes `carriage`, the corner fills and the arms' own polygons. Returns what the route has
+    too much: its surface is one strip and stays, the curb and the grass lie over it."""
     from driftmaps.geometry import outline_photo as op
 
     by_node = {j.node: j for j in junctions}
+    over = []
     for x in xs:
         mine = [by_node[n] for n in x.nodes if n in by_node and by_node[n].fillets is not None]
         if x.kind not in PHOTO_CORNER_KINDS or not mine or not any(j.node in curbed for j in mine):
@@ -2761,9 +2781,13 @@ def _photo_outline(
                 for lg in arm.legs:
                     if lg.poly is not None and lg.kind == "side":
                         lg.poly = _clean(lg.poly.difference(less))
+            thin = 0.5 * ROUTE_CUT_LEAST_M
+            wide = _clean(_union(list(quads))).intersection(less).buffer(-thin).buffer(thin)
+            over += [p for p in _polygons(wide, 0.0) if p.area > 1.0]
         for p in _polygons(more, 0.05):
             j = min(mine, key=lambda j: p.distance(shapely.Point(j.xz)))
             j.fillets = _clean(_union([j.fillets, p]).buffer(0.02).buffer(-0.02))
+    return _union(over)
 
 
 def _cut_noses(
@@ -2858,6 +2882,7 @@ def _urban_section(
     rings: Sequence[shapely.Geometry] = (),
     route_oneway: np.ndarray | None = None,
     open_ends: shapely.Geometry | None = None,
+    route_cut: shapely.Geometry | None = None,
 ) -> tuple[dict[str, shapely.Geometry], shapely.Geometry]:
     """(band polygons, curbed asphalt) of the urban section around the curbed side roads and
     round the route's urban junction mouths (`streetscape.urban_bands`), none past an
@@ -2880,7 +2905,9 @@ def _urban_section(
         if on_urban_route or any(k in uset for k, _ in j.legs):
             parts.append(j.fillets)
     ri = np.flatnonzero(near & ~hidden & route_useg)
-    parts += list(asphalt_q[ri])
+    cut = route_cut is not None and not route_cut.is_empty
+    route = list(asphalt_q[ri])
+    parts += [_union(route).difference(route_cut)] if cut and route else route
     if not parts:
         return {}, shapely.Polygon()
     curbed = _union(parts)
@@ -2905,6 +2932,8 @@ def _urban_section(
         if k
     ]
     exclude = _union([taken, *asphalt_q[wide], *kept])
+    if cut:
+        exclude = exclude.difference(route_cut)
     # The sidewalk does not turn into a street that has no curb: it would end at its shoulder.
     no_walk = []
     reach = float(sts.section_width(sts.SIDEWALK_LOCAL_M)) + 0.5
@@ -3004,6 +3033,14 @@ def urban_section_meshes(
     fn = sts.band_heights(
         net.urban_base, net.height, mouths=mouths, transition_m=CURB_CUT_TRANSITION_M
     )
+    if not net.route_cut.is_empty:  # over the route's asphalt, not in it
+        level, over = fn, net.route_cut.buffer(0.02)
+        shapely.prepare(over)
+
+        def fn(xz):
+            at = np.asarray(xz, np.float64).reshape(-1, 2)
+            return level(at) + ROUTE_CUT_LIFT_M * shapely.intersects_xy(over, at[:, 0], at[:, 1])
+
     # Every band is split along the curb cut's outline and along the end of its transition,
     # so neighbouring bands have the same vertices where the curb starts and ends to drop (one
     # band's straight edge over the other's dip was a hole at the foot of the curb).

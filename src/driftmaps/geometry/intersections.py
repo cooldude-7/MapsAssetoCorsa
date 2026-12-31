@@ -341,6 +341,7 @@ class Intersection:
     kind: str = "none"  # "signal", "all_way", "stop", "yield" or "none"
     centre: np.ndarray = field(default_factory=lambda: np.zeros(2))
     crossings: set[int] = field(default_factory=set)  # OSM crossing nodes its paint stands for
+    lane_walks: list[Arm] = field(default_factory=list)  # crosswalks over its turn lanes
     found: str = ""  # who knew its control: "lidar", "user" or "" (the map, photos, rules)
 
 
@@ -683,11 +684,17 @@ def lay_out(
                     sure = marks[0] if marks and marks[0] else sure
                     at.append(float((p - o) @ axis))
                     x.crossings.add(nid)
+        # (across the road, as `photo_road` was shown it)
+        strip = sorted(float((lg.at(d)[0] + lg.at(d)[2] * h - o) @ side)
+                       for lg, d in zip(arm.legs, ds, strict=True)
+                       for h in (lg.half(d), -lg.half(d)))  # fmt: skip
         kind = "ladder" if arm_rules(arm, x.kind).crosswalk else mapped
         if photo is not None and photo.kind is not None:
             kind, arm.photo = photo.kind, "seen"
         elif none:
             kind, arm.photo = None, "none"
+        elif photo is not None and kind == "ladder" and photo.scores[0] < BARS_SURE_NOT:
+            kind = "lines"  # worn lines are easily missed, bars never are
         if sure == "zebra" and x.kind == "signal":
             sure = "ladder"  # mappers call both styles that; at signals bars have border lines
         # The map names the pattern itself; the photo, where it shows one, knows better.
@@ -700,6 +707,10 @@ def lay_out(
             if arm.photo == "seen":
                 back = BRICK_BACK_M if kind in PAVED_WALKS else 1.0
                 t_far = float(np.clip(photo.at, t_std - back, t_std + 14.0))
+            elif photo is not None and photo.stop is not None:  # right before its stop line
+                back = STOP_LINE_SETBACK_M + (CROSSWALK_LEN_M + STOP_BAR_WIDTH_M) / 2
+                back -= photo.stop_lean * (0.5 - STOP_READ_AT) * (strip[-1] - strip[0])
+                t_far = float(np.clip(photo.stop - back, t_std - 1.5, t_std + 14.0))
             # Where it is mapped, unless the arm is too short for that (it splits just there).
             for t_cw in (t_far, t_std):
                 d_cw = [_station_at(lg, o, axis, t_cw) for lg in arm.legs]
@@ -721,14 +732,11 @@ def lay_out(
                     lat += [float((p + n * h - o) @ side) for h in (lg.half(d), -lg.half(d))]
                 arm.span = (min(lat), max(lat))
                 t_stop = t_cw + CROSSWALK_LEN_M / 2 + STOP_LINE_SETBACK_M + STOP_BAR_WIDTH_M / 2
-                if arm.photo == "seen" and t_cw == t_far:
-                    arm.lean = (photo.lean, sum(arm.span) / 2.0)
-                    arm.stop_lean = arm.lean
+                if photo is not None and t_cw == t_far:
+                    lean = photo.lean if arm.photo == "seen" else photo.stop_lean
+                    arm.lean = arm.stop_lean = (lean, sum(arm.span) / 2.0)
         if photo is not None and photo.stop is not None:  # where the photo has it
-            lat = [float((lg.at(d)[0] + lg.at(d)[2] * h - o) @ side)
-                   for lg, d in zip(arm.legs, ds, strict=True)
-                   for h in (lg.half(d), -lg.half(d))]  # fmt: skip
-            at = min(lat) + STOP_READ_AT * (max(lat) - min(lat))
+            at = strip[0] + STOP_READ_AT * (strip[-1] - strip[0])
             here = arm.stop_lean[0] * (at - arm.stop_lean[1])
             first = arm.clear_t if arm.crosswalk is None else t_stop - STOP_LINE_SETBACK_M
             if first < photo.stop - here < t_stop + STOP_SEEN_M:
@@ -756,6 +764,7 @@ def lay_out(
             arm.crosswalk = known[0]
 
 
+BARS_SURE_NOT = 0.045  # `photo_road.Mouth.scores`: a crosswalk with bars always shows more
 PAVED_WALKS = ("brick", "rainbow")
 BRICK_SURE, BRICK_PARTS = 0.02, 0.5  # of `photo_road.Brick`: no doubt about it ...
 BRICK_FAINT = 0.004  # ... and worn away, where two others at the intersection are of brick
@@ -854,7 +863,7 @@ def corner_ground(x: Intersection) -> shapely.Geometry:
     h = CROSSWALK_LEN_M / 2 + LANDING_M
     out = [_rect(a.origin, a.axis, a.crosswalk_t - h, a.crosswalk_t + h,
                  a.span[0] - LANDING_REACH_M, a.span[1] + LANDING_REACH_M, a.lean)
-           for a in arms]  # fmt: skip
+           for a in [*arms, *x.lane_walks]]  # fmt: skip
     past = [_rect(a.origin, a.axis, a.crosswalk_t + h, a.crosswalk_t + h + 60.0,
                   a.span[0] - 15.0, a.span[1] + 15.0, a.lean) for a in arms]  # fmt: skip
     ground = shapely.union_all(out).difference(shapely.union_all(past))
