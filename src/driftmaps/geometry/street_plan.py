@@ -136,7 +136,7 @@ def street_surface(surface: DrivableSurface, bands: Mapping[str, shapely.Geometr
     (`network.urban_bands`), but posts and street trees stand in the grass behind the curb, as
     the signs do (`surface.signs`: without the route's boulevards)."""
     surface = surface.signs
-    strip = [g for k in ("boulevard", "walk", "path") if (g := bands.get(k)) is not None]
+    strip = [g for k in ("boulevard", "front", "walk", "path") if (g := bands.get(k)) is not None]
     if not strip or all(g.is_empty for g in strip):
         return surface
     out = copy.copy(surface)

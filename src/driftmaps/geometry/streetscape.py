@@ -539,6 +539,9 @@ BANDS: tuple[tuple[str, str, int], ...] = (
     ("walk", "sidewalk", 5),
 )
 PATH_BAND = ("path", "path")  # the asphalt paths beside the roads (name, mesh material)
+# The boulevard where it is paved up to the curb (`geometry.paved_front`): no sidewalk to keep
+# clear, but where a main street's trees, lamps and benches stand.
+FRONT_BAND = ("front", "front")
 
 
 def route_walks(model, section: RouteSection | None, keep=None) -> list[shapely.Geometry]:
@@ -566,6 +569,23 @@ def route_walks(model, section: RouteSection | None, keep=None) -> list[shapely.
             g = footprint_polygon(*(lines if sgn < 0 else lines[::-1]), seg & m)
             if not g.is_empty:
                 out.append(g)
+    return out
+
+
+def route_fronts(model, keep) -> list[shapely.Geometry]:
+    """The route's own boulevards that are paved up to the curb (`keep.front_*`); those of the
+    network are its band "front"."""
+    from driftmaps.geometry.road import footprint_polygon
+
+    out = []
+    lo, hi = (float(section_offsets(SIDEWALK_LOCAL_M)[0][k]) for k in (3, 4))
+    for sgn, side in ((1.0, "left"), (-1.0, "right")):
+        on = getattr(keep, f"front_{side}", None)
+        if on is None or not np.any(on):
+            continue
+        a, b = (model.centre + model.left * (sgn * (model.half_width + d))[:, None]
+                for d in (lo, hi))  # fmt: skip
+        out.append(footprint_polygon(*((b, a) if sgn > 0 else (a, b)), on))
     return out
 
 

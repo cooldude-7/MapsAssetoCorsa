@@ -82,6 +82,7 @@ from driftmaps.geometry.line_tidy import (
     painted_runs,
     tidy_lines,
 )
+from driftmaps.geometry.paved_front import PavedFront
 from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tangents, merge
 from driftmaps.geometry.road import (
     PAINT_LIFT_M,
@@ -103,7 +104,12 @@ from driftmaps.geometry.street_items import (
     StreetItem,
     highway_rank,
 )
-from driftmaps.geometry.streetscape import SIDEWALK_LOCAL_M, section_lift, section_width
+from driftmaps.geometry.streetscape import (
+    SIDEWALK_LOCAL_M,
+    section_lift,
+    section_offsets,
+    section_width,
+)
 from driftmaps.rows import unique_rows
 
 __all__ = [
@@ -731,6 +737,7 @@ MATERIALS: dict[str, tuple[str, str, str, dict]] = {
     "boulevard": ("1GRASS_bv_net", "grass", "grass", {}),
     "sidewalk": ("1ROAD_sw_net", "concrete", "concrete", {}),
     "path": ("1ROAD_pt_net", "road", "asphalt", {}),  # asphalt, for bicycles too
+    "front": ("1ROAD_fr_net", "concrete", "concrete", {}),  # a main street's paved boulevard
     "apron": ("1ROAD_ap_net", "concrete", "concrete", {}),
     "pavers": ("1ROAD_apron", "pavers", "pavers", {}),
     # Vertical faces closing the steps between them (geometry.seams); visual only.
@@ -834,6 +841,9 @@ class RouteMasks:
     # Its grass strip is concrete (`intersections.corner_ground`).
     hard_left: np.ndarray | None = None
     hard_right: np.ndarray | None = None
+    # Paved from the curb to the shops (`paved_front`), the ground behind the walk too.
+    front_left: np.ndarray | None = None
+    front_right: np.ndarray | None = None
 
     @classmethod
     def keep_all(cls, n_seg: int) -> RouteMasks:
@@ -1259,6 +1269,7 @@ def build_network(
     photo_roads: PhotoRoads | None = None,
     route_paint: Sequence[PaintLine] | None = None,
     bare: Callable[[np.ndarray, np.ndarray], bool] | None = None,
+    front: PavedFront | None = None,
 ) -> RoadNetwork:
     """Build the network around the route `model` (see the module docstring).
 
@@ -1277,7 +1288,8 @@ def build_network(
     (`geometry.plazas.bare_sides`)? `fixes`: what the user said of an intersection. `signs_seen`:
     photographed stop and yield signs and traffic lights; `route_lanes`: the route's lane
     layout (`geometry.lanes.RoadLanes`), for its stop lines; `route_paint`: its lines, which a
-    turn lane's line joins (`RoadNetwork.turn_lines`)."""
+    turn lane's line joins (`RoadNetwork.turn_lines`). `front` tells where the boulevard is
+    paved (`geometry.paved_front`)."""
     from driftmaps.geometry import roundabouts as rbm
 
     options = options or NetworkOptions()
@@ -1881,6 +1893,8 @@ def build_network(
             corner = bands["path"].intersection(corners_hard)
             bands["path"] = bands["path"].difference(corners_hard)
             bands["walk"] = _union([bands.get("walk"), *_polygons(corner, MIN_PIECE_M2)])
+    if front is not None:
+        _pave_front(front, bands, model, route_useg & ~hidden_seg, masks)
     net.urban_bands, net.urban_base, net.route_urban_seg = bands, urban_base, route_useg
     net.paved = _union([paved_all, islands_all, *bands.values()])
     net.islands = islands
@@ -1948,7 +1962,7 @@ def build_network(
     route_hard = [q.buffer(0.63) if u else q for q, u in zip(
         asphalt_q[near_idx], route_useg[near_idx], strict=True)]  # fmt: skip
     keep_off = _union([paved_all, shoulder_all, *route_hard,
-                       *(g for k, g in bands.items() if k != "boulevard")])  # fmt: skip
+                       *(g for k, g in bands.items() if k not in ("boulevard", "front"))])
     shapely.prepare(keep_off)
     for x in net.intersections:
         items += _intersection_items(x, sides, right_hand, keep_off, route_urban)
@@ -2653,13 +2667,13 @@ def urban_section_meshes(
         cut = mouths.buffer(CURB_CUT_TRANSITION_M, cap_style="flat", join_style="mitre")
         split_at = mouths
     polys: list[tuple[str, shapely.Polygon]] = []
-    for name, key in [(n, k) for n, k, _ in sts.BANDS] + [sts.PATH_BAND]:
+    for name, key in [(n, k) for n, k, _ in sts.BANDS] + [sts.PATH_BAND, sts.FRONT_BAND]:
         geom = net.urban_bands.get(name)
         if geom is None or geom.is_empty:
             continue
         pieces = [(key, geom)]
         if cut is not None:
-            inside = "apron" if name == "boulevard" else key
+            inside = "apron" if name in ("boulevard", "front") else key
             near = geom.intersection(cut)
             pieces = [
                 (key, geom.difference(cut)),
@@ -2669,12 +2683,43 @@ def urban_section_meshes(
         polys += [(k, poly) for k, g in pieces for poly in _polygons(g, MIN_PIECE_M2)]
     for (k, _), mesh in zip(polys, mesh_polygons(
         [p for _, p in polys], fn, cell_m=options.cell_m, seg_m=sts.BAND_SEG_M,
-        uv_tile_m=[{"sidewalk": 1.5, "path": 4.0}.get(k, 2.0) for k, _ in polys],
+        uv_tile_m=[{"sidewalk": 1.5, "front": 1.5, "path": 4.0}.get(k, 2.0) for k, _ in polys],
     ), strict=True):  # fmt: skip
         if mesh is not None:
             batch.add(k, mesh)
             meshes.append(mesh)
     return batch.pieces(), meshes
+
+
+def _pave_front(
+    front: PavedFront, bands: dict[str, shapely.Geometry], model: RoadModel, useg: np.ndarray,
+    masks: RouteMasks,
+) -> None:  # fmt: skip
+    """Moves the paved part of the boulevard into a band of its own ("front") and marks the
+    route's stretches."""
+    from driftmaps.geometry.road import footprint_polygon
+
+    xz, left = model.centre[:, [0, 2]], model.left[:, [0, 2]]
+    offs = section_offsets(SIDEWALK_LOCAL_M)[0]
+    strips = [bands.get("boulevard", shapely.Polygon())]
+    if useg.any():
+        for sign in (1.0, -1.0):
+            a, b = (model.centre + sign * model.left * (model.half_width + offs[k])[:, None]
+                    for k in (3, 4))  # fmt: skip
+            strips.append(footprint_polygon(*((b, a) if sign > 0 else (a, b)), useg))
+    area = front.area(strips)
+    if area.is_empty:
+        return
+    shapely.prepare(area)
+    for name, sign in (("front_left", 1.0), ("front_right", -1.0)):
+        at = xz + sign * left * (model.half_width + BOULEVARD_MID_M)[:, None]
+        at = 0.5 * (at[:-1] + at[1:])
+        setattr(masks, name, useg & shapely.contains_xy(area, at[:, 0], at[:, 1]))
+    grass = strips[0]
+    paved = [p for p in _polygons(grass.intersection(area), MIN_PIECE_M2)]
+    if paved:
+        bands["front"] = _union(paved)
+        bands["boulevard"] = grass.difference(bands["front"])
 
 
 def _seg_mask(idx: np.ndarray, n: int) -> np.ndarray:

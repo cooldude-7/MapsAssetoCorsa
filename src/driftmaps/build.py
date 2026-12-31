@@ -216,6 +216,7 @@ from driftmaps.geo.mapillary import (
     resolve_token,
     take_revoked_notice,
 )
+from driftmaps.geo.open_ground import OpenGround, Thing, fetch_open_ground, fetch_things
 from driftmaps.geo.overpass import (
     OSM_ATTRIBUTION,
     NetworkData,
@@ -246,6 +247,7 @@ from driftmaps.geometry.aerial_ground import (
     AerialOptions,
     DrapePlan,
     EdgeFix,
+    classify,
     detail_textures,
     fix_route,
     plan_drape,
@@ -342,6 +344,16 @@ from driftmaps.geometry.network import (
 from driftmaps.geometry.network import (
     MATERIALS as NETWORK_MATERIALS,
 )
+from driftmaps.geometry.open_ground import (
+    GroundContext,
+    OpenGroundBuild,
+    add_open_ground,
+    plan_open_ground,
+    stand_things,
+    tree_pits,
+)
+from driftmaps.geometry.open_ground import summary as open_ground_summary
+from driftmaps.geometry.paved_front import PavedFront
 from driftmaps.geometry.places import (  # recognized places
     DRIVABLE_REACH_M,
     PlaceContext,
@@ -386,6 +398,7 @@ from driftmaps.geometry.streetscape import (
     RouteSection,
     SidewalkIndex,
     UrbanContext,
+    route_fronts,
     route_walks,
     sidewalk_width,
     walk_area,
@@ -625,6 +638,10 @@ class BuildOptions:
     osm_water: OsmWater | None = None  # hook: the water map data (geo.water)
     osm_waterfront: tuple[ShoreFeature, ...] | None = None  # hook: piers, marinas (geo.waterfront)
     osm_places: Places | None = None
+    # Paths, squares, golf courses and pools (geometry.open_ground), with `places`.
+    # `osm_ground`: the OSM data (None: fetched, failing soft).
+    osm_ground: OpenGround | None = None
+    osm_things: Sequence[Thing] | None = None  # benches, bins, picnic tables
     # Fences, long grass, wood edges, tree lines and boxes beside the road
     # (geometry.roadside). `roadside_osm`: the OSM data (None: fetched, failing soft).
     roadside: bool = True
@@ -783,6 +800,8 @@ class BuildResult:
             if marks:  # railways, towers ... (geometry.landmarks)
                 got = ", ".join(f"{k} {v}" for k, v in marks.items() if k != "seconds")
                 lines.append(f"marks    {got}; {marks.get('seconds', 0)} s")
+            if sc.get("open_ground"):
+                lines.append(open_ground_summary(sc["open_ground"]))
             if sc.get("roadside"):  # geometry.roadside
                 lines.append(roadside_summary(sc["roadside"]))
             if sc.get("models"):  # detailed models (geometry.detail)
@@ -1605,6 +1624,7 @@ _URBAN_MESHES = (
     ("boulevard", "1GRASS_blvd_c", "grass"),
     ("sidewalk", "1ROAD_walk_c", "walk"),
     ("path", "1ROAD_path_c", "road"),
+    ("front", "1ROAD_front_c", "walk"),
     ("apron", "1ROAD_apron_c", "concrete_flat"),
 )
 _NETWORK_PREFIXES = tuple(sorted({prefix for prefix, *_ in NETWORK_MATERIALS.values()}))
@@ -1882,6 +1902,12 @@ def _assemble_kn5(
                 _add_split(scene, mesh, name, material, counts, key, **flags)
 
             add_places(scene, scenery.places, ext, add)
+        if scenery.open_ground is not None:  # paths, golf, pools (geometry.open_ground)
+
+            def add_ground(mesh, name, material, key, **flags):
+                _add_split(scene, mesh, name, material, counts, key, **flags)
+
+            add_open_ground(scene, scenery.open_ground, ext, add_ground)
         if scenery.details is not None:  # detailed models (geometry.detail)
 
             def add_model(mesh, name, material, key, **flags):
@@ -1978,6 +2004,7 @@ class _Scenery:
     lidar: dict[str, object] = field(default_factory=dict)  # lidar detail stats
     places: PlacesBuild | None = field(default=None, repr=False)  # recognized places
     water: WaterPlan = field(default_factory=WaterPlan, repr=False)  # geometry.water
+    open_ground: OpenGroundBuild | None = field(default=None, repr=False)  # paths, golf, pools
     look: SurfaceLook | None = field(default=None, repr=False)  # geometry.surface_look
     details: DetailScene | None = field(default=None, repr=False)  # detailed models
     wall_px: int = 1024  # the houses' texture (driftmaps.detail)
@@ -2371,6 +2398,7 @@ def _network(
     photo_roads: PhotoRoads | None = None,
     lights: SignalArms | None = None,
     bare: Callable | None = None,
+    front: PavedFront | None = None,
 ) -> RoadNetwork:
     """Side roads, junctions and roundabouts around the route (`geometry.network`)."""
     proj = geo.projection
@@ -2435,6 +2463,7 @@ def _network(
         route_urban=geo.section.urban if geo.section is not None else None,
         walks=walks,
         width_fix=width_fix,
+        front=front,
         signs_seen=seen,
         lights=lights,
         fixes=[
@@ -2569,12 +2598,13 @@ def _lawn_zone(geo: TrackGeometry, net: RoadNetwork | None) -> shapely.Geometry:
             quads = shapely.polygons(np.stack([a[:-1], a[1:], b[1:], b[:-1]], axis=1))
             parts += list(shapely.make_valid(quads[urb[:-1] & urb[1:]]))
     if net is not None:
-        parts += [net.urban_bands[k] for k in ("boulevard", "walk", "path")
+        parts += [net.urban_bands[k] for k in ("boulevard", "front", "walk", "path")
                   if k in net.urban_bands]
         parts += net.islands
     return shapely.union_all(parts) if parts else shapely.Polygon()
 
 
+FRONT_PHOTO_M = 0.2  # metres per pixel for the strip behind the curb (`_paved_front`)
 WEAR_NEAR_M = 90.0  # sealed cracks and patches only this close to the driven road
 
 
@@ -3107,6 +3137,28 @@ def _shops(geo: TrackGeometry, options: BuildOptions) -> list[tuple[np.ndarray, 
     return [(xz[i], tags) for i, (_, _, tags) in enumerate(got)]
 
 
+def _paved_front(geo: TrackGeometry, options: BuildOptions, aerial) -> PavedFront | None:
+    """Where main streets are paved from the curb to the shops (`geometry.paved_front`)."""
+    if geo.region != "na":
+        return None
+    retail = [p for p, t in _use_areas(geo, options)
+              if t.get("landuse") in ("retail", "commercial") or "shop" in t]  # fmt: skip
+
+    def photo(xz: np.ndarray) -> np.ndarray:
+        try:
+            aerial.prefetch(xz, FRONT_PHOTO_M)
+            px = aerial.sample_at(xz, FRONT_PHOTO_M)
+        except _DATA_ERRORS:
+            px = np.full((len(xz), 4), np.nan)
+        seen = classify(np.nan_to_num(px))
+        seen[~np.isfinite(px[:, 0])] = -1  # no photo there: neither grass nor pavement
+        return seen
+
+    return PavedFront([xz for xz, _ in _shops(geo, options)],
+                      shapely.union_all(retail) if retail else None,
+                      photo if aerial is not None else None)  # fmt: skip
+
+
 def _landcover_fn(geo: TrackGeometry, options: BuildOptions) -> LandcoverFn:
     """NRCan land cover on AC XZ points (trees: kinds; buildings: farm or town)."""
     if options.landcover_source is not None:
@@ -3422,6 +3474,95 @@ def _harbour(geo, sc, ground, aerial, reachable, options, seed) -> harbours.Harb
     return got or None
 
 
+def _open_ground(geo, terrain, ground, aerial, corridor, options, sc) -> OpenGroundBuild | None:
+    """Paths, squares, shop front pavements, golf courses and pools, on the ground the places
+    leave free (`geometry.open_ground`; failing soft)."""
+    osm = options.osm_ground
+    if osm is None:
+        try:
+            osm = fetch_open_ground(_route_lonlat(geo, wide=True), cache_dir=options.cache_dir,
+                                    offline=options.offline)  # fmt: skip
+        except _DATA_ERRORS as e:
+            warnings.warn(f"OSM paths and parks unavailable ({_short(e)})", stacklevel=2)
+            osm = OpenGround()
+    m, net = geo.model, sc.network
+    masks = getattr(net, "masks", None)
+    paved = corridor_polygon(m, m.outer)
+    bands = net.urban_bands if net is not None else {}
+    if net is not None and not net.paved.is_empty:
+        paved = shapely.union(paved, net.paved)
+        gravel = net.polygons.get("gravel")
+        if gravel is not None and not gravel.is_empty:
+            paved = shapely.union(paved, gravel)
+    fronts = [g for g in (bands.get("front"), *route_fronts(m, masks)) if g is not None]
+    taken = list(sc.places.taken) if sc.places is not None else []
+    if net is not None:
+        taken += [d.polygon for d in (*net.driveways, *net.decks)]
+    if sc.water.ground is not None:  # the water that is drawn; footbridges cross it
+        taken.append(sc.water.near)
+    if sc.harbour is not None:
+        taken += sc.harbour.footprints()
+    if sc.landmarks is not None:  # railways, hydro towers
+        taken.append(sc.landmarks.keep_clear)
+    taken = [g for g in taken if g is not None and not g.is_empty]
+    houses = [b.polygon for b in sc.buildings]
+    if sc.footprints is not None:  # also those not drawn: the photo shows their roofs
+        # (a drawn one may be cut back from the sidewalk: its outline here would leave a gap)
+        drawn = shapely.STRtree(list(houses))
+        for fp in sc.footprints.footprints:
+            g = _footprint_polygon(fp, geo.projection)
+            if g is None or g.is_empty:
+                continue
+            on = sum(houses[i].intersection(g).area for i in drawn.query(g, "intersects"))
+            if on < 0.5 * g.area:
+                houses.append(g)
+    return plan_open_ground(osm, GroundContext(
+        projection=geo.projection, terrain=terrain, ground=ground,
+        route_xz=geo.near_model.centre[:, [0, 2]], paved=paved,
+        walks=walk_area(bands, route_walks(m, geo.section, masks)),
+        fronts=shapely.union_all(fronts) if fronts else None, corridor=corridor,
+        buildings=[h for h in houses if h is not None and not h.is_empty], taken=taken,
+        aerial=aerial,
+    ))  # fmt: skip
+
+
+def _on_the_pavement(geo, net, roads, ground, options, sc) -> None:
+    """The street trees' openings, and the mapped benches, bins and picnic tables."""
+    og = sc.open_ground
+    paving = [p.mesh for p in net.urban_pieces if p.name.startswith("1ROAD_fr_net")
+              ] if net is not None else []  # fmt: skip
+    paving += [*roads.urban.get("front", ()), *(
+        g.mesh for g in og.meshes if g.material in ("concrete", "pavers", "wood"))]
+    trees = sc.trees.xz if sc.trees is not None else np.zeros((0, 2))
+    things = options.osm_things
+    if things is None:
+        try:
+            things = fetch_things(_route_lonlat(geo, wide=True), cache_dir=options.cache_dir,
+                                  offline=options.offline)  # fmt: skip
+        except _DATA_ERRORS as e:
+            log.info("no benches from OSM: %s", _short(e))
+            things = ()
+    solid = [b.polygon for b in sc.buildings]
+    if net is not None:
+        solid += [d.polygon for d in (*net.driveways, *net.decks)]
+    if sc.places is not None:
+        solid += sc.places.taken
+    if sc.roadside is not None:
+        solid += sc.roadside.plan.fence_area()
+    posts = [trees, *(it.position[::2] for it in (
+        *sc.street_items, *(sc.furniture.items if sc.furniture is not None else ())))]
+    near = shapely.LineString(geo.near_model.centre[:, [0, 2]]).buffer(150.0, quad_segs=4)
+    meshes, made = stand_things(things, geo.projection, paving, ground, og.walked, solid,
+                                np.vstack([p for p in posts if len(p)] or [np.zeros((0, 2))]),
+                                near)  # fmt: skip
+    og.meshes += meshes
+    og.built.update({k: n for k, n in made.items() if k != "left_out"})
+    if made["left_out"]:
+        og.skipped["bench or bin:in_the_way"] += made["left_out"]
+    if len(trees):
+        og.meshes += tree_pits(trees[sc.trees.height > 2.5], paving)
+
+
 def _places_summary(pl: dict) -> str:
     built = pl.get("built") or {}
     kinds = ", ".join(f"{k} {v}" for k, v in built.items() if not k.startswith("photo:"))
@@ -3678,6 +3819,9 @@ def _street_trees(geo: TrackGeometry, ground, options, track_id: str, sc: _Scene
     houses = [p for p in houses if p is not None and not p.is_empty]
     walks = walk_area(net.urban_bands if net is not None else None,
                       route_walks(geo.model, geo.section, getattr(net, "masks", None)))  # fmt: skip
+    if sc.open_ground is not None and not sc.open_ground.solid.is_empty:  # paths, pools
+        solid = sc.open_ground.solid
+        walks = solid if walks is None else shapely.union(walks, solid)
     clear = options.verge_m + TREE_WALL_MARGIN_M
     sc.trees, stats = refine_trees(
         sc.trees, (sc.street or {}).get("streets", ()), surface,
@@ -3841,6 +3985,8 @@ def _tree_exclusion(geo: TrackGeometry, sc: _Scenery) -> shapely.Geometry | None
         polys.append(sc.water.near)
     if sc.details is not None:  # detailed models
         polys.append(sc.details.porches)
+    if sc.open_ground is not None:  # paths and pools
+        polys.append(sc.open_ground.solid)
     if sc.network is not None:  # no tree on a driveway (2 m clear, like buildings)
         polys += [d.polygon for d in (*sc.network.driveways, *sc.network.decks)]
     if sc.furniture is not None:  # no tree through a hydro pole or its wires' first metres
@@ -3932,6 +4078,7 @@ def _scenery_stats(sc: _Scenery, geo: TrackGeometry, extra: Mapping[str, object]
         "lidar": dict(sc.lidar),
         "places": sc.places.stats() if sc.places is not None else {},
         "landmarks": sc.landmarks.stats() if sc.landmarks is not None else {},
+        "open_ground": sc.open_ground.stats() if sc.open_ground is not None else {},
         **({"models": sc.details.stats()} if sc.details is not None else {}),
         **({"parked_cars": sc.parked.summary()} if sc.parked is not None else {}),
         **({"harbour": sc.harbour.summary()} if sc.harbour is not None else {}),
@@ -4272,6 +4419,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
                 seen=signs_seen(mly[0], geo.projection) if mly is not None else (),
                 photo_roads=photo_roads, lights=lights,
                 bare=plaza.bare_sides(aerial) if aerial is not None else None,
+                front=_paved_front(geo, options, aerial),
             )  # fmt: skip
             geo.model = net.model  # heights moved onto roundabout planes
             _clear_paint(geo, net)
@@ -4461,6 +4609,9 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             )  # fmt: skip
         progress("Mooring boats", 0.67)  # hook: geometry.harbour
         sc.harbour = _harbour(geo, sc, ground, aerial, wall_corridor, options, track_id)
+        if options.places:
+            progress("Laying paths and parks", 0.665)
+            sc.open_ground = _open_ground(geo, terrain, ground, aerial, wall_corridor, options, sc)
         if options.parked_cars and net is not None:  # hook: geometry.parked_cars
             progress("Parking cars", 0.67)
             sc.parked = parked_cars.for_build(
@@ -4491,6 +4642,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             else:
                 _trees(geo, lidar.tree_canopy(canopy), options, track_id, sc, lidar.crowns(),
                        lidar, objects, item_ground)  # fmt: skip
+        if sc.open_ground is not None:
+            _on_the_pavement(geo, net, roads, ground, options, sc)
         if sc.parked is not None:  # no car under a tree trunk or through a fence
             fenced = sc.roadside.plan.fence_area() if sc.roadside is not None else ()
             if sc.harbour is not None:  # nor where a boat stands
@@ -4498,6 +4651,8 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             sc.parked.finish(sc.trees.xz if sc.trees is not None else None, fenced)
         if sc.roadside is not None:  # geometry.roadside
             progress("Growing the verges", 0.78)
+            if sc.open_ground is not None:
+                sc.roadside.no_grass.extend(sc.open_ground.covered)
             _roadside_dress(geo, terrain, aerial, options, track_id, sc)
         for line in getattr(canopy, "attributions", None) or []:
             if line not in sc.attributions:  # lidar used for building heights only

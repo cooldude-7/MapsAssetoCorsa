@@ -108,6 +108,7 @@ class RoadsideStage:
     options: RoadsideOptions = field(default_factory=RoadsideOptions)
     plan: RoadsidePlan = field(default_factory=RoadsidePlan)
     seconds: float = 0.0
+    no_grass: list = field(default_factory=list, repr=False)  # paths, squares, pools, golf
     _base: dict = field(default_factory=dict, repr=False)
 
     def stats(self) -> dict[str, object]:
@@ -253,7 +254,8 @@ class RoadsideStage:
         if self.low is not None:
             m = (self.low[1] > 0.15) & (self.low[1] < 1.3)
             low = (self.low[0][m], self.low[1][m])
-        keep = _union([b["drives"], b["solid"], b["lots"], b["pond"], *plan.fence_area()])
+        keep = _union([b["drives"], b["solid"], b["lots"], b["pond"], *self.no_grass,
+                       *plan.fence_area()])  # fmt: skip
         if self.options.grass:
             cards, zone, stats = rough_cards(Rough(
                 hard=b["paved"], road_xz=b["roads"]["xz"], road_urban=b["roads"]["urban"],
