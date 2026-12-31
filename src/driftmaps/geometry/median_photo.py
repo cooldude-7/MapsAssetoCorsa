@@ -14,9 +14,11 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
+import shapely
 from scipy.ndimage import gaussian_filter1d, median_filter, minimum_filter1d, uniform_filter1d
+from scipy.signal import correlate
 
-__all__ = ["COL_M", "MARGIN_M", "MedianRead", "follow", "line_beside", "offsets"]
+__all__ = ["COL_M", "MARGIN_M", "MedianRead", "follow", "left_arrows", "line_beside", "offsets"]
 
 COL_M = 0.2
 MARGIN_M = 3.0  # the median may lie this far under a carriageway as OSM and its width have it
@@ -206,6 +208,78 @@ def line_beside(read: MedianRead, at: np.ndarray, i0: int, i1: int):
     there = np.maximum.reduce([_ridge_at(read, rows, at[rows] + move + e) for e in (-0.2, 0, 0.2)])
     share = uniform_filter1d((there > 0.025).astype(float), 15, mode="nearest")
     return at[rows] + move, median_filter(share, 15, mode="nearest") > 0.62
+
+
+ARROW_CELL_M = 0.1
+ARROW_AHEAD_M = np.arange(-0.8, 3.4, ARROW_CELL_M)  # from its tail
+ARROW_LEFT_M = np.arange(-1.0, 2.0, ARROW_CELL_M)  # of its shaft
+# A painted left-turn arrow as the photo shows it: the shaft, the bend, the head.
+ARROW_SHAPE = (
+    ((0.0, -0.15), (1.2, -0.15), (1.2, 0.15), (0.0, 0.15)),
+    ((0.9, -0.2), (1.6, -0.2), (2.1, 0.2), (2.1, 0.6), (1.2, 0.5)),
+    ((2.6, 0.75), (1.5, 1.35), (1.0, 0.45), (1.8, 0.2)),
+)
+ARROW_MID_M = (1.3, 0.6)  # its middle, from its tail and its shaft
+ARROW_SIDE_M = 0.6  # it is painted in the middle of its lane, give or take this
+ARROW_ALIKE = 0.72  # correlation of the photo with the shape, least
+ARROW_PAINT = 0.05  # how much brighter than the asphalt (luminance 0-1), least
+ARROW_SHAFT = ((0.1, 1.0), 0.35)  # this part of its shaft: so bright, as a share of its paint
+ARROW_GAP_M = 8.0
+
+
+def left_arrows(look, path: np.ndarray, ahead: float) -> list[int]:
+    """The rows of `path` ((N, 2) points a metre apart along a lane's middle, driven towards
+    higher rows if `ahead` > 0) at which the photo shows the middle of a left-turn arrow.
+    `look`: brightness (0-1, NaN where not photographed) of the ground at (K, 2) points."""
+    if len(path) < 6:
+        return []
+    way = path if ahead > 0 else path[::-1]
+    t = np.gradient(way, axis=0)
+    t = t / np.maximum(np.linalg.norm(t, axis=1), 1e-9)[:, None]
+    s = np.arange(0.0, len(way) - 1.0, ARROW_CELL_M)
+    side = np.arange(-ARROW_SIDE_M - 1.6, ARROW_SIDE_M + 1.4 + 1e-6, ARROW_CELL_M)
+    row = np.arange(len(way))
+    mid, on = (np.stack([np.interp(s, row, v[:, k]) for k in (0, 1)], axis=1) for v in (way, t))
+    left = np.stack([on[:, 1], -on[:, 0]], axis=1)
+    lum = look((mid[:, None] + left[:, None] * side[None, :, None]).reshape(-1, 2))
+    lum = np.asarray(lum, float).reshape(len(s), len(side))
+    known = np.isfinite(lum)
+    if known.mean() < 0.5:
+        return []
+    lum = np.where(known, lum, np.median(lum[known]))
+    shape = np.zeros((len(ARROW_AHEAD_M), len(ARROW_LEFT_M)))
+    a, b = np.meshgrid(ARROW_AHEAD_M, ARROW_LEFT_M, indexing="ij")
+    for part in ARROW_SHAPE:
+        shape = np.maximum(shape, shapely.contains_xy(shapely.Polygon(part), a, b))
+    shape = gaussian_filter1d(gaussian_filter1d(shape, 1.0, axis=0), 1.0, axis=1)
+    if len(lum) < len(shape):
+        return []
+    n = shape.size
+    flat = shape - shape.mean()
+    mean = correlate(lum, np.ones_like(shape), mode="valid") / n
+    var = correlate(lum**2, np.ones_like(shape), mode="valid") / n - mean**2
+    cov = correlate(lum, flat, mode="valid") / n
+    alike = cov / np.sqrt(np.maximum(var, 1e-9) * (flat**2).mean())
+    paint = cov / (flat**2).mean()
+    # A car is as big and as bright, but has no thin shaft with asphalt on both sides.
+    (a0, a1), share = ARROW_SHAFT
+    along = (ARROW_AHEAD_M > a0) & (ARROW_AHEAD_M < a1)
+    bar = np.zeros_like(shape)
+    on = np.abs(ARROW_LEFT_M) < 0.11
+    off = (np.abs(ARROW_LEFT_M) > 0.45) & (np.abs(ARROW_LEFT_M) < 0.75)
+    bar[np.ix_(along, on)] = 1.0 / (along.sum() * on.sum())
+    bar[np.ix_(along, off)] = -1.0 / (along.sum() * off.sum())
+    shaft = correlate(lum, bar, mode="valid")
+    alike = np.where((paint > ARROW_PAINT) & (shaft > share * paint), alike, 0.0).max(axis=1)
+    out: list[float] = []
+    for k in np.argsort(-alike):
+        at = float(s[k] - ARROW_AHEAD_M[0] + ARROW_MID_M[0])
+        if alike[k] < ARROW_ALIKE:
+            break
+        if all(abs(at - q) > ARROW_GAP_M for q in out):
+            out.append(at)
+    rows = [int(round(q)) for q in out]
+    return sorted(r if ahead > 0 else len(path) - 1 - r for r in rows)
 
 
 def _ridge_at(read: MedianRead, rows: np.ndarray, at: np.ndarray) -> np.ndarray:

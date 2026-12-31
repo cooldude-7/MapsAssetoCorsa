@@ -63,6 +63,14 @@ def _roads(ctx: Ctx) -> list[tuple]:
     return out
 
 
+def _lot_lanes(ctx: Ctx) -> list[tuple]:
+    """The lanes of the parking lots, as `_roads`: a stop sign on one is for its drivers, not
+    for those on the street it leads to."""
+    return [("", np.asarray(ln.xz, float), np.full(len(ln.xz), int(ln.oneway)), -1,
+             np.full(len(ln.xz), 0.5 * ln.width), "service")
+            for ln in getattr(ctx.sc, "lot_lanes", ()) if len(ln.xz) > 1]  # fmt: skip
+
+
 def _foot(xz, p):
     """(distance, segment, unit direction, point) of the point of a line nearest to `p`."""
     a, b = xz[:-1], xz[1:]
@@ -83,7 +91,8 @@ def signs(ctx: Ctx) -> dict[str, list[dict]]:
     items = [it for it in ctx.items if it.kind.startswith("sign:")]
     if not items:
         return {}
-    roads = _roads(ctx)
+    streets, lots = _roads(ctx), _lot_lanes(ctx)
+    roads = streets + lots
     drive = ctx.locator(DRIVE)
     xz = np.array([[it.position[0], it.position[2]] for it in items]).reshape(-1, 2)
     y = np.array([it.position[1] for it in items])
@@ -141,7 +150,10 @@ def signs(ctx: Ctx) -> dict[str, list[dict]]:
             res["float_or_buried"].append(dict(h, dz=round(float(y[i] - gz[i]), 2)))
         f = np.array(it.facing)
         cands = []
+        in_lot = it.ref == "plaza"
         for r in np.flatnonzero(near_road[:, i]):
+            if (r >= len(streets)) != in_lot:
+                continue
             name, rx, ow, sidx, hw, _hwy = roads[r]
             d, k, t, foot = _foot(rx, xz[i][None])
             if d > hw[min(k, len(hw) - 1)] + 12:

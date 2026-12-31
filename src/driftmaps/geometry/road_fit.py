@@ -1832,6 +1832,14 @@ class PhotoRoads:
         there = np.isfinite(read.left).mean() > 0.3 and read.asphalt > median_photo.ASPHALT_MIN
         return read if there else None
 
+    def brightness(self, xz: np.ndarray) -> np.ndarray:
+        """How bright (0-1) the photo is at the points `xz`; NaN where it shows nothing."""
+        try:
+            px = np.asarray(self.ground.sample_at(np.asarray(xz, float), RES_M), np.float64)
+        except AerialError:
+            return np.full(len(xz), np.nan)
+        return px[:, :3] @ np.array([0.30, 0.59, 0.11]) / 255.0
+
     def median_parts(self, poly, kind: str) -> list[tuple[object, str]]:
         """A median (`divided.median_kind` by its width) as the photo shows it: bright
         concrete, planted grass, or both along its length, or ("paved") no median at all but

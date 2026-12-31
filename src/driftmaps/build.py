@@ -2032,6 +2032,7 @@ class _Scenery:
     aerial: dict[str, object] = field(default_factory=dict)  # its stats
     lidar: dict[str, object] = field(default_factory=dict)  # lidar detail stats
     places: PlacesBuild | None = field(default=None, repr=False)  # recognized places
+    lot_lanes: Sequence[plaza.Lane] = field(default=(), repr=False)  # through parking lots
     water: WaterPlan = field(default_factory=WaterPlan, repr=False)  # geometry.water
     open_ground: OpenGroundBuild | None = field(default=None, repr=False)  # paths, golf, pools
     look: SurfaceLook | None = field(default=None, repr=False)  # geometry.surface_look
@@ -4719,6 +4720,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             progress("Adding signs, poles and lights", 0.62)
             if lot_plan is not None:  # stop signs on the plazas' lanes
                 street_items += _lot_stop_signs(lot_plan, item_ground)
+                sc.lot_lanes = lot_plan.lanes
             _furniture(geo, item_ground, options, sc, street_items, feats, lidar, objects, mly)
         if places_osm is not None or len(water):  # recognized places (geometry.places)
             step = "Adding fields, tracks, parking lots, bus stops and ponds"

@@ -46,8 +46,8 @@ def house(x0, z0, x1, z1, category="house"):
                            ring=np.array(p.exterior.coords)[:-1])  # fmt: skip
 
 
-def fence(*points):
-    return SimpleNamespace(xz=np.array(points, float), kind="wood", source="lidar")
+def fence(*points, source="lidar"):
+    return SimpleNamespace(xz=np.array(points, float), kind="wood", source=source)
 
 
 ASPHALT = {"1ROAD_c000": quad(0, -4, 200, 4)}
@@ -185,6 +185,12 @@ def test_a_sign_stands_beside_the_road_on_the_ground_and_faces_its_drivers():
     ):
         assert kinds(signs.signs(scene(items=[bad]))) == {kind: 1}
     assert kinds(signs.signs(scene(items=[good, good]))) == {"sign_duplicate": 1}
+    # At the exit of a parking lot, for the lane's drivers (they go -z), not the street's.
+    lane = SimpleNamespace(xz=np.array([(50.0, 30.0), (50.0, 5.0)]), oneway=False, width=6.0)
+    for facing, want in (((0.0, 1.0), {}), ((0.0, -1.0), {"sign_faces_away": 1})):
+        ctx = scene(items=[item("sign:stop", 54, 8, facing=facing, ref="plaza")])
+        ctx.sc.lot_lanes = [lane]
+        assert kinds(signs.signs(ctx)) == want
     named = item("sign:street_name", 50, 6, text="MAIN STREET")
     assert kinds(signs.signs(scene(items=[named]))) == {}
     # On the stop sign of a side street, well back from the street it names.
@@ -351,6 +357,10 @@ def test_a_fence_belongs_to_something():
     # It may end anywhere along the other fence, not only at its end.
     t = [alone, fence((60.5, 0), (60.5, 30)), fence((60.5, 30), (70, 30))]
     assert kinds(placement.fences(scene(fences=t))) == {}
+    # The laser saw this one along an empty lot; a guessed one of its length is a stray piece.
+    seen, guessed = (fence((50, 10), (74, 10), source=q) for q in ("lidar", "rule"))
+    assert kinds(placement.fences(scene(fences=[seen]))) == {}
+    assert kinds(placement.fences(scene(fences=[guessed]))) == {"fence_alone": 1}
     # A school field's fence and a hedge along a lawn stand alone in the real town too.
     hedge = SimpleNamespace(xz=alone.xz, kind="hedge", source="lidar")
     assert kinds(placement.fences(scene(fences=[fence((50, 10), (105, 10)), hedge]))) == {}
