@@ -67,10 +67,11 @@ def like_road_here(
             tile = np.s_[i : i + n, j : j + n]
             if where is not None and not where[tile].any():
                 continue
-            wide = np.s_[max(i - reach, 0) : i + n + reach, max(j - reach, 0) : j + n + reach]
-            near = road[wide][few]
-            if near.sum() * 9 * STEP_M**2 < 4.0 * ROAD_LEAST_M2:
-                near, wide = road[few], np.s_[:, :]
+            for r in (reach, 2 * reach, max(lum.shape)):  # (a narrow street has little of it)
+                wide = np.s_[max(i - r, 0) : i + n + r, max(j - r, 0) : j + n + r]
+                near = road[wide][few]
+                if near.sum() * 9 * STEP_M**2 > ROAD_LEAST_M2:
+                    break
             out[tile] = _alike(lum[tile], tint[tile], lum[wide][few][near], tint[wide][few][near])
     return out
 
