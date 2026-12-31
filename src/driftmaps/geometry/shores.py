@@ -50,6 +50,7 @@ LAND_M = 40.0  # ... within this distance (everywhere beside a lake)
 CAUSEWAY_M = 12.0  # the road's own fill keeps water this far away
 STEPS = ((60.0, 2.0), (250.0, 3.5), (600.0, 9.0), (SEEN_M, 24.0))  # (route distance, spacing)
 MOUTH_CLEAR_M = 1.0
+SHORE_CLEAR_M = 1.5  # no other ground point this near the shore
 OVERLAP_M = 0.6  # the surface goes on this far into the shore
 
 
@@ -318,8 +319,13 @@ class WaterGround:
         if not len(xz):
             return pts, fdist, is_edge, heights
         tree = cKDTree(xz)
-        d, _ = tree.query(pts, distance_upper_bound=1.5)
-        keep = is_edge | ~np.isfinite(d)
+        d, _ = tree.query(pts, distance_upper_bound=SHORE_CLEAR_M)
+        # Nor on the line between two of them, or where a river meets its lake: on the very
+        # edge of a water it counts as land and would be a peak in it.
+        lines = shapely.union_all([shapely.boundary(b.polygon) for b in self.plan.bodies])
+        shapely.prepare(lines)
+        on = shapely.dwithin(lines, shapely.points(pts), SHORE_CLEAR_M)
+        keep = is_edge | ~(np.isfinite(d) | on)
         d, i = cKDTree(pts).query(xz)
         free = ~(is_edge[i] & (d < 0.5))
         xz, y = xz[free], y[free]

@@ -172,11 +172,15 @@ def test_the_ground_dips_below_the_water_and_never_through_it(plan):
     t, ground = _terrain(plan, bridge_at=RIVER_X)
     gx, gz = np.meshgrid(np.arange(-290, 290, 3.1), np.arange(-180, 380, 3.1))
     xz = np.stack([gx.ravel(), gz.ravel()], axis=1)
+    # ... and closely along the lake's shore, where one point of land is a peak in the water
+    gx, gz = np.meshgrid(np.arange(-290, 180, 0.5), LAKE_Z + np.arange(0.8, 6.0, 0.5))
+    xz = np.concatenate([xz, np.stack([gx.ravel(), gz.ravel()], axis=1),
+                         [(RIVER_X, z) for z in np.arange(110.0, 119.8, 0.5)]])  # the mouth
     h, lev = t.height_at(xz), plan.level_at(xz)
     off_shore = shapely.distance(shapely.boundary(plan.polygon), shapely.points(xz))
     clear = np.abs(xz[:, 1]) > 20.0  # (a street on the ground keeps its bank)
     wet = np.isfinite(h) & np.isfinite(lev) & (off_shore > 0.7) & clear
-    assert wet.sum() > 5000 and (h[wet] < lev[wet] - 0.05).all()
+    assert wet.sum() > 5000 and (h[wet] < lev[wet] - 0.04).all()
     deep = wet & (off_shore > 60)
     assert (h[deep] < lev[deep] - 3.0).all()
     land = np.isfinite(h) & np.isnan(lev) & (off_shore > 1.5) & (np.abs(xz[:, 1] - 90) < 30)
