@@ -33,6 +33,7 @@ REACH_M = 1.0  # a surface this far from the expected height is another road's
 CELL_M = 4.0
 SEAM_M = 0.03  # openings narrower than this are seams, not gaps
 ISLAND = ("1ROAD_isl", "1GRASS_isl", "1GRASS_blvd", "1KERB_curb")  # raised on purpose
+CURB = "1KERB"  # ... and at the edge of a street, where another one joins
 ISLAND_REACH_M = 0.8  # its curb
 
 
@@ -65,11 +66,15 @@ class SurfaceReport:
     def summary(self) -> str:
         worst = max((abs(s[2]) for s in self.steps), default=0.0)
         poke = max((p[2] for p in self.pokes), default=0.0)
+        where = "; ".join(f"{kind} at " + ", ".join(f"({p[0]:.0f}, {p[1]:.0f})" for p in found[:4])
+                          for kind, found in (("gaps", self.gaps), ("steps", self.steps),
+                                              ("terrain", self.pokes)) if found)  # fmt: skip
         return (
             f"surface check: {self.samples:,} points on {self.street_km:.1f} km of streets: "
             f"{len(self.gaps)} gaps, {len(self.steps)} steps (worst {worst * 100:.0f} cm), "
             f"{len(self.pokes)} with terrain on the road (worst {poke * 100:.0f} cm); "
             f"{len(self.holes)} holes in {self.ground_samples:,} points beside them"
+            + (f"; {where}" if where else "")
         )
 
 
@@ -178,6 +183,7 @@ def check_streets(
     meshes = list(meshes)
     road, ground = _field(meshes, ROAD), _field(meshes, GROUND)
     islands = _field(meshes, ISLAND)
+    curbs = _field(meshes, CURB)
     rep = SurfaceReport()
     if road is None:
         raise ValueError("the track has no road meshes")
@@ -210,6 +216,10 @@ def check_streets(
                 islands.heights(around, np.full(len(around), y[i]), REACH_M, REACH_M)
             ).any():
                 continue
+            if curbs is not None and j in (0, lanes - 1):
+                on = curbs.heights(q[i : i + 2, j], y[i : i + 2], REACH_M, REACH_M)
+                if np.isfinite(on).any():
+                    continue
             rep.steps.append((float(q[i, j, 0]), float(q[i, j, 1]), float(jump[i, j]), st.name))
     if beside is not None and len(beside):
         b = np.asarray(beside, np.float64)

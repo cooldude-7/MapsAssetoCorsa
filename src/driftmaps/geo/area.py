@@ -26,7 +26,7 @@ import shapely
 
 from driftmaps.geo.overpass import NetworkData, OsmData, Way, fetch_network, paved_within
 from driftmaps.geo.project import LocalProjection
-from driftmaps.geo.router import Continuation, Route, route_from_path
+from driftmaps.geo.router import Continuation, Route, bridges_along, route_from_path
 from driftmaps.geo.splits import close_splits
 from driftmaps.geometry.network import NetWay, is_oneway, surface_class, way_kind
 
@@ -848,7 +848,8 @@ def plan_area(
 
     def beyond(part: tuple[np.ndarray, tuple[int, ...]]) -> Continuation:
         lon, lat = proj.to_lonlat(part[0][:, 0], part[0][:, 1])
-        return Continuation(np.stack([np.asarray(lon), np.asarray(lat)], axis=1), part[1])
+        return Continuation(np.stack([np.asarray(lon), np.asarray(lat)], axis=1), part[1],
+                            bridges_along(part[1], data.ways))  # fmt: skip
 
     km = 0.0
     for c in chains:

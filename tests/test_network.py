@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import shapely
 
+from driftmaps.build import _bridge_beyond
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.router import Route, RouteEdge, SnappedPin, route_continuations
 from driftmaps.geometry.network import (
@@ -543,6 +544,16 @@ def test_route_continuations_follow_the_road_and_turn_at_a_t():
     assert after.length_m == pytest.approx(150.0, abs=0.5)
     assert before.nodes[:2] == (1, 7)  # the T: onto the bigger road
     assert before.length_m == pytest.approx(70.0, abs=0.5)
+    assert before.bridges == after.bridges == ()
+    ways[2].tags["bridge"] = "yes"
+    before, after = route_continuations(route, ways, 70.0, 150.0)
+    (deck,) = before.bridges  # the run-up lies on a bridge: it is built as one
+    np.testing.assert_allclose(proj.to_xy(deck), [xy[7], xy[1]], atol=0.01)
+    assert after.bridges == ()
+    param = np.linspace(-70.0, 270.0, 341)
+    xz = np.stack([np.maximum(param, 0.0), np.minimum(param, 0.0)], axis=1)
+    on = _bridge_beyond(xz, param, 200.0, proj, (before, after))
+    np.testing.assert_array_equal(on, param <= 0.0)
 
 
 # --------------------------------------------------------------------------------------------

@@ -11,6 +11,7 @@ rules, the aerial photo, or both): a driver sees whole lines, one where there sh
   the last metres before a junction;
 - where a turn lane begins the yellow line moves over in a taper, not in a step (at a junction it
   stops on one side and starts again on the other);
+- so does a lane line that swings aside within a few metres;
 - a worn piece of a solid yellow line is solid too;
 - a line hidden for a while (cars, trees) goes on, unless a junction lies in between;
 - where one line takes over from another a little to the side, the two meet;
@@ -54,6 +55,7 @@ CENTRE_STEP_M = 2.5  # ... and there is only one centre line
 STEEP = 0.3  # sideways per metre along the road: a step, not a line that leans
 TAPER = 10.0  # metres along the road for each metre the yellow line moves over
 TAPER_M = (10.0, 45.0)
+KINK_M, KINK_LEN_M = 0.8, 6.0  # no line between two lanes moves this far aside in this length
 POCKET_M = 1.0  # the yellow line this far to the left (as driven) makes room for a turn lane
 STREET_M = 12.0  # no taper this near another street: the turn lane ends at its stop line
 
@@ -101,7 +103,8 @@ def tidy_lines(
     _one_of_two(out, s)
     _stay_broken(out, s, half, np.asarray(oneway))
     _solid_edge(out, s, half)
-    _taper_centre(out, s, nodes if streets is None else np.asarray(streets, np.float64))
+    streets = nodes if streets is None else np.asarray(streets, np.float64)
+    _taper_centre(out, s, streets)
     _solid_centre(out, s)
     out = _go_on(out, s, nodes)
     _meet(out, s)
@@ -109,6 +112,7 @@ def tidy_lines(
     _inside(out, half)
     _no_stubs(out, s)
     _meet(out, s)  # where a stub lay between the two
+    _no_kinks(out, s, streets)
     _inside(out, half)
     return [p for p in out if p.keep.any()]
 
@@ -268,17 +272,46 @@ def _taper_centre(lines: list[PaintLine], s: np.ndarray, streets: np.ndarray) ->
                 here = at[(at >= u) & (at + 1 < v)]
                 if not len(here):
                     continue
-                # A mean over the taper's length: two steps close together make one taper.
-                old = np.array(p.offset[k])
-                wide = float(np.clip(TAPER * np.abs(old[here + 1 - u] - old[here - u]).max(),
-                                     *TAPER_M))  # fmt: skip
-                t = np.arange(s[u] - wide, s[v - 1] + wide, 0.5)
-                level = np.interp(t, s[k], old)
-                mean = uniform_filter1d(level, max(int(round(wide / 0.5)), 1), mode="nearest")
-                gap = np.abs(s[k][:, None] - 0.5 * (s[here] + s[here + 1])[None, :]).min(axis=1)
-                near = gap <= 0.5 * wide
-                p.offset[k] = np.where(near, np.interp(s[k], t, mean), old)
+                _move_over(p, s, k, here)
                 p.keep[here] = True
+
+
+def _move_over(p: PaintLine, s: np.ndarray, k: np.ndarray, here: np.ndarray) -> None:
+    """The line's shift in the segments `here` of its stations `k`, as a taper."""
+    # A mean over the taper's length: two steps close together make one taper.
+    old = np.array(p.offset[k])
+    shift = np.abs(old[here + 1 - k[0]] - old[here - k[0]])
+    shift = np.array([shift[(s[here] > s[i] - 5.0) & (s[here] < s[i] + 5.0)].sum() for i in here])
+    wide = float(np.clip(TAPER * shift.max(), *TAPER_M))
+    t = np.arange(s[k[0]] - wide, s[k[-1]] + wide, 0.5)
+    level = np.interp(t, s[k], old)
+    mean = uniform_filter1d(level, max(int(round(wide / 0.5)), 1), mode="nearest")
+    gap = np.abs(s[k][:, None] - 0.5 * (s[here] + s[here + 1])[None, :]).min(axis=1)
+    p.offset[k] = np.where(gap <= 0.5 * wide, np.interp(s[k], t, mean), old)
+
+
+def _no_kinks(lines: list[PaintLine], s: np.ndarray, streets: np.ndarray) -> None:
+    """A line between two lanes that swings aside within a car's length or two does it in a
+    taper; a yellow one not at a street, where a turn lane ends."""
+    for p in lines:
+        if p.role not in ("lane", "centre") or p.colour not in ("white", "yellow"):
+            continue
+        for a, b in painted_runs(p.keep, s):
+            k = np.arange(a, b + 1)
+            off = p.offset[k]
+            ahead = np.minimum(np.searchsorted(s[k], s[k] + KINK_LEN_M), len(k) - 1)
+            bad = np.abs(off[ahead] - off) > KINK_M
+            if p.colour == "yellow" and len(streets):
+                bad &= np.abs(streets[None, :] - s[k][:, None]).min(axis=1) > STREET_M
+            if not bad.any():
+                continue
+            in_kink = np.zeros(len(k), bool)
+            for i in np.flatnonzero(bad):
+                in_kink[i : ahead[i] + 1] = True
+            moves = np.abs(np.diff(off)) > 0.02
+            here = k[:-1][in_kink[:-1] & in_kink[1:] & moves]
+            if len(here):
+                _move_over(p, s, k, here)
 
 
 def _solid_centre(lines: list[PaintLine], s: np.ndarray) -> None:

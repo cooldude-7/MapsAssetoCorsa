@@ -492,6 +492,7 @@ OFFSET_SLOPE_STEP_M = 10.0
 OFFSET_MAX_SLOPE = 0.15
 OFFSET_MAX_M = 2.0
 M_PER_DEG = 111_320.0
+BRIDGE_OFF_M = 1.5  # how far the smoothed centreline may lie from OSM's bridge
 BRIDGE_WEIGHT_PAD_M = 10.0  # geo.md §2.4: zero elevation weight 10 m beyond bridges/tunnels
 WIDTH_RAMP_M = 30.0  # geo.md §1.5: ramp width changes over 30 m
 # ASSUMED: lodOut far enough that far terrain never pops out inside the corridor.
@@ -1112,6 +1113,18 @@ def _continued(
     return np.concatenate(parts_xz), np.concatenate(parts_p), missing[0], missing[1]
 
 
+def _bridge_beyond(xz, param, length: float, proj: LocalProjection, ends) -> np.ndarray:
+    """Which stations before A and beyond B are on a bridge of the real roads there."""
+    out = np.zeros(len(xz), bool)
+    for cont, on in zip(ends, (param <= 0.0, param >= length), strict=True):
+        if cont is None or not cont.bridges or not on.any():
+            continue
+        deck = shapely.multilinestrings([proj.to_xy(ll) * [1.0, -1.0] for ll in cont.bridges])
+        k = np.flatnonzero(on)
+        out[k] = shapely.dwithin(deck, shapely.points(xz[k]), BRIDGE_OFF_M)
+    return out
+
+
 def prepare_geometry(
     route: Route,
     options: BuildOptions,
@@ -1173,6 +1186,8 @@ def prepare_geometry(
     way_id = attrs.way_id[j]
     on_route = np.ones(len(s), bool) if closed else (param > 0) & (param < raw_length)
     bridge = attrs.bridge[j] & on_route
+    if not closed:  # the run-up or the run-off can lie on a bridge too
+        bridge |= _bridge_beyond(xz_s, param, raw_length, proj, continuations)
     tunnel = attrs.tunnel[j] & on_route
     if closed:
         for a in (lanes, oneway, bridge, tunnel):

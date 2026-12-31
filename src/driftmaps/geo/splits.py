@@ -36,6 +36,7 @@ __all__ = ["ClosedSplit", "Closing", "close_route", "close_splits"]
 MOST_M = 110.0  # the longer half
 APART_M = 9.0  # between the two halves' lines: two lanes each way and no more than a slim island
 CLASSES = frozenset({"primary", "secondary", "tertiary", "unclassified", "residential"})
+TURNS_APART_M = 6.0  # ... with turn lanes of its own a half is a carriageway, with a median
 SAME_M = 3.0  # nodes of the two halves this near along the street are one
 LINK_M = 9.0  # ... or this near, if a cross street joins them
 STRAIGHT_M = 1.5  # a middle line this close to straight is straight
@@ -154,7 +155,8 @@ def _find(ways: Sequence[Way], proj, keep: frozenset[int]) -> list[tuple[_Chain,
             pa = shapely.line_interpolate_point(a.line, t, normalized=True)
             pb = shapely.line_interpolate_point(b.line, t, normalized=True)
             apart = max(shapely.distance(b.line, pa).max(), shapely.distance(a.line, pb).max())
-            if apart <= APART_M:
+            turns = any("turn:lanes" in w.tags for w in (*there, *back))
+            if apart <= (TURNS_APART_M if turns else APART_M):
                 used |= ids
                 done.append((a, b))
     return done

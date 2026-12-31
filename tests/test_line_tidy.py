@@ -253,3 +253,13 @@ def test_worn_paint_is_not_filled_in_across_a_step():
     s, lines = _centre([(150, 2.7)])
     line_tidy._solid_centre(lines, s)
     assert not any(_slash(p) for p in lines)
+
+
+def test_a_lane_line_moves_aside_in_a_taper():
+    s = np.arange(0.0, 200.0, 1.0)
+    off = np.interp(s, [95.0, 100.0], [-3.2, -4.8])  # within 5 m
+    line = PaintLine("white", off, 0.1, (s[:-1] % 9.0) < 3.0, "lane")
+    (out,) = tidy_lines([line], s, np.full(200, 9.0), np.ones(200, bool), np.zeros(200))
+    assert np.abs(np.diff(out.offset)).max() < 0.14
+    assert abs(out.offset[60] + 3.2) < 1e-6 and abs(out.offset[140] + 4.8) < 1e-6
+    assert 0.25 < out.keep.mean() < 0.45  # still dashes

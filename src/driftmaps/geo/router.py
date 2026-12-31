@@ -41,7 +41,7 @@ import heapq
 import json
 import math
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
@@ -1109,12 +1109,25 @@ class Continuation:
 
     lonlat: np.ndarray
     nodes: tuple[int, ...]
+    bridges: tuple[np.ndarray, ...] = ()  # the parts of it on bridges, (2, 2) lon/lat each
 
     @property
     def length_m(self) -> float:
         proj = LocalProjection(float(self.lonlat[0, 1]), float(self.lonlat[0, 0]))
         xy = proj.to_xy(self.lonlat)
         return float(np.linalg.norm(np.diff(xy, axis=0), axis=1).sum())
+
+
+def bridges_along(nodes: Sequence[int], ways: Iterable) -> tuple[np.ndarray, ...]:
+    """The segments between consecutive `nodes` that lie on bridge ways, (2, 2) lon/lat each."""
+    want = {frozenset(p) for p in zip(nodes[:-1], nodes[1:], strict=True)}
+    out = []
+    for w in ways:
+        if w.tags.get("bridge", "no") in ("no", ""):
+            continue
+        out += [np.array(w.lonlat[i : i + 2], float) for i in range(len(w.nodes) - 1)
+                if frozenset(w.nodes[i : i + 2]) in want]  # fmt: skip
+    return tuple(out)
 
 
 def _through_road(tags: Mapping[str, str]) -> bool:
@@ -1215,7 +1228,7 @@ def route_continuations(
             k = int(np.searchsorted(s, need))
             t = (need - s[k - 1]) / (s[k] - s[k - 1])
             xy = np.vstack([xy[:k], xy[k - 1] + t * (xy[k] - xy[k - 1])])
-        return Continuation(proj.from_xy(xy), tuple(path))
+        return Continuation(proj.from_xy(xy), tuple(path), bridges_along([prev, *path], ways))
 
     first, last = route.edges[0], route.edges[-1]
     xy = proj.to_xy(np.array([route.nodes[n] for n in ids], dtype=np.float64))

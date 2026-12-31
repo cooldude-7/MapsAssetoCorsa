@@ -84,6 +84,7 @@ from driftmaps.geometry.line_tidy import (
 )
 from driftmaps.geometry.paved_front import PavedFront
 from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tangents, merge
+from driftmaps.geometry.refuges import corner_islands
 from driftmaps.geometry.road import (
     PAINT_LIFT_M,
     RoadModel,
@@ -1748,6 +1749,14 @@ def build_network(
         near = _union([ix.refuge_cut(a) for x in net.intersections for a in x.arms])
         whole = _union(list(refuges)).difference(_union([near, *(p for p, _ in medians)]))
         medians += [(q, "raised_concrete") for q in _polygons(whole, 0.05)
+                    if q.area >= REFUGE_LEAST_M2]  # fmt: skip
+    corners = corner_islands(
+        graph.ways.values(), _union([*carriage, *asphalt_q[~hidden_seg]]),
+        photo_roads.ground if photo_roads is not None else None,
+    )  # fmt: skip
+    if corners:
+        whole = _union([*(p for p, _ in medians), *loop_islands, *(p.pavement for p in rb_parts)])
+        medians += [(q, kind) for p, kind in corners for q in _polygons(p.difference(whole), 0.05)
                     if q.area >= REFUGE_LEAST_M2]  # fmt: skip
     if bay_paint:  # a turn lane's line ends where the median does
         mouths = _union([ix.nose_cut(a) for x in net.intersections for a in x.arms if a.divided])
@@ -3849,6 +3858,7 @@ def _sidewalk_tagged(tags: Mapping[str, str]) -> bool:
 # driveways perpendicular to the road, constant width (3.0-6.0 m, 5.5 m for a double garage),
 # no flares, asphalt.
 DRIVEWAY_RURAL_WIDTH_M = 4.5
+CUT_CLEAR_M = 4.0  # from a driveway's middle to where its street is cut off
 DRIVEWAY_URBAN_WIDTH_M = 5.5
 CURB_CUT_TRANSITION_M = 0.3  # Hamilton RD-106: 300 mm transitions each side of a curb cut
 DRIVEWAY_FLARE_M = 3.0
@@ -4069,7 +4079,11 @@ def build_driveways(
         return False
 
     def past_the_end(edge_pt, tan, n, to_road) -> bool:
-        """Beside the part of its street that is not built: the driveway would slant to the cut."""
+        """Beside the part of its street that is not built: the driveway would slant to the cut,
+        or lie half behind the barrier there."""
+        far, k = cut_ends.query(edge_pt)
+        if far < 15.0 and abs(float((edge_pt - cut_ends.data[k]) @ tan)) < CUT_CLEAR_M:
+            return True
         return abs(float(to_road @ tan)) > 1.0 and (
             cut_ends.query(edge_pt - n * 3.0)[0] < 9.0)  # fmt: skip
 

@@ -9,13 +9,20 @@ halves were drawn so far apart (`APART_M`) that one fits between two lanes."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 import numpy as np
 import shapely
-from scipy.ndimage import binary_closing, label, median_filter, uniform_filter1d
+from scipy.ndimage import (
+    binary_closing,
+    binary_opening,
+    label,
+    median_filter,
+    uniform_filter,
+    uniform_filter1d,
+)
 
-__all__ = ["islands_of", "read_island"]
+__all__ = ["corner_islands", "islands_of", "read_island"]
 
 STEP_M = 0.5
 COL_M = 0.1
@@ -30,6 +37,13 @@ LEAST_M = 5.0
 SEEN_M = 7.5  # ... in the photo, whose smoothing draws a car out to 7 m
 GAP_M = 4.0  # a shadow or a crossing path across an island
 APART_M = 6.8
+FACE_M2 = 2500.0  # a right-turn lane and the two streets it joins enclose no more than this
+LINK_M = 120.0
+KERB_M = 0.25  # an island's edge is this far off the lanes
+ROUND_M = 0.8
+CORNER_M2 = 8.0
+BARE = 0.6  # as much of an island's ground is no asphalt, at least
+LOOK_M = 0.3
 LANES_M = 5.0  # what two lanes' middles are apart without an island, at least
 
 
@@ -109,3 +123,82 @@ def islands_of(splits: Sequence, projection, ground=None) -> list[shapely.Polygo
             if len(q) >= 2:
                 out.append(shapely.LineString(q).simplify(0.05).buffer(0.5 * wide, quad_segs=4))
     return out
+
+
+def corner_islands(
+    ways: Iterable, lanes: shapely.Geometry, ground=None
+) -> list[tuple[shapely.Polygon, str]]:
+    """The islands between a right-turn lane (a `*_link`) and the corner it cuts, with their
+    kind: "raised_concrete" or "raised_grass". `ways`: the streets as OSM has them (`xz`, `tags`);
+    `lanes`: the carriageways without the corners' curves. Where the photo shows bare asphalt
+    there (a painted island) there is none."""
+    lines, links = [], []
+    for w in ways:
+        hw = w.tags.get("highway", "")
+        if len(w.xz) < 2 or not hw or w.tags.get("bridge", "no") not in ("no", ""):
+            continue
+        if hw in ("service", "track", "footway", "path", "cycleway", "steps", "pedestrian"):
+            continue
+        line = shapely.LineString(w.xz)
+        lines.append(line)
+        if hw.endswith("_link") and line.length <= LINK_M:
+            links.append(line)
+    if not links:
+        return []
+    near = shapely.union_all(links).buffer(LINK_M)
+    lines = [ln for ln in lines if ln.intersects(near)]
+    out = []
+    for face in shapely.get_parts(shapely.polygonize([shapely.union_all(lines)])):
+        rim = face.exterior.buffer(0.01)
+        if face.area > FACE_M2 or max(ln.intersection(rim).length for ln in links) < 8.0:
+            continue
+        # The streets were moved onto the photo's: what they enclose now is the island.
+        zone = face.buffer(4.0)
+        for p in shapely.get_parts(zone.difference(lanes.buffer(KERB_M))):
+            if p.distance(zone.exterior) < 0.01 or not p.intersects(face):
+                continue
+            p = p.buffer(-ROUND_M).buffer(ROUND_M, quad_segs=6)
+            for q in shapely.get_parts(p):
+                if q.area < CORNER_M2:
+                    continue
+                q, kind = _as_seen(q, lanes, ground)
+                q = q.buffer(-ROUND_M).buffer(ROUND_M, quad_segs=6)
+                if q.area >= CORNER_M2 and q.geom_type == "Polygon":
+                    out.append((q.simplify(0.05), kind))
+    return out
+
+
+def _as_seen(island: shapely.Polygon, lanes, ground) -> tuple[shapely.Geometry, str | None]:
+    """What stands on the ground that the lanes leave: its outline in the photo, its kind."""
+    guess = "raised_concrete" if island.area < 60.0 else "raised_grass"
+    if ground is None:
+        return island, guess
+
+    def look(area) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        x0, z0, x1, z1 = area.bounds
+        x, z = np.meshgrid(np.arange(x0, x1, LOOK_M), np.arange(z0, z1, LOOK_M))
+        xz = np.stack([x.ravel(), z.ravel()], axis=1)
+        px = ground.sample_at(xz, 0.15)[:, :3]
+        ok = shapely.contains_xy(area, xz) & np.isfinite(px).all(axis=1)
+        return px.reshape(*x.shape, 3), ok.reshape(x.shape), xz.reshape(*x.shape, 2)
+
+    px, on, xz = look(island)
+    road, by, _ = look(island.buffer(5.0).intersection(lanes))
+    if on.sum() < 20 or by.sum() < 20:
+        return island, guess
+    base = np.median(road[by], axis=0)
+    px = uniform_filter(np.nan_to_num(px), size=(3, 3, 1))
+    lum = px.mean(axis=2)
+    # (soil and winter grass are browner than asphalt, summer grass is greener)
+    tint = px / np.maximum(lum, 1.0)[..., None] - base / base.mean()
+    soft = (tint[..., 0] - tint[..., 2] > 0.09) | (tint[..., 1] > 0.03)
+    pale = lum > PALER * base.mean()
+    solid, k = label(binary_opening((soft | pale) & on, np.ones((3, 3))))
+    if not k:
+        return shapely.Polygon(), None
+    size = np.bincount(solid.ravel())[1:]
+    solid = solid == 1 + int(np.argmax(size))
+    seen = shapely.MultiPoint(xz[solid]).convex_hull.buffer(0.5 * LOOK_M).intersection(island)
+    if size.max() * LOOK_M**2 < BARE * seen.area:
+        return shapely.Polygon(), None
+    return seen, "raised_grass" if np.mean((soft & ~pale)[solid]) > 0.5 else "raised_concrete"

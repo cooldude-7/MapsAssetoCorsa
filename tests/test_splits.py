@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import shapely
 
@@ -9,7 +11,13 @@ from driftmaps.geo.overpass import NetworkData, OsmNode, Way
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.router import Route, RouteEdge
 from driftmaps.geo.splits import APART_M, MOST_M, ClosedSplit, close_route, close_splits
-from driftmaps.geometry.refuges import COL_M, REACH_M, islands_of, read_island
+from driftmaps.geometry.refuges import (
+    COL_M,
+    REACH_M,
+    corner_islands,
+    islands_of,
+    read_island,
+)
 
 PROJ = LocalProjection(45.0, -80.0)
 MAIN = {"highway": "primary", "name": "Main Street"}
@@ -20,7 +28,7 @@ def way(wid, nodes, xy, **tags):
     return Way(wid, tuple(nodes), np.stack([lon, lat], axis=1), tags)
 
 
-def town(length=60.0, apart=6.0, **more):
+def town(length=60.0, apart=5.0, **more):
     """A street along x, split for `length` metres with a cross street through the middle."""
     h, m = apart / 2, length / 2
     one = {**MAIN, "oneway": "yes"}
@@ -62,6 +70,7 @@ def test_real_divided_roads_and_long_ones_stay():
         net, done = close_splits(t, PROJ)
         assert net is t and not done.paths
     assert close_splits(town(), PROJ, keep=[3])[1].paths == ()
+    assert close_splits(town(apart=8.0), PROJ)[1].paths == ()  # a median beside a turn lane
     # Two streets that only meet: another name on the way back.
     t = town()
     ways = tuple(w if w.id != 3 else Way(3, w.nodes, w.lonlat, {**w.tags, "name": "Side Street"})
@@ -134,3 +143,39 @@ def test_without_a_photo_an_island_needs_the_room():
     (isl,) = islands_of([ClosedSplit(ll, np.interp(x, [0, 8, 32, 40], [0, 7.2, 7.2, 0]))], PROJ)
     assert isl.is_valid and 20 < isl.bounds[2] - isl.bounds[0] < 28
     assert isl.contains(shapely.Point(20, 0))
+
+
+class _Photo:
+    """Asphalt, with `colour` inside `area`."""
+
+    def __init__(self, area=None, colour=(200, 196, 186)):
+        self.area, self.colour = area, colour
+
+    def sample_at(self, xz, res):
+        px = np.full((len(xz), 4), 120.0)
+        if self.area is not None:
+            px[shapely.contains_xy(self.area, xz), :3] = self.colour
+        return px
+
+
+def test_a_right_turn_lane_leaves_an_island_at_the_corner():
+    def street(kind, *xz, **tags):
+        return SimpleNamespace(xz=np.array(xz, float), tags={"highway": kind, **tags})
+
+    corner = [(-30, 0), (-22, 5), (-5, 22), (0, 30)]
+    ways = [street("primary", (-90, 0), (-30, 0), (0, 0), (90, 0)),
+            street("secondary", (0, -90), (0, 0), (0, 30), (0, 90)),
+            street("primary_link", *corner)]  # fmt: skip
+    lanes = shapely.union_all([shapely.LineString(w.xz).buffer(h, cap_style="flat")
+                               for w, h in zip(ways, (4.0, 4.0, 2.2), strict=True)])  # fmt: skip
+    ((isl, kind),) = corner_islands(ways, lanes)
+    assert isl.contains(shapely.Point(-7, 7)) and not isl.intersects(lanes)
+    assert isl.area > 40 and kind.startswith("raised")
+    # As large as the photo shows it, and of what it shows; paint on bare asphalt is no island.
+    real = isl.buffer(-1.0)
+    ((seen, kind),) = corner_islands(ways, lanes, _Photo(real))
+    assert kind == "raised_concrete" and 0.8 < seen.intersection(real).area / real.area <= 1.0
+    assert seen.area < 1.25 * real.area
+    assert corner_islands(ways, lanes, _Photo(real, (110, 140, 80)))[0][1] == "raised_grass"
+    assert corner_islands(ways, lanes, _Photo()) == []
+    assert corner_islands(ways[:2], lanes) == []
