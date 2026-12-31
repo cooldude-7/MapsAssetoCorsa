@@ -102,6 +102,8 @@ class RoadRead:
     verge_right: np.ndarray | None = None  # gravel, concrete), NaN: nowhere
     bare_left: np.ndarray | None = None  # (N,) the road ends there (`road_fit`)
     bare_right: np.ndarray | None = None
+    lined_left: np.ndarray | None = None  # (N,) an edge line there, curb or not
+    lined_right: np.ndarray | None = None
 
 
 def _smooth(a: np.ndarray, m: float, axis: int, step: float) -> np.ndarray:

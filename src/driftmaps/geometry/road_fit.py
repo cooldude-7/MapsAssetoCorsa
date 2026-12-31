@@ -182,6 +182,8 @@ class RoadFit:
     pin: np.ndarray | None = None  # the width is what it is there
     bare_left: np.ndarray | None = None  # no curb: an edge line, and bare ground beyond it
     bare_right: np.ndarray | None = None
+    lined_left: np.ndarray | None = None  # an edge line, there or beside a curb further on
+    lined_right: np.ndarray | None = None
 
     def centre_at(self, i: int) -> tuple[int, float] | None:
         """(how many yellow lines, their middle's offset) the photo shows around station `i`;
@@ -204,7 +206,8 @@ class RoadFit:
                        cut(self.lo), cut(self.hi), cut(self.c_lo), cut(self.c_hi),
                        cut(self.n_right), cut(self.n_left), cut(self.edge_left),
                        cut(self.edge_right), cut(self.pin), cut(self.bare_left),
-                       cut(self.bare_right))  # fmt: skip
+                       cut(self.bare_right), cut(self.lined_left),
+                       cut(self.lined_right))  # fmt: skip
 
     def moved(self, side: np.ndarray) -> None:
         """The centre goes `side` (N,) to the left; what the photo showed stays where it is."""
@@ -224,7 +227,8 @@ class RoadFit:
         return RoadFit(r(self.half), r(self.shift, -1), r(self.measured), r(self.use), lines,
                        r(self.hi, -1), r(self.lo, -1), r(self.c_hi, -1), r(self.c_lo, -1),
                        r(self.n_left), r(self.n_right), r(self.edge_right), r(self.edge_left),
-                       r(self.pin), r(self.bare_right), r(self.bare_left))  # fmt: skip
+                       r(self.pin), r(self.bare_right), r(self.bare_left),
+                       r(self.lined_right), r(self.lined_left))  # fmt: skip
 
 
 def join_fits(parts: Sequence[tuple[RoadFit | None, int, int]], keep: np.ndarray) -> RoadFit:
@@ -248,12 +252,13 @@ def _joined_fit(fits: Sequence[tuple[RoadFit | None, int, int]], half: np.ndarra
     nan, no = np.full(n, np.nan), np.zeros(n, int)
     out = RoadFit(half.copy(), np.zeros(n), no > 0, no > 0, [], -half, half.copy(), nan.copy(),
                   nan.copy(), no.copy(), no.copy(), nan.copy(), nan.copy(), None, no > 0,
-                  no > 0)  # fmt: skip
+                  no > 0, no > 0, no > 0)  # fmt: skip
     for f, a, b in fits:
         if f is None:
             continue
         for name in ("half", "shift", "measured", "use", "lo", "hi", "c_lo", "c_hi", "n_right",
-                     "n_left", "edge_left", "edge_right", "bare_left", "bare_right"):  # fmt: skip
+                     "n_left", "edge_left", "edge_right", "bare_left", "bare_right",
+                     "lined_left", "lined_right"):  # fmt: skip
             if getattr(f, name) is not None:
                 getattr(out, name)[a:b] = getattr(f, name)
         for p in f.lines:
@@ -858,6 +863,7 @@ def fit_road(
         setattr(fit, name, e[row])
     if read.bare_left is not None:
         fit.bare_left, fit.bare_right = read.bare_left[row], read.bare_right[row]
+        fit.lined_left, fit.lined_right = read.lined_left[row], read.lined_right[row]
     # -- lines -------------------------------------------------------------------------------
     if not one.all():
         _to_junction(tracks, r, free, one)
@@ -1534,14 +1540,14 @@ def merge_lines(rule: Sequence[PaintLine], fit: RoadFit | None) -> list[PaintLin
 
 
 def _edge_lines(lines: list[PaintLine], fit: RoadFit) -> list[PaintLine]:
-    """The edge lines of a road without curbs, whole however worn they are; what `lines` has
-    near them goes."""
+    """The edge lines of a road without curbs, and on where it gets one, whole however worn
+    they are; what `lines` has near them goes."""
     out = []
-    for bare, sign in ((fit.bare_left, 1.0), (fit.bare_right, -1.0)):
+    for bare, sign in ((fit.lined_left, 1.0), (fit.lined_right, -1.0)):
         if bare is None or not bare.any():
             continue
         off = sign * (fit.half - VERGE_PAVED_M)
-        keep = binary_closing(np.pad(bare, 30), np.ones(31, bool))[30:-30] & fit.use
+        keep = binary_closing(np.pad(bare, 60), np.ones(61, bool))[60:-60] & fit.use
         keep = keep[:-1] & keep[1:]
         for p in lines:
             if p.colour == "white":
@@ -1925,7 +1931,7 @@ class PhotoRoads:
             if t.colour == "yellow":
                 yellow = np.where(np.isfinite(t.offset), t.offset, yellow)
         yellow = _fill(yellow, read.s, LINE_HOLD_M)
-        at, on = {}, {}
+        at, on, lined = {}, {}, {}
         for side in ("left", "right"):
             curb = getattr(read, f"curb_{side}")
             curb = np.zeros(n, bool) if curb is None else curb
@@ -1945,6 +1951,8 @@ class PhotoRoads:
                     k &= (o > getattr(read, side) - back - BIKE_ROOM_M) & ~(line > o)
                 line = np.where(k, o, line)
             curb = getattr(read, f"curb_{side}")
+            near_ = _mean(on[side].astype(float), read.s, 120.0) > 0.05
+            lined[side] = (open_ | near_) & np.isfinite(line)
             k = open_ & np.isfinite(line) & ~on[side]
             if curb is not None:
                 # A curb goes along its edge line at one short distance; what the scan has
@@ -1965,6 +1973,8 @@ class PhotoRoads:
             if out is not None:
                 setattr(read, f"outside_{side}", np.where(here, 0.0, out))
             setattr(read, f"bare_{side}", here)
+            setattr(read, f"lined_{side}", here | _long_runs(lined[side], read.s,
+                                                            VERGE_LINE_LONG_M))  # fmt: skip
             self.stats["verge_km"] += 0.5 * float(here.mean()) * (s[-1] - s[0]) / 1000.0
 
     def _to_walks(self, fit: RoadFit, read: RoadRead, s, xz, left, curbed) -> None:
