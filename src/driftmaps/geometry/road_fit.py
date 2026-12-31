@@ -75,6 +75,7 @@ WHITE_HEIGHT = 0.045  # fainter "lines" are the polish between wheel tracks or t
 YELLOW_HEIGHT = 0.026
 YELLOW_PAIRED = 0.022  # ... beside a clearer one a lane away
 SURE_YELLOW_M = 50.0  # a yellow line this long has a lane beside it
+SURE_LANE_M = 30.0  # ... and a white line beside it for so long is its lane's
 DOUBLE_HEIGHT = 0.07  # two yellow lines blur into one of twice the strength
 TO_JUNCTION_M = 45.0
 BRIDGE_M = 35.0  # a line goes on behind a car or a shadow this long
@@ -115,6 +116,7 @@ HOLD_LINES_M = 120.0  # lines go on beside queued cars and under trees up to the
 LEAST_USE_M = 60.0
 ONE_LANE_M = 4.6  # two lines this close have one lane between them
 SWING_M = 40.0
+STORAGE_LEAST_M = 18.0  # the solid line of a short turn lane
 STORAGE_M = 90.0  # lane lines are solid this far before a junction
 MATCH_M = 1.2  # the rule's line and the photo's this near are one line
 EASE_STATIONS = 30  # of about 1 m
@@ -265,7 +267,11 @@ def _good_tracks(
             low = YELLOW_PAIRED
         if t.height < low or gone[i].mean() > 0.6:
             continue
-        if (t.paint & free).sum() < 12:  # only at a junction: crosswalk bars, stop lines
+        # Only at a junction: crosswalk bars, stop lines. (A turn lane's solid line is longer.)
+        storage = two_way and curbed and t.colour == "white" and len(i) * 0.5 >= STORAGE_LEAST_M
+        storage &= (t.style[i] == 1).mean() > 0.8
+        storage &= ((left - o < LANE_MIN_M) | (right + o < LANE_MIN_M))[i].mean() < 0.3
+        if (t.paint & free).sum() < 12 and not storage:
             continue
         o = np.where(gone, np.nan, o)
         k = np.flatnonzero(np.isfinite(o))
@@ -701,6 +707,13 @@ def fit_road(
             old |= mid & ~left
     old = _mean(old.astype(float), r, 120.0) > 0.05
     e_l[old], e_r[old] = np.nan, np.nan
+    shade = np.zeros(len(r), bool)  # a tree or its shade over the curb: no edge there
+    for e, side in ((e_l, 1), (e_r, -1)):
+        with np.errstate(invalid="ignore"):
+            near = e < _long_yellow(tracks, one, side) + HALF_ROAD_M
+        near &= _mean(near.astype(float), r, 4 * EDGE_WINDOW_M) < 0.5
+        e[near] = np.nan
+        shade |= near
     w = e_l + e_r
     want = 2 * at(half)
     bad = ~free | ~np.isfinite(w) | (w < np.maximum(WIDTH_M[0], np.where(one, 0.6, 0.82) * want))
@@ -712,7 +725,7 @@ def fit_road(
     lone = free & ~old & (np.isfinite(e_l) != np.isfinite(e_r))
     a_l, a_r = np.where(lone, e_l, np.nan), np.where(lone, e_r, np.nan)
     e_l[bad], e_r[bad] = np.nan, np.nan
-    share = _mean((~bad).astype(float), r, 3 * EDGE_WINDOW_M) / np.maximum(
+    share = _mean((~bad | shade & free).astype(float), r, 3 * EDGE_WINDOW_M) / np.maximum(
         _mean(free.astype(float), r, 3 * EDGE_WINDOW_M), 0.15)  # fmt: skip
     m_l, m_r = (_roll(e, r, EDGE_WINDOW_M, 0.3) for e in (e_l, e_r))
     gone = share < EDGE_SHARE
@@ -729,10 +742,12 @@ def fit_road(
         size = int(MOUTH_M / 0.5) | 1
         for m in (m_l, m_r):
             m[k] = np.minimum(m[k], grey_opening(m[k], size=min(size, k.sum()), mode="nearest"))
+    told = []
     for m, e, side in ((m_l, e_l, 1), (m_r, e_r, -1)):  # an edge not seen lies past its lane
         least = _lane_beside(tracks, one, side)
         k = np.isnan(e) & (least > m)
         m[k] = least[k]
+        told.append(k)
     known = np.isfinite(m_l) & np.isfinite(m_r)
     h0 = at(half)
     f_l, f_r = np.where(known, m_l, h0), np.where(known, m_r, h0)
@@ -799,7 +814,8 @@ def fit_road(
         t.offset[t.rows] = _straight(t.offset[t.rows])
     fit.use = pick(use.astype(float)) > 0.5
     if mostly_curbed:
-        _no_curbs(tracks, r, (f_l + f_r) / 2, (f_l - f_r) / 2)
+        _no_curbs(tracks, r, (f_l + f_r) / 2, (f_l - f_r) / 2,
+                  (read.left, read.right), told)  # fmt: skip
         tracks = _one_centre(tracks, f_l, f_r, one)
     fit.lines = [p for t in tracks for p in _paint(t, r, s, fit, one, mostly_curbed)]
     fit.lines = _no_arrows(_beside_yellow(fit.lines), fit, pick(one.astype(float)) > 0.5)
@@ -812,17 +828,35 @@ def fit_road(
 
 def _lane_beside(tracks: list[Track], one: np.ndarray, side: int) -> np.ndarray:
     """(N,) how far a two-way road's asphalt reaches at least on one `side` (1 left, -1 right):
-    outside its long yellow line there is a lane, as wide as its clear white line says."""
-    out = np.full(len(one), np.nan)
-    for t in tracks:
-        if t.colour == "yellow" and len(t.rows) * 0.5 >= SURE_YELLOW_M:
-            out = np.fmax(out, np.where(one, np.nan, side * t.offset))
+    outside its long yellow line there is a lane, as wide as its clear white line says; that
+    line goes on beside a turn lane."""
+    out = _long_yellow(tracks, one, side)
     lane = out + LANE_MIN_M + 0.4
     for t in tracks:
         if t.colour == "white" and t.height >= 0.1:
             d = side * t.offset - out
-            lane = np.where((d > LANE_MIN_M) & (d < ONE_LANE_M), np.fmax(lane, out + d + 0.4), lane)
+            with np.errstate(invalid="ignore"):
+                beside = (d > LANE_MIN_M) & (d < ONE_LANE_M)
+            beside |= _goes_on(d)
+            lane = np.where(beside, np.fmax(lane, out + d + 0.4), lane)
     return lane
+
+
+def _goes_on(d: np.ndarray) -> np.ndarray:
+    """(N,) where a white line, `d` from the yellow one, is a lane's outer line beside a turn
+    lane too: elsewhere it is one lane away, for long."""
+    with np.errstate(invalid="ignore"):
+        one = (d > LANE_MIN_M) & (d < ONE_LANE_M)
+        return (d >= ONE_LANE_M) & (d < 2 * LANE_MOST_M) & (one.sum() * 0.5 >= SURE_LANE_M)
+
+
+def _long_yellow(tracks: list[Track], one: np.ndarray, side: int) -> np.ndarray:
+    """(N,) the outermost long yellow line of a two-way road on one `side`."""
+    out = np.full(len(one), np.nan)
+    for t in tracks:
+        if t.colour == "yellow" and len(t.rows) * 0.5 >= SURE_YELLOW_M:
+            out = np.fmax(out, np.where(one, np.nan, side * t.offset))
+    return out
 
 
 def _gaps(there: np.ndarray, most_m: float) -> list[tuple[int, int]]:
@@ -1436,16 +1470,27 @@ CURB_LINE_M = 0.9  # a white line may be the curb's pale edge this close to it .
 CURB_OUT = 0.25  # ... if so much of it runs off the pavement
 
 
-def _no_curbs(tracks: list[Track], r: np.ndarray, half: np.ndarray, shift: np.ndarray) -> None:
+def _no_curbs(tracks: list[Track], r: np.ndarray, half: np.ndarray, shift: np.ndarray,
+              grass: Sequence[np.ndarray] = (), told: Sequence[np.ndarray] = (),
+              ) -> None:  # fmt: skip
     """A white "line" that runs off the pavement farther along is the edge of the curb or of
-    the sidewalk: no paint where it comes close to the curb on the inside."""
+    the sidewalk: no paint where it comes close to the curb on the inside. The same for one
+    that `told` how wide the road is to the left, right (`_goes_on`), with the `grass` (how far
+    away it begins) right behind it."""
     for t in tracks:
         if t.colour != "white":
             continue
         with np.errstate(invalid="ignore"):
             room = half - np.abs(t.offset - shift)
             seen = np.isfinite(room)
-            if np.mean(room[seen] < -0.3) > CURB_OUT:
+            curb = False
+            for edge, here, side in zip(grass, told, (1, -1), strict=False):
+                d = side * t.offset - _long_yellow(tracks, np.zeros(len(r), bool), side)
+                if (_goes_on(d) & here).sum() > 10:
+                    behind = edge - side * t.offset
+                    behind = behind[np.abs(behind) < 1.5]
+                    curb |= len(behind) > SURE_LANE_M and np.median(behind) < CURB_BACK_M
+            if curb or np.mean(room[seen] < -0.3) > CURB_OUT:
                 t.style[seen & (room < CURB_LINE_M)] = 0
 
 
