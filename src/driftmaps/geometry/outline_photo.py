@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import product
 
 import numpy as np
 import shapely
@@ -48,6 +49,10 @@ HOME_COST = 0.015  # per metre from the edge as built
 HOLD = 0.02  # against moving a curb without a reason
 HOLD_END = 30.0  # ... and where the intersection ends
 VERGE_M, ALONGSIDE = 1.6, 0.12  # an edge this near a verge, and hardly turning from it
+BARE_LONG_M, BARE_IN_M = 30.0, (6.0, 3.5)  # a side without a curb: looked at so far along, inside
+CURBED, BARE_SEEN = 0.45, 0.3  # shares of it with a curb (at most), with the ground's edge
+SAME_M, UNSURE, GRASS_NEAR = 0.45, 0.1, 0.15
+ROAD_IN_M, ROAD_LONG_M = (2.5, 5.5), 15.0  # what the road itself looks like, for comparison
 OPEN_M = 9.0  # an edge with more road this close behind it is a median's
 
 
@@ -167,9 +172,16 @@ def read_edges(
             if there.sum() * ALONG_M < 8.0 and (sure > 0.0).sum() * ALONG_M < 8.0:
                 continue
             step = across[path] - (behind_m - CURB_TOP_M)
+            there &= ~_grass_before(scan, sample, asphalt, p, normal, step)
+            grass, bare = _bare_sides(scan, sample, asphalt, p, normal, shut, there)
+            with np.errstate(invalid="ignore"):  # (a wall behind the sidewalk is no curb)
+                there &= ~bare | (np.abs(step - _between(grass)) < SAME_M)
             want = np.where(there, step, want)
             sure = np.where(_wider(hole.any(axis=1)), 0.0, 0.3 * sure)
             seen, sure = np.where(there, step, np.nan), np.where(there, 1.0, sure)
+            there = bare & np.isfinite(grass) & ~there
+            want, seen = (np.where(there, grass - behind_m, v) for v in (want, seen))
+            sure = np.where(there, 1.0, np.where(bare, np.minimum(sure, UNSURE), sure))
         want, seen = np.where(known, 0.0, want), np.where(known, verge, seen)
         sure = np.where(known, 1.0, sure)
         home = np.zeros(n) if first is None else _back_home(p, normal, first, 2 * reach)
@@ -180,6 +192,82 @@ def read_edges(
         move[far > none_m] = 0.0
         out.append(Edge(p, normal, seen, np.clip(move, -reach, reach)))
     return out
+
+
+def _grass_before(scan, sample, asphalt, p, normal, step) -> np.ndarray:
+    """(N,) whether the ground in front of a step is not the road's: that step is a bank or a
+    garden's wall behind the verge, not the curb."""
+    from driftmaps.geometry.street_curbs import GRASS, GRASS_ALONE, GRASS_GREEN, GRASS_IN
+
+    inside = np.arange(-GRASS_IN[0], -GRASS_IN[1] + 0.01, 0.2)
+    at = p[:, None] + normal[:, None] * (step[:, None] + inside)[..., None]
+    road = p[:, None] - normal[:, None] * np.linspace(*ROAD_IN_M, 6)[None, :, None]
+    on = shapely.contains_xy(asphalt, road[..., 0], road[..., 1])
+    size = int(ROAD_LONG_M / ALONG_M)
+
+    def level(v, k):  # the mean along the edge of what is known
+        know = np.isfinite(v)
+        few = uniform_filter1d(know.mean(axis=1), k, mode="wrap")
+        v = uniform_filter1d(np.where(know, v, 0.0).mean(axis=1), k, mode="wrap")
+        return np.where(few > 0.1, v / np.maximum(few, 1e-9), np.nan)
+
+    with np.errstate(invalid="ignore"):
+        ratio = level(scan.lights(at), int(AVERAGE_M / ALONG_M))
+        ratio /= level(np.where(on, scan.lights(road), np.nan), size)
+        out = ratio > GRASS_ALONE
+        if sample is not None:
+            leaf = level(_green(sample(at.reshape(-1, 2))).reshape(at.shape[:2]),
+                         int(AVERAGE_M / ALONG_M))  # fmt: skip
+            # (a parking lane of new asphalt or a bus stop's concrete shines as bright, and has
+            # its curb; the sidewalk behind a verge has the verge before and after it)
+            grass = (ratio > GRASS) & (leaf > GRASS_GREEN)
+            many = uniform_filter1d(grass.astype(float), int(BARE_LONG_M / ALONG_M), mode="wrap")
+            out = grass | (out & (many > GRASS_NEAR))
+    return out
+
+
+def _bare_sides(scan, sample, asphalt, p, normal, shut, there) -> tuple[np.ndarray, np.ndarray]:
+    """Where the asphalt ends without a curb: (how far out the ground beside it begins, NaN: not
+    seen; which points of the outline lie on such a side)."""
+    from driftmaps.geometry.street_curbs import read_lawn
+
+    n = len(p)
+    grass, bare = np.full(n, np.nan), np.zeros(n, bool)
+    first = int(np.argmax(shut)) if shut.any() else 0
+    order = np.roll(np.arange(n), -first)
+    ends = np.flatnonzero(np.diff(np.r_[1, shut[order].astype(int), 1]))
+    size = int(BARE_LONG_M / ALONG_M)
+    green = None if sample is None else (lambda q: _green(sample(q)))
+    for a, b in ends.reshape(-1, 2):
+        k = order[a:b]
+        share = uniform_filter1d(there[k].astype(float), size, mode="reflect")
+        if len(k) < size // 2 or share.min() > CURBED:
+            continue
+        got = np.full(len(k), np.nan)
+        # (from farther in, where the road is that wide; by the scan alone under trees)
+        for leaf, deep in product(dict.fromkeys((green, None)), BARE_IN_M):
+            at = p[k] - deep * normal[k]
+            road = shapely.contains_xy(asphalt, *at.T)
+            if road.any():
+                now = np.where(road, read_lawn(scan, at, normal[k], leaf) - deep, np.nan)
+                got = np.where(np.isfinite(got), got, now)
+        seen = uniform_filter1d(np.isfinite(got).astype(float), size, mode="reflect")
+        grass[k] = got
+        bare[k] = (share < CURBED) & (seen > BARE_SEEN)
+    return grass, bare
+
+
+def _green(px: np.ndarray) -> np.ndarray:
+    px = np.asarray(px, float)
+    if px.shape[1] < 4:
+        return np.full(len(px), np.nan)
+    return (px[:, 3] - px[:, 0]) / (px[:, 3] + px[:, 0] + 1e-3)
+
+
+def _between(v: np.ndarray) -> np.ndarray:
+    on = np.isfinite(v)
+    k = np.arange(len(v))
+    return np.interp(k, k[on], v[on], period=len(v)) if on.any() else v
 
 
 def _along(a: np.ndarray) -> np.ndarray:

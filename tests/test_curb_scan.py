@@ -1,11 +1,13 @@
 """Curbs, islands and whole streets from a laser scan with a known ground."""
 
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
 import shapely
 
 from driftmaps.geometry import curb_scan, street_curbs
+from driftmaps.geometry.network import _until_it_fits
 from driftmaps.geometry.outline_photo import read_edges, redrawn
 
 HALF = 4.0  # the made-up street: curbs at x = -4 and 4, along z
@@ -265,3 +267,34 @@ def test_a_hole_on_a_medians_nose_is_part_of_it_and_a_car_beside_it_is_not():
     (got,) = curb_scan.with_holes(patch, [median], shapely.Polygon())
     assert got.bounds[3] > 23.5 and got.bounds[2] < 16.0
     assert curb_scan.with_holes(patch, [], median) == []
+
+
+def test_an_intersections_side_without_a_curb_ends_at_the_grass_not_at_the_wall_behind():
+    """East: no curb, a verge, the sidewalk in it for a while, and a garden's bank behind. West:
+    a curb behind a parking lane of new, brighter asphalt."""
+    def ground(x, z):
+        bank = 0.4 * np.clip((x - HALF - 2.5) / 0.4, 0.0, 1.0)
+        return 0.02 * z + np.where(x < -HALF, CURB, 0.0) + bank
+
+    light = lambda x, z: np.where((x > HALF) | (x < -HALF + 2.0), 1.5 * DARK, DARK)  # noqa: E731
+    patch = curb_scan.CurbScan(Reader(ground, light)).patch((0.0, 0.0), 40.0)
+
+    def photo(q):
+        walk = (q[:, 0] > HALF) & (abs(q[:, 1]) < 5)
+        green = ((q[:, 0] > HALF) & ~walk) | (q[:, 0] < -HALF - 0.4)
+        out = np.where(green[:, None], [90.0, 100, 70, 160], [90.0, 92, 95, 100])
+        return np.where(walk[:, None], [150.0, 148, 140, 165], out)
+
+    z = np.arange(-60.0, 61.0)
+    wavy = np.stack([HALF + 1.2 * np.sin(z / 9.0), z], axis=1)  # as the map's lines had it
+    built = shapely.Polygon([(-HALF + 0.5, -60), *wavy, (-HALF + 0.5, 60)])
+    read = partial(read_edges, photo, centre=(0, 0), behind_m=0.5, full_m=20.0, none_m=34.0,
+                   scan=patch, first=built)  # fmt: skip
+    disc = shapely.Point(0, 0).buffer(48.0)
+    more, less = _until_it_fits(built, read(built), disc, read)
+    now = max(shapely.get_parts(built.union(more).difference(less)), key=lambda g: g.area)
+    at = shapely.get_coordinates(shapely.segmentize(now.exterior, 0.5))
+    at = at[abs(at[:, 1]) < 18]
+    east, west = at[at[:, 0] > 0, 0], at[at[:, 0] < 0, 0]
+    assert abs(east - (HALF - 0.5)).max() < 0.4
+    assert abs(west + HALF - 0.5).max() < 0.4
