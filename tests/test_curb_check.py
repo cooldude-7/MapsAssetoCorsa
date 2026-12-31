@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import shapely
 
 from driftmaps.geometry import curb_scan
@@ -63,6 +64,27 @@ def test_a_corner_without_its_curve_is_found():
     hits = photo_edge.photo_edge(ctx(square))["curb_off_photo"]
     assert hits and all(h["xz"][0] > 0 and h["xz"][1] > 0 for h in hits)
     assert max(h["xz"][0] for h in hits) < SMALL_M[0]
+
+
+def test_a_pinch_is_found_unless_the_real_curbs_have_it():
+    row = np.arange(0.0, 200.0, street_edge.ROW_M)
+    there = np.abs(row - 90.0) < 10.0
+    nobody = np.zeros(len(row), bool)
+    for change in (-1.2, 1.2):
+        width = 11.0 + change * there
+        (at, metres, _), = street_edge.pinches(width, nobody)
+        assert abs(row[at] - 90.0) < 11.0 and metres == pytest.approx(change)
+        assert street_edge.pinches(width, there) == []
+    # a lane more, and the taper to it, are no pinch
+    wider = 8.0 + 3.5 * np.clip((row - 60.0) / 30.0, 0.0, 1.0)
+    assert street_edge.pinches(wider, nobody) == []
+
+
+def test_a_pinched_street_is_found_in_the_map():
+    assert street_edge.street_width(ctx(REAL)) == {}
+    bite = shapely.union_all([shapely.box(3.0, 45, 9, 60), shapely.box(-9, 45, -3.0, 60)])
+    hits = street_edge.street_width(ctx(REAL.difference(bite)))["street_pinch"]
+    assert hits and all(abs(h["xz"][0]) < 1 and 40 < h["xz"][1] < 65 for h in hits)
 
 
 def test_a_street_beside_its_curbs_is_found():

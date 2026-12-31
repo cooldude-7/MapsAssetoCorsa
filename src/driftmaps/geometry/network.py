@@ -3091,7 +3091,11 @@ def _urban_section(
     main = SimpleNamespace(model=model, xz=model.centre[:, [0, 2]])
     got = path_zones(main.xz, model.left[:, [0, 2]], model.half_width, model.s, far)
     if route_walks is not None and walks:
-        strips += _walk_strips(main, walks, far, route_walks, got)
+        # (only where the route's section is made here: elsewhere its own lies beside it)
+        here = np.zeros(len(model), bool)
+        here[ri] = here[ri + 1] = True
+        walked = tuple(np.asarray(w, bool) & here for w in route_walks)
+        strips += _walk_strips(main, walks, far, walked, got)
         # Its corners have no sidewalk on a side where it has none (but across a street's mouth
         # it has none either way).
         for walk, sign in zip(route_walks, (1.0, -1.0), strict=True):

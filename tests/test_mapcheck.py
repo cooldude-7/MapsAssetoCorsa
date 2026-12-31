@@ -89,6 +89,14 @@ def test_ground_above_the_road():
     assert hits["terrain_over_surface"][0]["depth"] == pytest.approx(0.2)
 
 
+def test_grass_over_the_road():
+    curb = {**ASPHALT, "1KERB_net000": quad(0, 3.7, 200, 4.4, 0.1)}
+    assert kinds(surfaces.covered(scene(curb))) == {}  # (its own curb)
+    fine = {"1ROAD_c000": np.concatenate([quad(x, -4, x + 2, 4) for x in range(0, 200, 2)])}
+    grass = {**curb, **fine, "1GRASS_bv_net000": quad(60, -6, 90, 6, 0.1)}
+    assert kinds(surfaces.covered(scene(grass))) == {"road_covered": 1}
+
+
 def test_ground_in_a_bridge():
     deck = SimpleNamespace(s0=80.0, s1=120.0, face0=81.0, face1=119.0, solid=False, thickness=1.0)
     for ground, want in ((-5.0, {}), (-0.4, {"terrain_in_bridge": 1})):

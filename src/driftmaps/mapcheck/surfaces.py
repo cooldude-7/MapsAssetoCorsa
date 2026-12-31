@@ -13,6 +13,8 @@ from driftmaps.mapcheck.context import Ctx
 
 TERRAIN = r"^1(GRASS|DIRT)_t|^far_"
 SURFACE = r"^1ROAD_|^1KERB|^1GRAVEL|^1GRASS_(isl|blvd|bv)"
+BESIDE = r"^1GRASS_(bv|blvd)|^1KERB_(?!isl)"
+COVERED_M2, COVERED_WIDE_M = 3.0, 1.0  # a curb lies over the edge of the asphalt anyway
 PAINT = r"^paint_|^marks_"
 DRIVE = r"^1ROAD_(c|net|ap_net|apron|apron_c|dw)\d|^1GRAVEL_(c|net|dw)\d"
 
@@ -220,6 +222,25 @@ def paint(ctx: Ctx) -> dict[str, list[dict]]:
             hits.append(h)
     res["paint_zfight"] = hits
     return res
+
+
+def covered(ctx: Ctx) -> dict[str, list[dict]]:
+    """Grass or concrete of the section beside the streets that lies over the road itself."""
+    top, sid, names = ctx.pick(BESIDE)
+    road, _, _ = ctx.pick(DRIVE)
+    if not len(top) or not len(road):
+        return {}
+    pts, tid = surf.samples(road, inset=0.4)
+    keep = np.linalg.norm(np.cross(road[:, 1] - road[:, 0], road[:, 2] - road[:, 0]), axis=1)
+    pts = pts[keep[tid] > 0.1]
+    over = ctx.locator(BESIDE).reduce(pts[:, [0, 2]], "max") - pts[:, 1]
+    xz = pts[np.isfinite(over) & (over > 0.0) & (over < 0.6)][:, [0, 2]]
+    hits = []
+    for q in np.unique(lab := surf.clusters(xz, 3.0)):
+        hull = shapely.convex_hull(shapely.multipoints(xz[lab == q]))
+        if hull.area > COVERED_M2 and not hull.buffer(-COVERED_WIDE_M / 2).is_empty:
+            hits.append({**ctx.where(xz[lab == q][0]), "area": round(hull.area, 1)})
+    return {"road_covered": hits} if hits else {}
 
 
 def _inside(area: shapely.Geometry, step: float) -> np.ndarray:

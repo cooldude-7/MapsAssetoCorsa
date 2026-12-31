@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 import shapely
+from scipy.ndimage import grey_closing, grey_opening, median_filter
 from scipy.spatial import cKDTree
 
 from driftmaps.geometry.street_curbs import FACE_M, ROW_M, read_curbs
@@ -16,6 +17,10 @@ from driftmaps.mapcheck.context import Ctx
 
 OFF_M = 0.7
 RUN_M = 12.0  # shorter ones are a bay or a widened mouth, that a street of a width goes past
+PINCH_M = 0.6
+PINCH_REACH_M = 60.0  # what is wider or narrower for longer than this is a lane more or less
+PINCH_LEAST_M = 3.0
+MOUTH_M = 14.0  # from a junction beyond the street's edge: its corners widen the asphalt
 CLEAR_M = 30.0  # from an intersection: `photo_edge` looks there
 CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
                      "living_street"})  # fmt: skip
@@ -54,6 +59,99 @@ def stretches(off: np.ndarray, free: np.ndarray) -> list[tuple[int, float, float
     return out
 
 
+def pinches(width: np.ndarray, seen: np.ndarray) -> list[tuple[int, float, float]]:
+    """(row, metres too wide (+) or narrow (-), metres long) where a street of `width` (N,)
+    every `ROW_M` gets narrower or wider for a short while only. `seen` (N,): the real curbs
+    are known to do the same there."""
+    n = int(PINCH_REACH_M / ROW_M) | 1
+    if len(width) < n:
+        return []
+    w = np.pad(median_filter(width, 5, mode="nearest"), n, mode="edge")
+    out = []
+    for off in (w - grey_opening(w, n), w - grey_closing(w, n)):
+        off = off[n:-n]
+        rows = np.flatnonzero((np.abs(off) > PINCH_M) & ~seen)
+        for part in np.split(rows, np.flatnonzero(np.diff(rows) > 8) + 1):
+            if len(part) * ROW_M >= PINCH_LEAST_M:
+                k = part[np.argmax(np.abs(off[part]))]
+                out.append((int(k), float(off[k]), len(part) * ROW_M))
+    return out
+
+
+def _built_width(road, p: np.ndarray, normal: np.ndarray, half: np.ndarray) -> np.ndarray:
+    """The width (N,) of the asphalt `road` across the points `p` of a street's middle."""
+    reach = (half + 4.0)[:, None]
+    rays = shapely.linestrings(np.stack([p - normal * reach, p + normal * reach], axis=1))
+    parts, at = shapely.get_parts(shapely.intersection(rays, road), return_index=True)
+    out = np.full(len(p), np.nan)
+    mine = shapely.dwithin(parts, shapely.points(p)[at], 0.3)
+    out[at[mine]] = shapely.length(parts[mine])
+    return out
+
+
+def _street_lines(ctx: Ctx) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    m = ctx.geo.model
+    xz, bridge = m.centre[:, [0, 2]], np.asarray(m.bridge, bool)
+    shown = ~np.asarray(ctx.net.masks.hidden, bool)  # (free roam: part of its route may not be)
+    edge = np.diff(np.concatenate([[False], shown, [False]]).astype(int))
+    lines = [(xz[a : b + 1], m.half_width[a : b + 1], bridge[a : b + 1])
+             for a, b in zip(np.flatnonzero(edge > 0), np.flatnonzero(edge < 0), strict=True)
+             if b - a > 2]  # fmt: skip
+    return lines + [
+        (r.xz, r.model.half_width, np.zeros(len(r.xz), bool)) for r in ctx.net.side_roads
+        if r.highway in CLASSES and r.paved and r.length > 2 * CLEAR_M]  # fmt: skip
+
+
+def street_width(ctx: Ctx) -> dict[str, list[dict]]:
+    """Streets that narrow or bulge for a few metres where the real curbs do not."""
+    net = ctx.net
+    if net is None or net.urban_bands.get("curb") is None:
+        return {}
+    left, right = (np.asarray(c)[:, [0, 2]] for c in net.route_columns[:2])
+    quads = shapely.polygons(np.stack([left[:-1], left[1:], right[1:], right[:-1]], axis=1))
+    quads = shapely.make_valid(quads[~net.masks.hidden])
+    road = [net.polygons["asphalt"], *quads]
+    if net.polygons.get("islands") is not None:
+        road.append(net.polygons["islands"])
+    road = shapely.union_all(road, grid_size=0.001)
+    if not net.route_cut.is_empty:
+        road = road.difference(net.route_cut)
+    parts = shapely.get_parts(road.buffer(0.03))
+    tree = shapely.STRtree(parts)
+    mouths = [x.centre for x in net.intersections]
+    mouths += [j.xz for j in getattr(net, "junctions", ())]
+    near = cKDTree(np.asarray(mouths, float).reshape(-1, 2)) if mouths else None
+    scan, hits = getattr(net, "curbs", None), []
+    for xz, half, bridge in _street_lines(ctx):
+        xz = np.asarray(xz, float)
+        s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xz, axis=0).T))])
+        r = np.arange(0.0, s[-1], ROW_M)
+        p = np.stack([np.interp(r, s, xz[:, k]) for k in (0, 1)], axis=1)
+        if len(p) < 3:
+            continue
+        t = np.gradient(p, axis=0)
+        t /= np.maximum(np.hypot(*t.T)[:, None], 1e-9)
+        h = np.interp(r, s, np.broadcast_to(half, s.shape))
+        here = shapely.union_all(parts[tree.query(shapely.LineString(p).buffer(float(h.max())))])
+        built = _built_width(here, p, np.stack([t[:, 1], -t[:, 0]], axis=1), h)
+        mouth = np.zeros(len(p), bool) if near is None else near.query(p)[0] < MOUTH_M + h
+        width = np.where(mouth | np.isnan(built), 2.0 * h, built)
+        found = pinches(width, np.zeros(len(p), bool))
+        if not found:
+            continue
+        real = np.zeros(len(p), bool)
+        if scan is not None:  # a bus bay, a narrowed crossing: the curbs are there
+            off = off_curbs(scan, xz, np.broadcast_to(half, s.shape))[1][: len(p)]
+            with np.errstate(invalid="ignore"):
+                there = (2.0 * h + off.sum(axis=1) - width)[: len(off)]
+                real[: len(off)] = np.abs(there) < 0.6 * PINCH_M
+            real = median_filter(real.astype(np.uint8), 9, mode="nearest") > 0
+        on_deck = np.interp(r, s, bridge.astype(float)) > 0.0
+        hits += [{**ctx.where(p[i]), "metres": round(d, 1), "length": round(n, 1)}
+                 for i, d, n in pinches(width, real | on_deck)]  # fmt: skip
+    return {"street_pinch": hits} if hits else {}
+
+
 def street_edge(ctx: Ctx) -> dict[str, list[dict]]:
     net = ctx.net
     scan = getattr(net, "curbs", None)
@@ -62,12 +160,7 @@ def street_edge(ctx: Ctx) -> dict[str, list[dict]]:
         return {}
     nodes = np.array([x.centre for x in net.intersections], float).reshape(-1, 2)
     tree = cKDTree(nodes) if len(nodes) else None
-    m = ctx.geo.model
-    lines = [(m.centre[:, [0, 2]], m.half_width, np.asarray(m.bridge, bool))]
-    if getattr(ctx.geo, "area", None) is not None:  # free roam: its route is only a frame
-        lines = []
-    lines += [(r.xz, r.model.half_width, np.zeros(len(r.xz), bool)) for r in net.side_roads
-              if r.highway in CLASSES and r.paved and r.length > 2 * CLEAR_M]  # fmt: skip
+    lines = _street_lines(ctx)
     hits, metres = [], []
     shapely.prepare(curbed)
     pixels = getattr(net, "photo_pixels", None)

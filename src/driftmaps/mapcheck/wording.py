@@ -7,6 +7,7 @@ from __future__ import annotations
 KINDS: dict[str, str] = {
     # The road itself
     "surface_hole": "There is a hole in the road.",
+    "road_covered": "Grass or a sidewalk lies over the road.",
     "terrain_over_surface": "The ground comes up through the road or its curb.",
     "terrain_in_bridge": "The ground comes up into a bridge.",
     "surface_step": "There is a small step where two road surfaces meet.",
@@ -17,6 +18,7 @@ KINDS: dict[str, str] = {
     "island_missing": "A real traffic island is missing here.",
     "island_not_there": "This traffic island is not there in reality.",
     "street_off_curb": "The edge of this street is not where its real curb is.",
+    "street_pinch": "This street gets narrower or wider for a few metres, and no real curb does.",
     "curb_not_seen": "The real curbs of this intersection are hidden, so they are a guess.",
     # Things in the way
     "building_on_road": "A building stands on the road.",
