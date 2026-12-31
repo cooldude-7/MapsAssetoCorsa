@@ -561,6 +561,8 @@ def test_arrows_stand_between_the_painted_lines():
     assert three.lane_middles(20, True) == pytest.approx([3.2, -0.6, -3.8])
     three.lines = [PaintLine("white", np.full(n, 0.1), 0.1, np.ones(n - 1, bool), "lane")]
     assert np.isnan(three.lane_middles(20, True)[1])  # a line runs there: no arrow
+    three.lines = [PaintLine("white", np.full(n, 2.9), 0.1, np.ones(n - 1, bool), "lane")]
+    assert three.lane_middles(20, True)[0] == pytest.approx(4.15)  # a narrow turn lane
 
 
 def test_no_line_down_the_middle_of_a_lane():

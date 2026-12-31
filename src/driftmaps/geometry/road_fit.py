@@ -1510,7 +1510,7 @@ def _one_centre(
 
 
 HALF_LANE_M = (0.9, 2.3)  # from its neighbours: a line down the middle of a turn lane
-SPLIT_LANE_M = (2.9, 4.4)  # ... that wide
+SPLIT_LANE_M = (2.4, 4.4)  # ... that wide
 
 
 def _no_arrows(lines: list[PaintLine], fit: RoadFit, one: np.ndarray) -> list[PaintLine]:
@@ -1532,7 +1532,12 @@ def _no_arrows(lines: list[PaintLine], fit: RoadFit, one: np.ndarray) -> list[Pa
         a, b = HALF_LANE_M
         mid = one[:-1] & alone & (left > a) & (left < b) & (right < b)
         mid &= (left + right > SPLIT_LANE_M[0]) & (left + right < SPLIT_LANE_M[1])
-        keep = p.keep if p.colour != "white" else p.keep & ~mid
+        keep = p.keep.copy()
+        if p.colour == "white":  # (the piece of line as a whole, or none of it)
+            i = np.flatnonzero(keep)
+            for g in np.split(i, np.flatnonzero(np.diff(i) > 12) + 1):
+                if len(g) and mid[g].mean() > 0.5:
+                    keep[g] = False
         out.append(PaintLine(p.colour, p.offset, p.width, keep, p.role))
     return [p for p in out if p.keep.any()]
 

@@ -57,6 +57,7 @@ BROKEN_GAP_M = 6.0
 BROKEN_GAP_RURAL_M = 9.0
 LANE_LINE_WIDTH_M = 0.10
 LANE_LEAST_M, LANE_MOST_M = 2.3, 5.5  # room between two lines that is one lane
+ARROW_LANE_M = 2.0  # room enough for an arrow where the lane is known
 
 _TURN_ONLY = frozenset({"left", "right", "sharp_left", "sharp_right", "slight_left",
                         "slight_right", "reverse", "merge_to_left", "merge_to_right"})  # fmt: skip
@@ -195,7 +196,13 @@ class RoadLanes:
         out = [float(mids[np.argmin(np.abs(mids - c))]) if len(mids) else c for c in centres]
         near = all(abs(o - c) < 1.8 for o, c in zip(out, centres, strict=True))
         out = out if near and len(set(out)) == len(out) else centres
-        return [c if np.min(np.abs(at - c)) > 0.5 * LANE_LEAST_M - 0.05 else np.nan for c in out]
+        for k, c in enumerate(out):
+            if np.min(np.abs(at - c)) <= 0.5 * LANE_LEAST_M - 0.05:
+                j = int(np.clip(np.searchsorted(at, c), 1, len(at) - 1))  # the gap it lies in
+                mid = float(0.5 * (at[j - 1] + at[j]))
+                fits = ARROW_LANE_M <= at[j] - at[j - 1] < LANE_MOST_M and abs(mid - c) < 1.2
+                out[k] = mid if fits else np.nan
+        return out
 
 
     def solid_back(self, s: np.ndarray, end: float, forward: bool) -> list[float]:
