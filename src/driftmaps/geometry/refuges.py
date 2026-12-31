@@ -190,6 +190,12 @@ def corner_islands(
     return out
 
 
+def kind_of(island: shapely.Polygon, lanes, ground) -> str:
+    """"raised_grass" or "raised_concrete", for an island that is known to stand there."""
+    kind = _as_seen(island, lanes, ground)[1]
+    return kind or "raised_concrete"
+
+
 def _as_seen(island: shapely.Polygon, lanes, ground) -> tuple[shapely.Geometry, str | None]:
     """What stands on the ground that the lanes leave: its outline in the photo, its kind."""
     guess = "raised_concrete" if island.area < 60.0 else "raised_grass"

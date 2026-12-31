@@ -71,12 +71,12 @@ def test_the_build_step_adds_cuts_and_reports_what_the_route_has_too_much():
     x = ix.Intersection((1,), [ix.Arm([leg])], "signal")
     side = SimpleNamespace(paved=True)
     carriage = [stem]
-    cut = _photo_outline([x], [j], {1}, [side], carriage, route, photo)
+    cut, _ = _photo_outline([x], [j], {1}, [side], carriage, route, photo)
     whole = shapely.union_all([carriage[0], j.fillets, *route]).difference(cut)
     assert off(whole.buffer(0.05).buffer(-0.05)) < 0.6
     assert cut.area > 30 and cut.bounds[3] < -4.0
     # A rural junction has no curb to move.
-    assert _photo_outline([x], [j], set(), [side], carriage, route, photo).is_empty
+    assert _photo_outline([x], [j], set(), [side], carriage, route, photo)[0].is_empty
 
 
 def strip(paint, rows=380, cols=130):

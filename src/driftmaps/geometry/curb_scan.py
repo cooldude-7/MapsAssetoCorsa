@@ -13,7 +13,19 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
-from scipy.ndimage import gaussian_filter, map_coordinates
+from scipy.ndimage import (
+    binary_closing,
+    binary_dilation,
+    binary_erosion,
+    binary_fill_holes,
+    binary_opening,
+    find_objects,
+    gaussian_filter,
+    label,
+    map_coordinates,
+    maximum_filter,
+    minimum_filter,
+)
 
 from driftmaps.parallel import pool
 
@@ -43,6 +55,12 @@ class Patch:
         ij = (np.asarray(xz, float) - self.origin) / CELL_M - 0.5
         got = map_coordinates(grid, [ij[..., 1], ij[..., 0]], order=1, cval=np.nan)
         return got
+
+    def cells(self) -> tuple[np.ndarray, np.ndarray]:
+        """The x and z of the grid's cells, as `np.meshgrid` gives them."""
+        n, m = self.height.shape
+        x, z = (o + (np.arange(k) + 0.5) * CELL_M for o, k in zip(self.origin, (m, n), strict=True))
+        return tuple(np.meshgrid(x, z))
 
     def heights(self, xz: np.ndarray) -> np.ndarray:
         return self._at(self.height, xz)
@@ -139,3 +157,157 @@ def curbness(step: np.ndarray) -> np.ndarray:
     v = np.clip((step - STEP_NONE_M) / (STEP_SURE_M - STEP_NONE_M), 0.0, 1.0)
     side = np.pad(step, ((0, 0), (1, 1)), constant_values=-np.inf)
     return v * ((step >= side[:, :-2]) & (step > side[:, 2:]))
+
+
+ROAD_SMOOTH_M = (3.0, 6.0)
+NEAR_ROAD_M = 1.2
+CURB_SLOPE = 0.16  # no road is that steep over half a metre
+RIM_M = 0.45  # across an island's edge the ground ...
+RIM_STEP_M = 0.075  # ... rises by this much ...
+RIM_SHARE = 0.6  # ... along this much of it
+RAISED_M = 0.055  # above the road beside it: something with a curb round it
+ISLAND_LEAST_M2 = 2.5
+ISLAND_THIN_M = 0.5
+ISLAND_FOOT_M = 0.15  # the outline found is this far inside the curb's foot
+HULL_SHARE = 0.62
+ROUND_M = 0.5
+BESIDE_M, BESIDE_SHARE = 1.3, 0.35
+EDGE_M = 0.45  # what is raised this near the road's own edge belongs to the edge
+
+
+def raised(patch: Patch, paved: shapely.Geometry) -> tuple[np.ndarray, np.ndarray]:
+    """(height over the road surface, on the patch's grid; which cells lie in `paved`)."""
+    h = patch.height
+    inside = shapely.contains_xy(paved, *patch.cells()) & np.isfinite(h)
+    level = float(np.median(h[inside])) if inside.any() else 0.0
+    f = np.where(np.isfinite(h), h - level, 0.0)
+    dz, dx = np.gradient(f, CELL_M)
+    steep = binary_dilation(np.hypot(dx, dz) > CURB_SLOPE, iterations=2)
+    road, over = inside & ~steep, np.zeros(h.shape)
+    for _ in range(3):
+        over = f - _surface(f, road)
+        road = inside & ~steep & (over < RAISED_M)
+    # A road is domed: near by it is known best, once what stands on it is left out.
+    solid = binary_dilation(_blobs(inside & (over > RAISED_M) & (_rim(over) > 0.0)), iterations=2)
+    over = f - _surface(f, inside & ~steep & ~solid, NEAR_ROAD_M)
+    return np.where(np.isfinite(h), over, np.nan), inside
+
+
+def _surface(f: np.ndarray, road: np.ndarray, *first: float) -> np.ndarray:
+    """The heights `f` of the `road` cells, smoothed and carried on over the others."""
+    out, have = np.zeros(f.shape), np.zeros(f.shape, bool)
+    for size in (*first, *ROAD_SMOOTH_M):
+        w = gaussian_filter(road.astype(float), size / CELL_M)
+        here = ~have & (w > 0.05)
+        out[here] = (gaussian_filter(np.where(road, f, 0.0), size / CELL_M) / (w + 1e-9))[here]
+        have |= here
+    return out
+
+
+def _blobs(high: np.ndarray) -> np.ndarray:
+    thin = int(round(0.5 * ISLAND_THIN_M / CELL_M))
+    return binary_opening(binary_closing(high, iterations=2), iterations=thin)
+
+
+def _rim(over: np.ndarray) -> np.ndarray:
+    """1 for the cells of every raised blob that has a curb round most of it, else 0."""
+    v = np.nan_to_num(over)
+    runs, _ = label(_blobs(v > RAISED_M))
+    out = np.zeros(over.shape)
+    n = int(round(RIM_M / CELL_M))
+    for j, box in enumerate(find_objects(runs), start=1):
+        wide = tuple(slice(max(b.start - 2 * n, 0), b.stop + 2 * n) for b in box)
+        blob, a = runs[wide] == j, v[wide]
+        size = 2 * n + 1
+        low = minimum_filter(np.where(blob, np.inf, a), size)
+        edge = blob & ~binary_erosion(blob)
+        inner = maximum_filter(np.where(blob, a, -np.inf), size)
+        up = (inner - low)[edge]
+        up = up[np.isfinite(up)]
+        if len(up) and np.mean(up > RIM_STEP_M) > RIM_SHARE:
+            out[wide][blob] = 1.0
+    return out
+
+
+def islands(patch: Patch, paved: shapely.Geometry) -> list[shapely.Polygon]:
+    """The islands and medians standing in `paved`, a road's whole surface up to its outer
+    curbs: outlines along the foot of their curbs."""
+    over, _ = raised(patch, paved)
+    core = shapely.contains_xy(paved.buffer(-EDGE_M), *patch.cells())
+    high = _blobs(core & (np.nan_to_num(over, nan=1.0) > RAISED_M))
+    high &= _rim(np.where(high, np.nan_to_num(over, nan=0.1), np.nan_to_num(over))) > 0
+    runs, _ = label(high)
+    out = []
+    for j, box in enumerate(find_objects(runs), start=1):
+        if (runs[box] == j).sum() * CELL_M**2 < ISLAND_LEAST_M2:
+            continue
+        i0, j0 = box[0].start, box[1].start
+        mask = binary_fill_holes(np.pad(runs[box] == j, 2)).astype(float)
+        for ring in _outlines(gaussian_filter(mask, 1.2)):
+            q = patch.origin + (ring + (j0 - 2 + 0.5, i0 - 2 + 0.5)) * CELL_M
+            poly = shapely.make_valid(shapely.Polygon(q))
+            out += [tidy(p) for p in shapely.get_parts(poly)
+                    if p.geom_type == "Polygon" and p.area > ISLAND_LEAST_M2]  # fmt: skip
+    return out
+
+
+def tidy(island: shapely.Polygon) -> shapely.Polygon:
+    """An island as it is cast: straight or evenly bent sides and round corners. (The scan's
+    outline is worn where the curb is lowered for a crosswalk.)"""
+    grown = island.buffer(ISLAND_FOOT_M)
+    hull = grown.convex_hull
+    if grown.area < HULL_SHARE * hull.area:  # a long one in a bend
+        hull = grown.buffer(1.5).buffer(-1.5).simplify(0.15)
+    size = min(ROUND_M, 0.45 * _width(hull))
+    out = hull.buffer(-size).buffer(size, quad_segs=6)
+    out = max(shapely.get_parts(out), key=lambda p: p.area, default=hull)
+    return shapely.Polygon(out.exterior).simplify(0.03) if not out.is_empty else hull
+
+
+def _width(p: shapely.Polygon) -> float:
+    """Of a long shape: its area over its length."""
+    long = max(shapely.length(shapely.oriented_envelope(p)) / 2.0 - 1.0, 1.0)
+    return p.area / long
+
+
+def at_the_edge(island: shapely.Polygon, paved: shapely.Geometry) -> bool:
+    """Whether an "island" is really land beside the road: much of its outline runs along the
+    edge of `paved`, which was drawn too wide there."""
+    beside = island.exterior.intersection(paved.boundary.buffer(BESIDE_M)).length
+    return beside > BESIDE_SHARE * island.exterior.length
+
+
+# Marching squares: by which corners of a cell are in (1 up left, 2 up right, 4 down right,
+# 8 down left), the sides (0 top, 1 right, 2 bottom, 3 left) that the outline joins.
+_JOINS = {1: ((3, 0),), 2: ((0, 1),), 3: ((3, 1),), 4: ((1, 2),), 5: ((3, 0), (1, 2)),
+          6: ((0, 2),), 7: ((3, 2),), 8: ((2, 3),), 9: ((2, 0),), 10: ((0, 1), (2, 3)),
+          11: ((2, 1),), 12: ((1, 3),), 13: ((1, 0),), 14: ((0, 3),)}  # fmt: skip
+
+
+def _outlines(a: np.ndarray, level: float = 0.5) -> list[np.ndarray]:
+    """Closed (column, row) curves round where `a` is over `level`; its border is not."""
+    on = a > level
+    case = on[:-1, :-1] + 2 * on[:-1, 1:] + 4 * on[1:, 1:] + 8 * on[1:, :-1]
+
+    def side(i, j, k):
+        """The grid edge (a key both cells know it by) and where the outline crosses it."""
+        r0, c0, r1, c1 = {0: (i, j, i, j + 1), 1: (i, j + 1, i + 1, j + 1),
+                          2: (i + 1, j, i + 1, j + 1), 3: (i, j, i + 1, j)}[k]  # fmt: skip
+        t = (level - a[r0, c0]) / (a[r1, c1] - a[r0, c0])
+        return (r0, c0, r1), (c0 + t * (c1 - c0), r0 + t * (r1 - r0))
+
+    where, after = {}, {}
+    for i, j in zip(*np.nonzero((case > 0) & (case < 15)), strict=True):
+        for k0, k1 in _JOINS[int(case[i, j])]:
+            (e0, p0), (e1, p1) = side(i, j, k0), side(i, j, k1)
+            where[e0], where[e1], after[e0] = p0, p1, e1
+    out = []
+    while after:
+        first, at = after.popitem()
+        ring = [where[first]]
+        while at != first and at in after:
+            ring.append(where[at])
+            at = after.pop(at)
+        if len(ring) > 8:
+            out.append(np.array([*ring, ring[0]]))
+    return out
