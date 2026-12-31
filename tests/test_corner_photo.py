@@ -10,7 +10,8 @@ import pytest
 import shapely
 
 from driftmaps.geometry import corner_photo as cp
-from driftmaps.geometry.network import _signals_at_stop_lines
+from driftmaps.geometry.network import _photo_corners, _signals_at_stop_lines
+from driftmaps.geometry.road_fit import _long_runs
 
 ROADS = shapely.box(-60, -5, 60, 5).union(shapely.box(-4, 0, 4, 60))
 GREY, LAWN, WHITE = (112.0, 111.0, 108.0), (92.0, 104.0, 70.0), (225.0, 225.0, 222.0)
@@ -79,3 +80,24 @@ def test_a_signal_at_its_stop_line_is_the_crossings():
     assert [n for n in range(1, 6) if "signal" in mapped.get((n, -1), ())] == [1, 4, 5]
     # The same when a camera or the laser saw the lights.
     assert _signals_at_stop_lines({}, groups, sides, {0, 1, 2}) == {1, 2}
+
+
+def test_the_build_step_swings_every_corner_as_photographed():
+    """Two junctions of a divided crossing hold overlapping pieces of the same corners."""
+    a, b = (SimpleNamespace(node=n, xz=(x, 0.0), fillets=None) for n, x in ((1, -1.0), (2, 1.0)))
+    left, right = sorted(shapely.get_parts(swung(7.5)), key=lambda p: p.centroid.x)
+    a.fillets = shapely.union_all([left, right.intersection(shapely.box(0, 0, 9, 60))])
+    b.fillets = shapely.union_all([right, left.intersection(shapely.box(-9, 0, 0, 60))])
+    leg = SimpleNamespace(kind="side", road=0)
+    x = SimpleNamespace(kind="signal", nodes=(1, 2), centre=np.zeros(2),
+                        arms=[SimpleNamespace(legs=[leg])])  # fmt: skip
+    side = SimpleNamespace(index=0, start=("end", 8), end=("end", 9))
+    _photo_corners([x], [a, b], [side], [ROADS], np.array([], object), photo(14.0))
+    got = shapely.union_all([a.fillets, b.fillets])
+    assert got.symmetric_difference(swung(14.0)).area < 0.2 * swung(14.0).area
+
+
+def test_a_queue_at_a_signal_is_no_building_site():
+    s = np.arange(0, 300, 1.0)
+    mask = ((s > 20) & (s < 50)) | ((s > 100) & (s < 250))
+    assert np.array_equal(_long_runs(mask, s, 80.0), (s > 100) & (s < 250))

@@ -2601,19 +2601,21 @@ def _photo_corners(
         near = [*(carriage[k] for k in _own_roads(x, sides)),
                 *route_quads[shapely.intersects(route_quads, disc)]]
         roads = _union([g.intersection(disc) for g in near]).buffer(0.05).buffer(-0.05)
-        corners = [
-            (j, [p for p in _polygons(j.fillets, 0.0) if p.area >= PHOTO_CORNER_M2]) for j in mine
-        ]
-        every = [p for _, ps in corners for p in ps]
+        # Where divided roads cross, each junction has its own piece of the same corner: as one.
+        whole = _union([j.fillets for j in mine]).difference(roads)
+        every = [p for p in _polygons(whole, 0.0) if p.area >= PHOTO_CORNER_M2]
         if not every:
             continue
         laid = corner_photo.fills(roads)
-        for j, ps in corners:
-            for p in ps:
-                got = corner_photo.measure(
-                    pixels, roads, p, [o for o in every if o is not p], laid)  # fmt: skip
-                if got is not None:
-                    j.fillets = _clean(_union([j.fillets.difference(p.buffer(0.01)), got[0]]))
+        for p in every:
+            got = corner_photo.measure(
+                pixels, roads, p, [o for o in every if o is not p], laid)  # fmt: skip
+            if got is None:
+                continue
+            for j in mine:
+                j.fillets = _clean(j.fillets.difference(p.buffer(0.01)))
+            j = min(mine, key=lambda j: p.distance(shapely.Point(j.xz)))
+            j.fillets = _clean(_union([j.fillets, got[0]]))
 
 
 def _even_sides(

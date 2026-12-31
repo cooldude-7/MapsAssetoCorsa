@@ -93,6 +93,7 @@ EDGE_MIN_M = 40.0  # an edge line shorter than this is a patch of gravel
 SITE_ROUGH = 0.0108  # `RoadRead.rough` of ground that is no pavement (real roads: under 0.010)
 SITE_NEXT = 0.0075  # ... next to such ground
 SITE_WINDOW_M = 200.0
+SITE_LONG_M = 80.0  # a shorter stretch does not hide the photo of a crossing
 SITE_NEAR_M = 16.0
 SPLIT_M = 60.0  # this far from a split its halves may still share the street's width
 CLEAR_EDGE = 0.07  # least height of an edge line that vouches for the one across the road
@@ -1128,6 +1129,17 @@ def _unbuilt(read: RoadRead) -> np.ndarray:
     return out
 
 
+def _long_runs(mask: np.ndarray, s: np.ndarray, least_m: float) -> np.ndarray:
+    """The True runs of `mask` at least `least_m` long: a whole road was built after the photo.
+    A few car lengths before a signal are a queue, or patched asphalt."""
+    joined, n = label(mask)
+    out = np.zeros(len(mask), bool)
+    for j in range(1, n + 1):
+        i = np.flatnonzero(joined == j)
+        out[i] = abs(float(s[i[-1]] - s[i[0]])) >= least_m
+    return out
+
+
 def _painted(tracks: list[Track], least: int = 1) -> np.ndarray:
     """(N,) beside `least` long, clear lane lines: a road in use, however rough it looks (cracked
     concrete, a queue at a signal, the shadows of trees)."""
@@ -1715,7 +1727,8 @@ class PhotoRoads:
                     read, fit = again, there
                     self.stats["beside_km"] += float(here.mean()) * (s[-1] - s[0]) / 1000.0
         if np.any(oneway):
-            self._site.append(xz[(np.interp(s, read.s, _unbuilt(read)) > 0.5) & (oneway != 0)])
+            new = (np.interp(s, read.s, _unbuilt(read)) > 0.5) & (oneway != 0)
+            self._site.append(xz[_long_runs(new, s, SITE_LONG_M)])
         km = float(s[-1] - s[0]) / 1000.0
         self.stats["read_km"] += km
         self.stats["edges_km"] += km * float(fit.measured.mean())
