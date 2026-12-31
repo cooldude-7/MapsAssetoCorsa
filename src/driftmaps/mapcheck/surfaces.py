@@ -273,7 +273,8 @@ def junctions(ctx: Ctx) -> dict[str, list[dict]]:
     hits = []
     if net is not None and not net.paved.is_empty:
         p = _inside(net.paved.buffer(-0.4), 0.7)
-        z = ctx.locator(SURFACE).reduce(p, "max")
+        # A bank between two heights is ground too, however steep: only nothing at all is a hole.
+        z = ctx.locator(SURFACE, min_up=0.0).reduce(p, "max")
         hole = ~np.isfinite(z)
         if hole.any():
             q = p[hole]

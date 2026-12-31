@@ -8,23 +8,27 @@ wall is sampled on a grid of points above the storefront and below the eave. Of 
 - foliage (green) and glass or sky (blue) are dropped, after the picture's white balance is set
   by the road in front of the camera, which is grey;
 - brightness is measured against the same road (exposures differ by a factor of three between
-  two photos). A wet or salted road shifts a whole drive, so every drive gets one more gain, the
-  one that makes its walls as bright as the other drives show them, and the typical wall ends at
-  the brightness of a brick wall (`_even_out`);
+  two photos). A wet or salted road shifts a whole drive, snow or a shadow on it a single photo,
+  so every drive and every photo gets one more gain, the one that makes its walls as bright as
+  the others show them. The typical wall ends at the brightness of the typical wall style, and
+  half way to its warm tint: asphalt is not quite grey (`_even_out`);
 - the largest group of like pixels is the wall (`_mode`); windows, signs and trim are smaller
   or many-coloured.
 
-A colour counts when two photos agree on it (`AGREE`), or a single one is very clear.
+A colour counts when two photos agree on it (`AGREE`), or a single one is very clear. Large views
+count more than small ones, and the photos of one drive less than those of several: a car that is
+off its true place shows the neighbour's wall again and again.
 `wall_colours` returns the colours, `paint_walls` gives each building the nearest wall style of
 its kind (brick tones, painted walls; siding on houses). The shops of a row are measured
-one by one. Buildings no photo shows, and those whose wall the map describes, keep what they had.
+one by one. Buildings no photo shows, and those whose wall the map describes, keep what they had
+(taking a measured neighbour's wall instead was tried and came out worse).
 """
 
 from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -45,19 +49,21 @@ REACH_M = (4.0, 60.0)
 EYE_M = 1.7
 MIN_WALL_M = 3.0
 SLANT = 0.22  # cosine between the wall's normal and the line of sight at least this
-WANT = 4  # photos per building
+WORTH = (1.0, 0.8, 0.35, 0.2)  # what a building's first, second... photo is worth
 MAX_ASK = 3000  # cameras asked for
 MAX_PHOTOS = 220  # photos downloaded
 NU, NV = 14, 12  # sample points along and up a wall
 ROAD_LIN = 0.19  # the asphalt's linear grey: sRGB 120
-PLAUSIBLE_L = (15.0, 96.0)  # lighter or darker than any wall: the road misled us
+PLAUSIBLE_L = (22.0, 125.0)  # lighter or darker than any wall: the road misled us
+WHITEST_L = 93.0
 LIKE = 9.0  # Lab distance within which two pixels are the same paint
 AGREE = 15.0
-MIN_SHARE = 0.2
+MIN_SHARE = 0.25
 SURE_SHARE = 0.42
 BRICK_CHROMA = 17.0
 DARK = 45.0  # a road this dark: dusk, or a shot against the light
-WALL_LIN = 0.17  # the typical wall's linear brightness (brick)
+WALL_LIN = 0.25  # the typical wall's linear brightness: the middle of the wall styles
+WALL_AB = (3.0, 11.0)  # and its tint (Lab a, b)
 
 
 @dataclass(frozen=True)
@@ -242,18 +248,24 @@ def _views(photos: Sequence[StreetPhoto], at: np.ndarray, buildings: Sequence[Bu
 
 
 def _choose(views: list[tuple[int, int, int, float]], weight: np.ndarray, most: int) -> list[int]:
-    """The photos that show the most: each building counts its `WANT` best views."""
+    """The photos that show the most. A building's second photo is worth less than its first and
+    so on (`WORTH`), so that few buildings are left without any."""
     by_photo: dict[int, dict[int, float]] = {}
     for i, k, _, s in views:
         if s >= 0.05:
             by_photo.setdefault(i, {})
             by_photo[i][k] = max(by_photo[i].get(k, 0.0), s)
-    left = {k: WANT for k in {v[1] for v in views}}
+    has = {v[1]: 0 for v in views}
     chosen: list[int] = []
-    gain = {i: sum(weight[k] * (0.3 + s) for k, s in ks.items()) for i, ks in by_photo.items()}
+
+    def worth(i: int) -> float:
+        return sum(weight[k] * (0.3 + s) * WORTH[has[k]]
+                   for k, s in by_photo[i].items() if has[k] < len(WORTH))  # fmt: skip
+
+    gain = {i: worth(i) for i in by_photo}
     while gain and len(chosen) < most:
         i = max(gain, key=lambda n: (gain[n], -n))
-        now = sum(weight[k] * (0.3 + s) for k, s in by_photo[i].items() if left[k] > 0)
+        now = worth(i)
         if now < gain[i] - 1e-9:  # stale: other photos have shown these meanwhile
             gain[i] = now
             if now <= 0:
@@ -262,7 +274,7 @@ def _choose(views: list[tuple[int, int, int, float]], weight: np.ndarray, most: 
         del gain[i]
         chosen.append(i)
         for k in by_photo[i]:
-            left[k] -= 1
+            has[k] += 1
     return chosen
 
 
@@ -301,9 +313,10 @@ def _mode(lab: np.ndarray) -> np.ndarray:
 
 
 def _measure(p: StreetPhoto, img: np.ndarray, eye: np.ndarray, pts: np.ndarray,
-             above: np.ndarray):  # fmt: skip
+             above: Sequence[np.ndarray]):  # fmt: skip
     """(linear colour, share) of the wall points `pts` in one photo, or None. A "wall" that
-    looks like the points `above` the eaves is the sky or a tree in front of it."""
+    looks like all the points `above` the eaves (just above them, and far above them: the house
+    may be taller than the map says) is the sky or a tree in front of it."""
     x, y, ok = project(p, _rays(pts, eye))
     if ok.sum() < 0.6 * len(pts):
         return None
@@ -319,33 +332,44 @@ def _measure(p: StreetPhoto, img: np.ndarray, eye: np.ndarray, pts: np.ndarray,
         return None
     group = _mode(_lab(lin[keep]))
     colour = np.median(lin[keep][group], axis=0)
-    x, y, ok = project(p, _rays(above, eye))
-    if ok.sum() >= 12:
-        over = _lab(_linear(_pixels(img, x[ok], y[ok])) * gain)
-        if (np.linalg.norm(over - _lab(colour), axis=1) < LIKE).mean() > 0.4:
-            return None
+    same = []
+    for points in above:
+        x, y, ok = project(p, _rays(points, eye))
+        if ok.sum() >= 12:
+            over = _lab(_linear(_pixels(img, x[ok], y[ok])) * gain)
+            same.append((np.linalg.norm(over - _lab(colour), axis=1) < LIKE).mean() > 0.4)
+    if same and all(same):
+        return None
     return colour, float(group.sum()) / len(pts)
 
 
 def _even_out(
-    seen: list[tuple[int, str, np.ndarray, float]],
+    seen: list[tuple[int, str, int, np.ndarray, float]],
 ) -> list[tuple[int, np.ndarray, float]]:
-    """(building, Lab, share) of the measurements (building, drive, linear colour, share), each
-    drive brought to the brightness of the others (alternating medians)."""
-    who = np.array([m[0] for m in seen])
+    """(building, Lab, share) of the measurements (building, drive, photo, linear colour,
+    share), each drive and each photo brought to the brightness of the others (alternating
+    medians)."""
+    who = np.unique([m[0] for m in seen], return_inverse=True)[1]
     drive = np.unique([m[1] for m in seen], return_inverse=True)[1]
-    lum = np.log(np.array([max(float(m[2].mean()), 1e-4) for m in seen]))
-    gain = np.zeros(int(drive.max()) + 1)
-    n = np.bincount(drive)
-    for _ in range(6):
-        level = {k: float(np.median((lum + gain[drive])[who == k])) for k in np.unique(who)}
-        rest = np.array([level[k] for k in who]) - lum
-        gain = np.array([np.median(rest[drive == i]) * n[i] / (n[i] + 2.0)
-                         for i in range(len(gain))])  # fmt: skip
-    level = np.array([np.median((lum + gain[drive])[who == k]) for k in np.unique(who)])
+    photo = np.unique([m[2] for m in seen], return_inverse=True)[1]
+    lum = np.log(np.array([max(float(m[3].mean()), 1e-4) for m in seen]))
+
+    def medians(v: np.ndarray, of: np.ndarray) -> np.ndarray:
+        return np.array([np.median(v[of == i]) for i in range(int(of.max()) + 1)])
+
+    n, few = np.bincount(drive), np.bincount(photo)
+    gain, own = np.zeros(len(n)), np.zeros(len(few))
+    for _ in range(12):
+        rest = medians(lum + gain[drive] + own[photo], who)[who] - lum
+        gain = medians(rest - own[photo], drive) * n / (n + 2.0)
+        own = medians(rest - gain[drive], photo) * few / (few + 3.0)
+    level = medians(lum + gain[drive] + own[photo], who)
     typical = (math.log(WALL_LIN) - float(np.median(level))) * len(level) / (len(level) + 5.0)
-    k = np.exp(gain[drive] + typical)
-    lab = np.array([_lab(m[2] * k[i]) for i, m in enumerate(seen)])
+    k = np.exp(gain[drive] + own[photo] + typical)
+    lab = np.array([_lab(m[3] * k[i]) for i, m in enumerate(seen)])
+    for c, usual in zip((1, 2), WALL_AB, strict=True):
+        level = medians(lab[:, c], who)
+        lab[:, c] += 0.5 * (usual - float(np.median(level))) * len(level) / (len(level) + 5.0)
     # Haze and a dirty windscreen wash the colours out: a drive's strong ones (its brick) are
     # brought to the strength brick has.
     chroma = np.hypot(lab[:, 1], lab[:, 2])
@@ -353,7 +377,7 @@ def _even_out(
         if n[i] >= 6:
             strong = float(np.percentile(chroma[drive == i], 80))
             lab[drive == i, 1:] *= min(max(BRICK_CHROMA / max(strong, 1.0), 1.0), 2.0)
-    return [(m[0], lab[i], m[3]) for i, m in enumerate(seen)]
+    return [(m[0], lab[i], m[4]) for i, m in enumerate(seen)]
 
 
 def wall_colours(
@@ -375,34 +399,41 @@ def wall_colours(
     for i, k, j, s in views:
         if i in use and s > best.get((i, k), (0, 0.0))[1]:
             best[i, k] = (j, s)
-    seen: list[tuple[int, str, np.ndarray, float]] = []
-    for (i, k), (j, _) in best.items():
+    seen: list[tuple[int, str, int, np.ndarray, float]] = []
+    size = []
+    for (i, k), (j, s) in best.items():
         b = buildings[k]
         lo, hi = _band(b)
         pts = _grid(w.a[j], w.b[j], b.ground_y + lo, b.ground_y + hi)
         top = b.ground_y + max(b.eave_h, hi)
-        above = _grid(w.a[j], w.b[j], top + 1.5, top + 4.5)
+        above = [_grid(w.a[j], w.b[j], top + 1.5, top + 4.5),
+                 _grid(w.a[j], w.b[j], top + 6.0, top + 9.0)]  # fmt: skip
         eye = np.array([at[i][0], b.ground_y + EYE_M, at[i][1]])
         m = _measure(photos[i], got[photos[i].id], eye, pts, above)
         if m is not None and m[1] >= MIN_SHARE:
-            seen.append((k, photos[i].sequence, *m))
+            seen.append((k, photos[i].sequence, i, *m))
+            size.append(s)
     if not seen:
         return {}
-    found: dict[int, list[tuple[np.ndarray, float]]] = {}
-    for k, lab, share in _even_out(seen):
+    found: dict[int, list[tuple[np.ndarray, float, float, str]]] = {}
+    for (k, lab, share), s, m in zip(_even_out(seen), size, seen, strict=True):
         if PLAUSIBLE_L[0] <= lab[0] <= PLAUSIBLE_L[1]:
-            found.setdefault(k, []).append((lab, share))
+            lab[0] = min(lab[0], WHITEST_L)
+            found.setdefault(k, []).append((lab, share, math.sqrt(s), m[1]))
     out: dict[int, WallColour] = {}
     for k, ms in found.items():
         labs = np.array([m[0] for m in ms])
         share = np.array([m[1] for m in ms])
         d = np.linalg.norm((labs[:, None] - labs[None]) * np.array([0.5, 1.0, 1.0]), axis=2)
         like = d < AGREE
-        i = int((like * share[None, :]).sum(axis=1).argmax())
+        drive = np.array([m[3] for m in ms])
+        same = (like & (drive[:, None] == drive[None])).sum(axis=1)
+        vote = share * np.array([m[2] for m in ms]) / np.sqrt(same)
+        i = int((like * vote[None, :]).sum(axis=1).argmax())
         n = int(like[i].sum())
         if n < 2 and (len(ms) > 1 or share[i] < SURE_SHARE):
             continue
-        out[k] = WallColour(np.average(labs[like[i]], axis=0, weights=share[like[i]]), n,
+        out[k] = WallColour(np.average(labs[like[i]], axis=0, weights=vote[like[i]]), n,
                             float(share[like[i]].mean()))  # fmt: skip
     log.info("wall colours: %d buildings from %d photos", len(out), len(use))
     return out
@@ -426,6 +457,10 @@ _FAMILIES = (
     ("metal_panel", "metal_panel_blue", "precast", "steel_white"),
     ("eifs_light", "eifs_tan", "eifs_grey", "eifs_charcoal", *_BRICKS),
 )
+_HOMES = ("house", "townhouse")
+# Hardly any house wears these, but one in the shade of a tree is measured like them.
+_SELDOM = frozenset({"brick_charcoal", "siding_brown", "siding_blue"})
+SELDOM_D = 5.0
 _GLASS = frozenset({"curtain_wall", "panel_glass", "parking_deck", "ribbon_brown", "ribbon_buff"})
 
 
@@ -440,17 +475,23 @@ def _choices(b: Building) -> tuple[str, ...]:
     return _BRICKS + _PAINTED
 
 
-def nearest_style(lab: np.ndarray, names: Sequence[str], rgb: dict[str, np.ndarray]) -> str:
+def nearest_style(
+    lab: np.ndarray, names: Sequence[str], rgb: dict[str, np.ndarray],
+    seldom: Collection[str] = (),
+) -> str:  # fmt: skip
     """The style of `names` nearest to a measured colour: hue and strength of colour before
-    brightness, which shade changes."""
+    brightness, which shade changes. A `seldom` one must be nearer by `SELDOM_D`."""
     lab = np.asarray(lab, np.float64).copy()
     strength = math.hypot(lab[1], lab[2])
     if lab[0] < 62.0 and lab[1] >= 3.5 and lab[2] > 0.5 and strength < 12.0:
         # A weak red on a darkish wall is brick behind haze or in the shade: paint is neutral.
         lab[1:] *= min(12.0 / strength, 2.2)
         names = [n for n in names if n not in _NEUTRAL] or list(names)
+    elif strength >= 9.0 and (lab[1] >= 3.0 or lab[2] >= 6.0):  # a clear colour is never grey
+        names = [n for n in names if n not in _NEUTRAL] or list(names)
     cols = to_lab(np.array([rgb[n] for n in names]))
     d = np.linalg.norm((cols - lab) * np.array([0.55, 1.0, 1.0]), axis=1)
+    d += np.array([SELDOM_D * (n in seldom) for n in names])
     return names[int(d.argmin())]
 
 
@@ -479,7 +520,7 @@ def paint_walls(
         names = [n for n in _choices(b) if n in rgb]
         if not names:
             continue
-        new = nearest_style(c.lab, names, rgb)
+        new = nearest_style(c.lab, names, rgb, _SELDOM if b.category in _HOMES else ())
         if new != b.wall_style:
             for part in b.levels:  # (not the machine rooms on its roof)
                 part.wall_style = new if part.wall_style == b.wall_style else part.wall_style

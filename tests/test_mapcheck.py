@@ -144,6 +144,17 @@ def test_steps_and_holes_between_road_surfaces():
     assert kinds(surfaces.junctions(scene(short, net=net))) == {"surface_hole": 1}
 
 
+def test_a_steep_bank_is_no_hole():
+    net = SimpleNamespace(paved=shapely.box(50, 4, 56, 40))
+    bank = quad(53, 4, 54.05, 40)
+    bank[:, :, 1] = np.where(bank[:, :, 0] > 53.5, 0.0, 2.5)  # 67 degrees
+    tris = {**ASPHALT, "1ROAD_net000": quad(50, 4, 53, 40, 2.5), "1GRASS_bv_net000": bank,
+            "1ROAD_net001": quad(54.05, 4, 56, 40)}  # fmt: skip
+    assert kinds(surfaces.junctions(scene(tris, net=net))) == {}
+    del tris["1GRASS_bv_net000"]
+    assert kinds(surfaces.junctions(scene(tris, net=net))) == {"surface_hole": 1}
+
+
 # -- things in the way ---------------------------------------------------------------------
 
 

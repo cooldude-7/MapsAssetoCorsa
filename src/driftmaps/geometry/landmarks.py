@@ -560,9 +560,11 @@ def plan_landmarks(
     walks: shapely.Geometry, centres: np.ndarray, buildings: Sequence[shapely.Geometry] = (),
     lots: Sequence[shapely.Geometry] = (), canopy: Heights | None = None,
     photo: Callable[[np.ndarray], np.ndarray] | None = None, far_m: float = 1500.0,
+    cover: Heights | None = None,
 ) -> LandmarksBuild:  # fmt: skip
     """Everything of `marks`, built. `centres`: the roads' centre points (XZ); `road_y`: the
-    height of road and sidewalk; `lots`: other paved ground (driveways, parking lots)."""
+    height of road and sidewalk, `cover`: that of their finished meshes, NaN beside them;
+    `lots`: other paved ground (driveways, parking lots)."""
     t0 = time.perf_counter()
     out = LandmarksBuild()
     kit = Kit()
@@ -582,7 +584,7 @@ def plan_landmarks(
     rails = Rails()
     if ways:
         rails = build_railways(kit, ways, nodes, ground=ground, road_y=road_y, paved=paved,
-                               walks=walks, centres=centres)  # fmt: skip
+                               walks=walks, centres=centres, cover=cover)  # fmt: skip
         out.count += rails.count
         st.count = out.count
         st.clear.append(rails.area)

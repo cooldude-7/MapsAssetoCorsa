@@ -39,6 +39,7 @@ PARTS_TEXTURE = models.PARTS_TEXTURE
 ROADS = {"road": "gfx_asphalt_nm.dds", "road_new": "gfx_asphalt_new_nm.dds",
          "road_old": "gfx_asphalt_old_nm.dds"}  # fmt: skip
 ROAD_TAR = "road_tar"  # sealed cracks: a flat colour
+WATER = ("dm_pl_water", "dm_pl_lake", "dm_pl_mouth")
 STONE = {"shoulder": "gfx_shoulder_nm.dds", "gravel": "gfx_gravel_nm.dds"}
 WALKS = {"curb": "gfx_curb_nm.dds", "walk": "gfx_walk_nm.dds",
          "concrete_flat": "gfx_flat_nm.dds"}  # fmt: skip
@@ -461,7 +462,7 @@ def _surface(w: Writer, names: Names, files: set[str], high: bool) -> None:
         use("gfx_house_nm.dds")
         _replace(w, ["dm_house"], "ksPerPixelNM", {"ksSpecular": 0.05, "ksSpecularEXP": 10,
                  **matte}, {"txNormal": "gfx_house_nm.dds"})  # fmt: skip
-    water = _have(names, "dm_pl_water", "dm_pl_lake")
+    water = _have(names, *WATER)
     if water:
         w.section("Material_Water", {"Materials": water, "Type": "POND"})
     if _have(names, "dm_trees"):
@@ -507,8 +508,8 @@ def grass_kinds(kn5: Kn5, houses: Sequence[House]) -> dict[str, list[str]]:
 GRASS_OCCLUDERS = (
     *ROADS, ROAD_TAR, *STONE, *WALKS, "concrete", "pavers", "paint_white", "paint_yellow",
     "paint_green", "dm_buildings", "dm_house",
-    "dm_places", "dm_pl_artturf", "dm_pl_clay", "dm_pl_lake", "dm_pl_rock",
-    "dm_pl_sand", "dm_pl_rubber", "dm_pl_turf", "dm_pl_water",
+    "dm_places", "dm_pl_artturf", "dm_pl_clay", "dm_pl_rock", "dm_pl_sand", "dm_pl_rubber",
+    "dm_pl_turf", *WATER,
     "dm_rough",
 )  # fmt: skip
 
@@ -698,7 +699,7 @@ def apply_graphics(kn5: Kn5, options: GraphicsOptions, facts: TrackFacts) -> Gra
     extent_km = float(np.hypot(*(extent.max(axis=0) - extent.min(axis=0)))) / 2000
     w = Writer()
     w.comment(HEADER.format(level=options.level))
-    if _have(names, "dm_pl_water", "dm_pl_lake") or (high and any(lamps.values())):
+    if _have(names, *WATER) or (high and any(lamps.values())):
         w.include("common/materials_track.ini")
     grass = _grass(w, kn5, names, facts.houses, high)
     night = _night(w, lamps, windows, names, files, high, extent_km)

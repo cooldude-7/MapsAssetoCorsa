@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import shapely
 
+from driftmaps.ac.place_textures import _lake, _mouth, _water
 from driftmaps.geo import water as gw
 from driftmaps.geo.overpass import _cache_path, query_cache_key
 from driftmaps.geo.project import LocalProjection
@@ -203,6 +204,27 @@ def test_the_surface_reaches_the_horizon_and_passes_under_a_bridge(plan):
         for _, m in sheets:
             p = m.positions[m.indices.reshape(-1, 3)]
             assert (np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])[:, 1] > 0).all()
+
+
+def test_a_river_takes_on_the_lakes_colour_at_its_mouth(plan):
+    """Two sheets of two colours met in a straight line across the mouth."""
+    _, ground = _terrain(plan, RIVER_X)
+    sheets = shores.water_surface(ground, 32.0, 16.0)
+    lake = shapely.union_all([b.polygon for b in plan.bodies if b.kind == "lake"])
+    mouth = [m for k, m in sheets if k == "mouth"]
+    assert len(mouth) == 1  # the creek ends short of the lake
+    xz, v = mouth[0].positions[:, [0, 2]], mouth[0].uvs[:, 1]
+    d = shapely.distance(lake, shapely.points(xz))
+    assert np.allclose(v, d / shores.MOUTH_M, atol=1e-6) and v.min() < 0.01 and v.max() > 0.99
+    tris = [m.positions[m.indices.reshape(-1, 3)][:, :, [0, 2]] for k, m in sheets if k == "river"]
+    river = shapely.union_all(shapely.polygons(np.concatenate(tris)), grid_size=0.01)
+    assert river.distance(lake) > shores.MOUTH_M - 0.5
+    # The texture is the lake's at one end and the river's at the other.
+    img = np.asarray(_mouth().convert("RGB"), float).mean(axis=1)
+    for end, other in ((img[:30], _lake()), (img[-30:], _water())):
+        want = np.asarray(other.convert("RGB"), float).mean(axis=(0, 1))
+        assert np.abs(end.mean(axis=0) - want).max() < 3.0
+    assert np.abs(np.diff(img, axis=0)).max() < 4.0  # and no line in between
 
 
 def test_shores_go_by_the_map(plan):
