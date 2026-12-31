@@ -2787,7 +2787,7 @@ def _verge_lines(model, route_fit, sides) -> shapely.MultiLineString:
                          (fit.bare_right, -fit.edge_right - fit.shift)):  # fmt: skip
             edge = road_columns(m, np.nan_to_num(at))[:, [0, 2]]
             out += [edge[a : b + 1] for a, b in _runs(bare & np.isfinite(at)) if b > a]
-    return shapely.multilinestrings([shapely.LineString(q) for q in out])
+    return shapely.MultiLineString([shapely.LineString(q) for q in out])
 
 
 def _photo_outline(

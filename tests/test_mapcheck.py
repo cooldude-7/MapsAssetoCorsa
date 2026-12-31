@@ -95,6 +95,11 @@ def test_grass_over_the_road():
     fine = {"1ROAD_c000": np.concatenate([quad(x, -4, x + 2, 4) for x in range(0, 200, 2)])}
     grass = {**curb, **fine, "1GRASS_bv_net000": quad(60, -6, 90, 6, 0.1)}
     assert kinds(surfaces.covered(scene(grass))) == {"road_covered": 1}
+    ring = [quad(60, -1, 80, -0.8, 0.1), quad(60, 0.8, 80, 1, 0.1), quad(60, -1, 60.2, 1, 0.1),
+            quad(79.8, -1, 80, 1, 0.1)]  # fmt: skip
+    island = {**fine, "1KERB_net000": np.concatenate(ring),
+              "1ROAD_isl000": quad(60.2, -0.8, 79.8, 0.8, 0.1)}  # fmt: skip
+    assert kinds(surfaces.covered(scene(island))) == {}
 
 
 def test_ground_in_a_bridge():

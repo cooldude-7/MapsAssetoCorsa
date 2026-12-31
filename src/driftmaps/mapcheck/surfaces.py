@@ -14,6 +14,7 @@ from driftmaps.mapcheck.context import Ctx
 TERRAIN = r"^1(GRASS|DIRT)_t|^far_"
 SURFACE = r"^1ROAD_|^1KERB|^1GRAVEL|^1GRASS_(isl|blvd|bv)"
 BESIDE = r"^1GRASS_(bv|blvd)|^1KERB_(?!isl)"
+ISLAND, ISLAND_CURB_M = r"^1(ROAD|GRASS)_isl", 0.6
 COVERED_M2, COVERED_WIDE_M = 3.0, 1.0  # a curb lies over the edge of the asphalt anyway
 PAINT = r"^paint_|^marks_"
 DRIVE = r"^1ROAD_(c|net|ap_net|apron|apron_c|dw)\d|^1GRAVEL_(c|net|dw)\d"
@@ -235,6 +236,11 @@ def covered(ctx: Ctx) -> dict[str, list[dict]]:
     pts = pts[keep[tid] > 0.1]
     over = ctx.locator(BESIDE).reduce(pts[:, [0, 2]], "max") - pts[:, 1]
     xz = pts[np.isfinite(over) & (over > 0.0) & (over < 0.6)][:, [0, 2]]
+    isl, _, _ = ctx.pick(ISLAND)
+    if len(isl) and len(xz):  # an island's own curb round it is no strip over the road
+        area = shapely.union_all(shapely.polygons(isl[:, :, [0, 2]])).buffer(ISLAND_CURB_M)
+        shapely.prepare(area)
+        xz = xz[~shapely.contains_xy(area, xz[:, 0], xz[:, 1])]
     hits = []
     for q in np.unique(lab := surf.clusters(xz, 3.0)):
         hull = shapely.convex_hull(shapely.multipoints(xz[lab == q]))
