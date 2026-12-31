@@ -4365,7 +4365,8 @@ def build_driveways(
         g = np.maximum(g0, np.nanmax(around.reshape(len(xz), -1), axis=1))
         w = clear_of_road(xz)
         lift = DRIVEWAY_SHOULDER_LIFT_M + (DRIVEWAY_LIFT_M - DRIVEWAY_SHOULDER_LIFT_M) * w
-        g0 = np.where(w < 1.0, np.fmax(g0, laid(xz)), g0)
+        bed_y = laid(xz)
+        g0 = np.where((w < 1.0) & np.isfinite(bed_y), bed_y, g0)
         return g0 + (np.maximum(g, g0) - g0) * w + lift
 
     batch = Batcher(options.batch_m)
@@ -4460,11 +4461,15 @@ def build_driveways(
 
 
 def _open_gravel(gravel: shapely.Geometry, section: shapely.Geometry) -> shapely.Geometry:
-    """The gravel a driveway lies on: all of it but the slivers left along a sidewalk."""
+    """The gravel a driveway lies on: all of it but the slivers left along a sidewalk (a small
+    street's own shoulder is as narrow, and may run on from where the sidewalk ends)."""
     if gravel.is_empty or section.is_empty:
         return gravel
-    return _union([p for p in _polygons(gravel.difference(section), 0.05)
-                   if not p.buffer(-0.2).is_empty])  # fmt: skip
+    loose = gravel.difference(section)
+    near = section.buffer(0.5)
+    wide = loose.buffer(-0.2).buffer(0.21, join_style="mitre")
+    return _union([*_polygons(loose.difference(near), 0.05),
+                   *_polygons(loose.intersection(near).intersection(wide), 0.05)])  # fmt: skip
 
 
 def _each_once(drives: Sequence[Driveway]) -> list[shapely.Geometry]:
@@ -4480,8 +4485,8 @@ def _each_once(drives: Sequence[Driveway]) -> list[shapely.Geometry]:
         if rank[int(j)] < rank[int(i)]:
             over[int(i)].append(int(j))
     for i, others in over.items():
-        out[i] = _union(_polygons(
-            drives[i].polygon.difference(_union([drives[j].polygon for j in others])), 0.05))
+        rest = drives[i].polygon.difference(_union([drives[j].polygon for j in others]))
+        out[i] = _union(_polygons(rest, 0.05))
     return out
 
 
