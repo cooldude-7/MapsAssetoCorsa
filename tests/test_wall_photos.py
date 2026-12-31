@@ -11,6 +11,8 @@ from driftmaps.geo.street_photos import StreetPhoto, project
 from driftmaps.geometry.buildings import ROOF_FLAT, Building, Roof
 from driftmaps.geometry.wall_photos import (
     WallColour,
+    _choose,
+    _even_out,
     nearest_style,
     paint_walls,
     pick_points,
@@ -173,3 +175,53 @@ def test_the_build_paints_the_walls_and_credits_the_photos(monkeypatch):
     sc = scenery()
     build._wall_colours(geo, options, sc)  # the build goes on with the colours it had
     assert sc.buildings[0].wall_style == "brick_buff" and not sc.attributions
+
+
+def test_a_house_taller_than_the_map_says_is_still_measured():
+    """The wall going on above the eave looked like the sky in front of it."""
+    shops = [_shop("t:l", -9.0, 9.0)]
+    photos, at = [_photo("a", "one"), _photo("b", "one")], np.array([[-0.4, 14.0], [0.4, 14.0]])
+    wall = _picture(RED, RED)
+    wall[:110] = WHITE  # the sky, 5 m above where the map has the eave
+    got = wall_colours(shops, photos, at, lambda ps: {p.id: wall for p in ps})
+    assert nearest_style(got[0].lab, tuple(RGB), RGB) == "brick_red"
+
+
+def test_one_drive_off_its_place_does_not_outvote_two_others():
+    """Its photos both show the neighbour's wall: they are hardly more than one witness."""
+    shops = [_shop("t:l", -9.0, 9.0)]
+    drives = {"a": "off", "b": "off", "c": "two", "d": "three"}
+    photos = [_photo(k, d) for k, d in drives.items()]
+    at = np.array([[0.1 * i, 0.0] for i in range(4)])
+    pics = {k: _picture(*((RED, RED) if d == "off" else (WHITE, WHITE)))
+            for k, d in drives.items()}  # fmt: skip
+    got = wall_colours(shops, photos, at, lambda ps: {p.id: pics[p.id] for p in ps})
+    assert nearest_style(got[0].lab, ("brick_red", "render_white"), RGB) == "render_white"
+
+
+def test_few_photos_show_many_buildings():
+    big, small = [(i, 0, 0, 1.0) for i in range(4)], [(4, 1, 1, 0.2)]
+    assert 4 in _choose(big + small, np.ones(2), 3)
+
+
+def test_red_in_the_shade_is_not_charcoal_and_hardly_any_house_is():
+    assert nearest_style(np.array([29.0, 14.0, 3.0]), tuple(RGB), RGB) == "brick_red"
+    rgb = {"brick_charcoal": np.array([117, 106, 103]), "brick_taupe": np.array([150, 134, 115])}
+    lab = to_lab(0.55 * rgb["brick_charcoal"] + 0.45 * rgb["brick_taupe"])
+    assert nearest_style(lab, tuple(rgb), rgb) == "brick_charcoal"
+    assert nearest_style(lab, tuple(rgb), rgb, {"brick_charcoal"}) == "brick_taupe"
+
+
+def test_wet_roads_and_a_snowy_one_leave_the_walls_as_bright_as_they_are():
+    """All roads shone, so all walls were dark; and one photo's road was under snow."""
+    brick, white = np.array([0.30, 0.24, 0.17]), np.array([0.72, 0.71, 0.66])
+    wall = [white if k % 5 == 0 else brick for k in range(40)]
+    seen = [
+        (k, "one" if i % 2 else "two", i, wall[k] * (0.2 if i == 7 else 0.4), 0.5)
+        for i in range(20)
+        for k in (2 * i, 2 * i + 1, (2 * i + 2) % 40, (2 * i + 3) % 40)
+    ]
+    out = _even_out(seen)
+    for (k, *_), (_, lab, _) in zip(seen, out, strict=True):
+        light = ((lab[0] + 16.0) / 116.0) ** 3 / float(wall[k] @ (0.2126, 0.7152, 0.0722))
+        assert abs(math.log(light)) < math.log(1.75)  # as photographed: 2.5, and 5 in the snow

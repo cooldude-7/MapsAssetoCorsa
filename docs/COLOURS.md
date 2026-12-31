@@ -12,9 +12,10 @@ values without a measurement. All pictures are made by our own code.
 - **Wall colours from street photos** (`geometry/wall_photos.py`): each photo comes with where its
   camera stood and looked, so the pixels of a wall can be found. The same wall differs by about
   60 grey levels between two cameras, so brightness is measured against the road in the picture
-  and evened out between drives, and two photos must agree. At most 220 photos per map, those
-  that show the most buildings, stores first; they stay in the cache folder. Without a
-  Mapillary key or a photo, a building keeps the palette below.
+  and evened out between drives and between photos (snow on the road made white walls grey), the
+  typical wall ends at the brightness of the typical wall style, and two photos must agree. At
+  most 220 photos per map, those that show the most buildings, stores first; they stay in the
+  cache folder. Without a Mapillary key or a photo, a building keeps the palette below.
 
 ## Ground: `ac/surface_textures.py`, `geometry/surface_look.py`
 
