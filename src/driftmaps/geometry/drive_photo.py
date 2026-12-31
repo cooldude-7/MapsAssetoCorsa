@@ -7,8 +7,8 @@ on; the garage door goes there (`house_shapes`, `detail.houses`, `buildings`) an
 starts at the door (`network.build_driveways`). A corner house can so turn out to face its other
 street, and a row whose garages stand on a lane behind it to have no driveway in front at all.
 
-Where the photo says nothing clear (trees, no photo) the result is None and the layers go by
-their own rules, as before."""
+Where the photo says nothing clear (no photo, tree crowns by the lidar) the result is None and
+the layers go by their own rules, as before."""
 
 from __future__ import annotations
 
@@ -38,6 +38,8 @@ MAYBE = 0.55  # so much: the likely place, if no other side has a driveway; less
 OVER_M = 0.6  # a driveway may reach this far past its house
 MIN_W_M = 2.2  # narrower is a front walk
 SURE = 0.6  # share of the points with a photo
+CROWN_M = 2.5  # branches this high over the ground hide it
+CROWN_WALL_M = 2.0  # not this close to the house: its own eaves are that high too
 
 
 def greenness(px: np.ndarray) -> np.ndarray:
@@ -130,11 +132,12 @@ def _look(k, ring, n, front, lines, half, tree, walls, wall_tree) -> _Look | Non
 def _strips(look: _Look, green: np.ndarray
             ) -> tuple[list[tuple[float, float]], float, tuple[float, float]] | None:  # fmt: skip
     """(paved strips, the most paved share of a driveway's width, where that is) of one side;
-    None without a clear photo."""
+    None without a clear photo, or where a driveway may lie hidden under a tree."""
     ok = np.isfinite(green)
     if ok.mean() < SURE:
         return None
     share = np.where(ok, green < PAVED, False).sum(axis=1) / np.maximum(ok.sum(axis=1), 1)
+    share[ok.mean(axis=1) < 0.5] = 0.0  # too little of the column to go by
     smooth = np.convolve(np.pad(share, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid")
     on = smooth >= STRIP
     out = []
@@ -155,6 +158,11 @@ def _strips(look: _Look, green: np.ndarray
                 out.append((float(s0), float(s1)))
         out.sort()
     spot = (float(look.s[i] - COLUMN_M / 2), float(look.s[i + wide - 1] + COLUMN_M / 2))
+    if not out and mean[i] < CLEAR:
+        maybe = np.where(ok, green < PAVED, True).mean(axis=1)
+        hidden = np.convolve(~ok.all(axis=1), np.ones(wide) / wide, mode="valid") > 0
+        if (hidden & (np.convolve(maybe, np.ones(wide) / wide, mode="valid") >= CLEAR)).any():
+            return None
     return out, float(mean[i]), spot
 
 
@@ -164,10 +172,12 @@ def find_drives(
     streets: Sequence[tuple[np.ndarray, float]],
     photo: PhotoFn,
     walls: Sequence[np.ndarray] | None = None,
+    canopy: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> Mapping[int, Drives]:
     """The driveways of the houses `rings` (outlines in XZ) by index. `fronts`: the way each
     faces by the map (None: leave it out); `streets`: (centre line XZ, half width) of every
-    built one; `walls`: outlines of all buildings, the houses first, in the same order."""
+    built one; `walls`: outlines of all buildings, the houses first, in the same order;
+    `canopy`: the lidar's height above the ground at XZ points, for the trees over them."""
     streets = [q for q in streets if len(q[0]) > 1]
     if not streets:
         return {}
@@ -187,7 +197,14 @@ def find_drives(
                 looks.append(got)
     if not looks:
         return {}
-    green = greenness(photo(np.concatenate([q.pts.reshape(-1, 2) for q in looks])))
+    at = np.concatenate([q.pts.reshape(-1, 2) for q in looks])
+    green = greenness(photo(at))
+    if canopy is not None:
+        away = np.concatenate([
+            np.linalg.norm(q.pts - q.pts[:, :1], axis=2).ravel() for q in looks
+        ]) + WALL_CLEAR_M  # fmt: skip
+        with np.errstate(invalid="ignore"):
+            green[(np.asarray(canopy(at), float) > CROWN_M) & (away > CROWN_WALL_M)] = np.nan
     sides: dict[int, list] = {}
     i = 0
     for q in looks:
