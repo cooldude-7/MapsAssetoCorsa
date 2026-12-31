@@ -15,6 +15,7 @@ from scipy.spatial import cKDTree
 from driftmaps.geometry.road_fit import SMALL_CLASSES
 from driftmaps.geometry.street_curbs import FACE_M, ROW_M, read_curbs
 from driftmaps.mapcheck.context import Ctx
+from driftmaps.mapcheck.photo_edge import FULL_M, KINDS, SMALL_M
 
 OFF_M = 0.7
 RUN_M = 12.0  # shorter ones are a bay or a widened mouth, that a street of a width goes past
@@ -184,6 +185,11 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
     mouths += [j.xz for j in getattr(net, "junctions", ())]
     near = cKDTree(np.asarray(mouths, float).reshape(-1, 2)) if mouths else None
     scan, hits = getattr(net, "curbs", None), []
+    # (round an intersection `photo_edge` holds each curb against the real one)
+    held = [(cKDTree(np.array(at)), far) for kinds, far in (
+                (("signal",), FULL_M), (tuple(k for k in KINDS if k != "signal"), SMALL_M[0]))
+            if scan is not None and (at := [x.centre for x in net.intersections if x.kind in kinds
+                                            and any(a.public for a in x.arms)])]  # fmt: skip
     m = ctx.geo.model
     every = [m.centre[:, [0, 2]], *(r.xz for r in net.side_roads)]
     every = [shapely.segmentize(shapely.LineString(q), 2.0) for q in every]
@@ -205,6 +211,8 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
             here = here.union(islands.intersection(on).buffer(0.05))
         built = _built_width(here, p, np.stack([t[:, 1], -t[:, 0]], axis=1), h)
         mouth = np.zeros(len(p), bool) if near is None else near.query(p)[0] < MOUTH_M + h
+        for tree_, far in held:
+            mouth |= tree_.query(p)[0] < far
         # Nor beside another street: the other half of a divided road, open to it at a gap.
         for k, q in enumerate(others.query_ball_point(p, float(h.max()) + BESIDE_M)):
             mouth[k] |= bool((whose[q] != own).any())

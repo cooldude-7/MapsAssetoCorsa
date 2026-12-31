@@ -13,6 +13,7 @@ from itertools import repeat
 
 import numpy as np
 import shapely
+import shapely.ops
 
 from driftmaps.geometry.curb_scan import standing
 from driftmaps.geometry.outline_photo import (
@@ -32,6 +33,7 @@ CAR_M = 7.0  # ... and a car at the curb looks like a curb further in, for its o
 SEEN_LEAST = 0.4  # of the curb near an intersection
 THIN_M = 0.4
 GAP_M = 12.0
+MOUTH_M, MOUTH_BESIDE_M = 14.0, 4.0  # a driveway's first metres, and its corners
 ISLAND_M2, ISLAND_MOST_M2 = 4.0, 900.0
 KINDS = ("signal", "all_way", "stop", "yield")
 
@@ -85,15 +87,20 @@ def _spots(e: Edge, near: np.ndarray) -> list[Stretch]:
 
 def measure(
     pixels, whole: shapely.Geometry, centre, behind_m: float, signal: bool, scan=None,
-    verges=None,
+    verges=None, driveways: shapely.Geometry | None = None,
 ) -> Measured:
     """The outline of the pavement `whole` round an intersection against the photo and the
-    laser's ground (`scan`, a `curb_scan.Patch`). `verges`: seen edges without a curb."""
+    laser's ground (`scan`, a `curb_scan.Patch`). `verges`: seen edges without a curb.
+    `driveways`: their mouths, open as built, with the real street's dropped curb across."""
     full, none = (FULL_M, NONE_M) if signal else SMALL_M
     centre = np.asarray(centre, float)
     points, off, spots = [np.zeros((0, 2))], [np.zeros(0)], []
     for e in read_edges(pixels, whole, centre, behind_m, full, none, scan, verges=verges):
         near = np.hypot(*(e.ring - centre).T) < full
+        if driveways is not None:
+            at = shapely.contains_xy(driveways, *e.ring.T)
+            with np.errstate(invalid="ignore"):
+                e.seen = np.where(at & (e.seen < 0.0), np.nan, e.seen)
         points.append(e.ring[near])
         off.append(e.seen[near])
         spots += _spots(e, near)
@@ -157,6 +164,21 @@ def _points_in(p: shapely.Polygon) -> np.ndarray:
     return xz if len(xz) else np.array(p.centroid.coords)
 
 
+def _driveway_mouths(net) -> shapely.Geometry | None:
+    out = []
+    for r in getattr(net, "side_roads", ()):
+        if r.highway == "service":
+            line = shapely.LineString(r.xz)
+            wide = float(np.median(r.model.half_width)) + MOUTH_BESIDE_M
+            out += [shapely.ops.substring(line, a, b).buffer(wide)
+                    for a, b in ((0.0, MOUTH_M), (-MOUTH_M, line.length))]  # fmt: skip
+    if not out:
+        return None
+    mouths = shapely.union_all(out)
+    shapely.prepare(mouths)
+    return mouths
+
+
 def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
     from driftmaps.geometry.network import CURB_BACK_M
 
@@ -173,11 +195,12 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
     reach = {k: (NONE_M if k == "signal" else SMALL_M[1]) + SCAN_REACH_M + 0.5 for k in KINDS}
     places = [(x.centre, reach[x.kind]) for x in todo]
     scans = curbs.patches(places) if curbs is not None else repeat(None)
+    driveways = _driveway_mouths(net)
     for x, scan in zip(todo, scans, strict=False):
         signal = x.kind == "signal"
         whole = built(net, x.centre, NONE_M + 14.0)
         got = measure(pixels, whole, x.centre, CURB_BACK_M, signal, scan,
-                      getattr(net, "verges", None))  # fmt: skip
+                      getattr(net, "verges", None), driveways)  # fmt: skip
         metres.append(got.off[np.isfinite(got.off)])
         if signal and got.seen < SEEN_LEAST:
             unseen.append({**ctx.where(x.centre), "seen": round(got.seen, 2), "node": x.nodes[0]})

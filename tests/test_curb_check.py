@@ -139,3 +139,17 @@ def test_a_street_may_narrow_where_both_real_curbs_step_in():
     assert low[10] == high[10] == 0.0 and low[50] == high[50] == pytest.approx(-4.2)
     off[10:50] = np.nan  # too long to know anything
     assert np.isnan(street_edge._between(off)[0][10:50]).all()
+
+
+def test_a_driveway_opens_the_curb_but_not_the_street_beside_it():
+    """The real curb runs on across a driveway, dropped; the street as built opens into it."""
+    mouth = shapely.box(HALF - 1, 9, HALF + 1.0, 15)
+    c = ctx(REAL.union(mouth))
+    assert "curb_off_photo" in photo_edge.photo_edge(c)
+    line = np.array([[HALF, 12.0], [HALF + 20.0, 12.0]])
+    c.net.side_roads.append(SimpleNamespace(
+        xz=line, highway="service", paved=True, length=20.0,
+        model=SimpleNamespace(half_width=np.full(2, 2.5))))  # fmt: skip
+    assert "curb_off_photo" not in photo_edge.photo_edge(c)
+    c.net.polygons["asphalt"] = REAL.difference(shapely.box(HALF - 1, 6, 12, 15)).buffer(-GUTTER)
+    assert "curb_off_photo" in photo_edge.photo_edge(c)  # too narrow there is still wrong
