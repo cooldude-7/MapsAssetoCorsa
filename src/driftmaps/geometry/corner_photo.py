@@ -13,16 +13,19 @@ import numpy as np
 import shapely
 from scipy.ndimage import gaussian_filter, grey_opening
 
-RADII = (3.0, 4.5, 6.0, 7.5, 9.0, 10.5, 12.0, 14.0, 16.0, 19.0, 22.0)
+RADII = (3.0, 4.5, 6.0, 7.5, 9.0, 10.5, 12.0, 14.0, 16.0, 19.0, 22.0, 26.0, 30.0)
 STEP_M = 0.15
 PAINT_M = 0.9  # bright marks narrower than this are paint on the road, not a sidewalk
 ROAD_NEAR_M = 9.0  # the asphalt to compare with lies this close to the corner
 ROAD_INSIDE_M = 1.5  # ... and this far from the roads' edges
 ROAD_LEAST_M2 = 9.0
+PAVINGS_APART = 4.0  # two asphalts differ by this many times the spread within each ...
+PAVING_LEAST = 0.15  # ... and each covers this share of the road
 SCORE_WIDEST = 0.85  # the widest radius is only believed when it fits this well
 SCORE_LEAST = 0.6  # 1: every bit of the corner agrees, 0: as much against as for
 BETTER_BY = 0.1  # than the rule's corner, or that one stays
-BEHIND_M = 2.0  # this strip behind the curb is not asphalt
+BEHIND_M = 2.0  # this strip behind the curb ...
+BEHIND_LESS = 0.5  # ... looks this much less like the road than what is in front of it
 WIDEST_M2 = 420.0  # a larger patch lies between two roads side by side: no corner
 
 
@@ -48,22 +51,52 @@ def like_road(px: np.ndarray, road: np.ndarray) -> np.ndarray | None:
                   for k in range(3)], axis=-1)  # fmt: skip
     lum = f.mean(axis=-1)
     tint = f / np.maximum(lum, 1.0)[..., None]
-    m, t = np.median(lum[road]), np.median(tint[road], axis=0)
-    off = np.maximum(
-        np.abs(lum - m) / max(3.0 * float(_spread(lum[road], m)), 12.0),
-        (np.abs(tint - t) / np.maximum(3.5 * _spread(tint[road], t), 0.02)).max(axis=-1),
-    )
-    return np.clip(1.5 - off, -1.0, 1.0)
+    out = np.full(lum.shape, -1.0)
+    for part in _pavings(lum[road]):
+        ours, hue = lum[road][part], tint[road][part]
+        m, t = np.median(ours), np.median(hue, axis=0)
+        off = np.maximum(
+            np.abs(lum - m) / max(3.0 * float(_spread(ours, m)), 12.0),
+            (np.abs(tint - t) / np.maximum(3.5 * _spread(hue, t), 0.02)).max(axis=-1),
+        )
+        out = np.maximum(out, np.clip(1.5 - off, -1.0, 1.0))
+    return out
 
 
-def measure(sample: Callable[[np.ndarray], np.ndarray], roads: shapely.Geometry,
-            corner: shapely.Geometry, others: list[shapely.Geometry],
-            laid: list[shapely.Geometry] | None = None,
-            ) -> tuple[shapely.Geometry, float, float] | None:  # fmt: skip
+def _pavings(lum: np.ndarray) -> list[np.ndarray]:
+    """The asphalts among a road's pixels, as masks: one, or an old grey and a new dark one."""
+    low, high = np.percentile(lum, [10, 90])
+    for _ in range(8):
+        cut = 0.5 * (low + high)
+        dark = lum < cut
+        if not dark.any() or dark.all():
+            return [np.ones(len(lum), bool)]
+        low, high = np.median(lum[dark]), np.median(lum[~dark])
+    within = max(float(_spread(lum[dark], low)), float(_spread(lum[~dark], high)), 1.0)
+    if high - low < PAVINGS_APART * within or min(dark.mean(), 1.0 - dark.mean()) < PAVING_LEAST:
+        return [np.ones(len(lum), bool)]
+    return [dark, ~dark]
+
+
+USUAL = 11  # so many of `RADII` are tried first: wider ones reach into the next corner
+
+
+def measure(sample, roads, corner, others, laid=None):
     """(the corner as photographed, its radius, its score) between `roads`, in place of the
     rule's `corner`; None keeps that one. `others`: the junction's other corners, whose ground
     is not this one's. `sample(xz (K, 2))` gives the photo's RGB(N)."""
     laid = fills(roads) if laid is None else laid
+    got = _measure(sample, roads, corner, others, laid[:USUAL])
+    if got is not None and got[1] < RADII[USUAL - 1]:
+        return got
+    wider = _measure(sample, roads, corner, others, laid)
+    return wider if wider is not None and wider[1] >= RADII[USUAL - 1] else got
+
+
+def _measure(sample: Callable[[np.ndarray], np.ndarray], roads: shapely.Geometry,
+            corner: shapely.Geometry, others: list[shapely.Geometry],
+            laid: list[shapely.Geometry] | None = None,
+            ) -> tuple[shapely.Geometry, float, float] | None:  # fmt: skip
     zones = [
         p for p in _parts(laid[-1].buffer(0.02)) if p.intersection(corner).area > 0.5 * corner.area
     ]
@@ -99,11 +132,12 @@ def measure(sample: Callable[[np.ndarray], np.ndarray], roads: shapely.Geometry,
         return None
     # An end of the range is where a corner lands that is none: nothing paved between the two
     # roads (a building's shadow), or everything (a lot, a sidewalk as grey as the road).
-    if k == 0 or (k == len(RADII) - 1 and got[k] < SCORE_WIDEST):
+    if k == 0 or (k == len(laid) - 1 and got[k] < SCORE_WIDEST):
         return None
     # Behind the curb it must stop looking like the road.
     behind = laid[k].intersection(zone).buffer(BEHIND_M).difference(laid[k].buffer(0.3))
     behind = shapely.contains_xy(behind.difference(roads.buffer(0.6)), gx, gz)
-    if not behind.any() or alike[behind].mean() > 0:
+    front = here & shapely.contains_xy(laid[k], gx, gz)
+    if not behind.any() or alike[behind].mean() > alike[front].mean() - BEHIND_LESS:
         return None
     return laid[k].intersection(zone), RADII[k], got[k]
