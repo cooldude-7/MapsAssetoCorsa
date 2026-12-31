@@ -42,7 +42,8 @@ LINK_M = 120.0
 KERB_M = 0.25  # an island's edge is this far off the lanes
 ROUND_M = 0.8
 CORNER_M2 = 8.0
-BARE = 0.6  # as much of an island's ground is no asphalt, at least
+BARE = 0.45  # as much of an island's ground is no asphalt, at least
+BRICK = 1.08  # paler than the asphalt by this much: brick, old concrete
 LOOK_M = 0.3
 LANES_M = 5.0  # what two lanes' middles are apart without an island, at least
 
@@ -192,7 +193,7 @@ def _as_seen(island: shapely.Polygon, lanes, ground) -> tuple[shapely.Geometry, 
     # (soil and winter grass are browner than asphalt, summer grass is greener)
     tint = px / np.maximum(lum, 1.0)[..., None] - base / base.mean()
     soft = (tint[..., 0] - tint[..., 2] > 0.09) | (tint[..., 1] > 0.03)
-    pale = lum > PALER * base.mean()
+    pale = lum > BRICK * base.mean()
     solid, k = label(binary_opening((soft | pale) & on, np.ones((3, 3))))
     if not k:
         return shapely.Polygon(), None
