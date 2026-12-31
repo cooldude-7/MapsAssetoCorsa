@@ -10,41 +10,36 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 
 ## What's new in this version
 
-**Real water**
+A repair version: it fixes problems found after 0.12.0 came out.
 
-- **The lake, rivers, creeks and ponds are water**, with rock, sand, walls or grass along the shore. Bridges over water are open
-  underneath.
-- **Harbours** have docks, boats in the water and on shore, breakwaters and lighthouses. Where each boat is moored is partly a guess.
+**A correction first:** the notes for 0.12.0 said "no more wobbly roads". That was too much. Many streets still pinched or
+bulged, mostly at crossings where the map data splits a street in two for a few metres.
 
-**Downtown and plazas**
+**Roads and lines**
 
-- **Main streets are paved from the curb to the shop doors.** There used to be a grass strip. Street trees stand in openings.
-- **Plazas have real entrances** you can drive into, with paved lanes, planted islands, painted arrows, drive-throughs,
-  accessible stalls and a sign with the shops' names. Gas stations have a price sign (the prices are made up).
-- **Shops look like different shops:** each has its own front, with awnings, windows and brick or stone. The style is made
-  up; the name comes from map data.
-- **Buildings that vanished** because their outline touched the road are back.
+- **Straighter streets.** Those short splits are now built as one street, with an island only where the photo shows one.
+  Much less wobble, but not none: some wide spots are left.
+- **Yellow lines no longer jump sideways.** Where a turn lane begins, the line moves over gradually, as in real life. It also
+  goes on where trees or shadows hide it in the photo.
+- **White lane lines** no longer have sharp kinks.
+- **Triangle islands** at right-turn lanes, where the photo shows them.
+- **Left-turn arrows** beside a median lie where the photo shows them.
+- **Bridges at the edge of a map** are real bridges, open underneath, instead of a wall of earth in the river. Street lights
+  on a bridge stand on it, not in the water.
+- **Driveways** lie flat on the edge of the road and no longer overlap each other.
 
-**Everywhere**
+**Signs, lights and the rest**
 
-- **Parks:** footpaths, squares, flower beds, swimming pools, and golf courses with greens, fairways and sand.
-- **Railways** with level crossings, plus water towers, hydro towers, cemeteries, benches and bins, where the map has them.
-- **House and roof colours** come from photos where there are any. Some are still wrong.
-- **No more wobbly roads:** a street keeps an even width. It used to pinch where a tree or shadow hid the curb in the
-  photo, and on some bridges.
-- **Roads:** more turn lanes and turn arrows are found, stray yellow lines are gone, roads lie closer to where the aerial
-  photo shows them, and traffic lights hang closer to their own lanes.
-- **Yards:** houses under trees get their driveway, and fences the app only guessed no longer stand alone.
-- **Free roam works in more places.** An area whose main roads don't meet inside it, or with no street long enough for the
-  start line, is made bigger instead of refused or left almost empty. The app tells you when it does that.
-- **One failed extra no longer costs you the map.** If, say, the harbour can't be made, the map is finished without it and
-  the app tells you.
+- The traffic light on a median stands in the right median where the road bends.
+- Signs keep off driveways.
+- **Building colours** are closer to the photos: snow, wet roads and shade no longer turn white walls grey or red brick black.
+- **Railway tracks** stay visible where they cross a sidewalk.
+- A river takes on the lake's colour gradually where it flows into it.
 
 **Good to know**
 
 - **Build your maps again** to get all this; maps you already have stay as they are.
-- Maps are bigger files than before, up to half as big again downtown.
-- Railway tracks still disappear under the sidewalk at some crossings.
+- Still not right: some drive-through lanes are too wide, and the building inside such a loop can be missing.
 
 ---
 
