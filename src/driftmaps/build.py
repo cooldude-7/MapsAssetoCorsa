@@ -3338,6 +3338,9 @@ def _landmarks_osm(geo: TrackGeometry, options: BuildOptions) -> Landmarks | Non
         return None
 
 
+_STAND_LATER = {"bench", "bin", "picnic_table"}  # on the finished pavement: `_on_the_pavement`
+
+
 def _landmarks(geo, terrain, ground, item_ground, centres, canopy, aerial, places, sc) -> None:
     """Hook: build them (`geometry.landmarks`), after the buildings, before the trees."""
     net = sc.network
@@ -3348,7 +3351,7 @@ def _landmarks(geo, terrain, ground, item_ground, centres, canopy, aerial, place
         walks = shapely.union_all(list((net.urban_bands or {}).values()))
     edge = cKDTree(np.asarray(terrain.points)[:, [0, -1]])
     marks = Landmarks(
-        [m for m in sc.marks.items
+        [m for m in sc.marks.items if m.kind not in _STAND_LATER
          if m.kind in ("rail", "power_line") or edge.query(mark_xz(m, geo.projection)[0])[0] < 60],
         sc.marks.supports,
     )  # fmt: skip
