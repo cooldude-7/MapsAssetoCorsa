@@ -32,7 +32,8 @@ bulged, mostly at crossings where the map data splits a street in two for a few 
 
 - The traffic light on a median stands in the right median where the road bends.
 - Signs keep off driveways.
-- **Building colours** are closer to the photos: snow, wet roads and shade no longer turn white walls grey or red brick black.
+- **Building colours:** a small step only. Snow, wet roads and shade in a photo mislead the app less often, but about one
+  wall in four still gets a clearly wrong colour.
 - **Railway tracks** stay visible where they cross a sidewalk.
 - A river takes on the lake's colour gradually where it flows into it.
 
@@ -40,6 +41,7 @@ bulged, mostly at crossings where the map data splits a street in two for a few 
 
 - **Build your maps again** to get all this; maps you already have stay as they are.
 - Still not right: some drive-through lanes are too wide, and the building inside such a loop can be missing.
+- Some turn arrows are still missing, and a few are painted where there are none.
 
 ---
 
