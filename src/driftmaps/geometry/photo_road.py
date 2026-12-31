@@ -103,8 +103,6 @@ class RoadRead:
     verge_right: np.ndarray | None = None  # gravel, concrete), NaN: nowhere
     bare_left: np.ndarray | None = None  # (N,) the road ends there (`road_fit`)
     bare_right: np.ndarray | None = None
-    climb_left: np.ndarray | None = None  # `street_curbs.Curbs`
-    climb_right: np.ndarray | None = None
     lined_left: np.ndarray | None = None  # (N,) an edge line there, curb or not
     lined_right: np.ndarray | None = None
 

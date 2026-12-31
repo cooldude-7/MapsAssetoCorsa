@@ -41,7 +41,6 @@ LAWN_BESIDE_M = 0.9  # looked at on either side of the edge
 LAWN_SURE = 0.42
 CURBLESS, LAWN_LEAST = 0.45, 0.12  # shares of a side with a curb, with a lawn's edge
 LAWN_CURB_M = 0.45
-CLIMB_M = (0.9, 2.1)
 FACE_M = 0.33  # gutter, between the asphalt and the curb's face
 
 
@@ -55,14 +54,6 @@ class Curbs:
 
     left: np.ndarray
     right: np.ndarray
-    climb_left: np.ndarray | None = None  # how much the ground still rises behind it: nothing
-    climb_right: np.ndarray | None = None  # behind a curb, the bank of a ditch goes on
-
-
-def _climb(patch: Patch, p: np.ndarray, normal: np.ndarray, at: np.ndarray) -> np.ndarray:
-    """(N,) metres the ground rises over `CLIMB_M` behind the curbs `at`."""
-    a, b = (patch.heights(p + normal * np.nan_to_num(at + q)[:, None]) for q in CLIMB_M)
-    return np.where(np.isfinite(at), b - a, np.nan)
 
 
 def _average(a: np.ndarray) -> np.ndarray:
@@ -161,7 +152,7 @@ def read_curbs(scan: CurbScan, p: np.ndarray, left: np.ndarray, want_l: np.ndarr
     `want_l`, `want_r` (N,): where they are expected. `lawns`: on
     a side with hardly any curb, where the grass begins."""
     n = len(p)
-    out, lawn = (Curbs(*np.full((4, n), np.nan)) for _ in range(2))
+    out, lawn = (Curbs(np.full(n, np.nan), np.full(n, np.nan)) for _ in range(2))
     size = int(PIECE_M / ROW_M)
     lap = int(12.0 / ROW_M)
     for a in range(0, n, size):
@@ -177,14 +168,11 @@ def read_curbs(scan: CurbScan, p: np.ndarray, left: np.ndarray, want_l: np.ndarr
             keep = slice(a - c.start, b - c.start)
             out.left[a:b] = read_side(patch, p[c], left[c], want_l[c], green)[keep]
             out.right[a:b] = read_side(patch, p[c], -left[c], want_r[c], green)[keep]
-            here = p[c][keep], left[c][keep]
-            out.climb_left[a:b] = _climb(patch, *here, out.left[a:b])
-            out.climb_right[a:b] = _climb(patch, here[0], -here[1], out.right[a:b])
             if lawns:
                 lawn.left[a:b] = read_lawn(patch, p[c], left[c], green)[keep]
                 lawn.right[a:b] = read_lawn(patch, p[c], -left[c], green)[keep]
         if b == n:
             break
     if lawns:
-        out.left, out.right = _or_lawn(out.left, lawn.left), _or_lawn(out.right, lawn.right)
+        out = Curbs(_or_lawn(out.left, lawn.left), _or_lawn(out.right, lawn.right))
     return out

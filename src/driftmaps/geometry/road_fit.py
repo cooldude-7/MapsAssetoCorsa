@@ -74,9 +74,9 @@ VERGE_LINE_M, VERGE_PAVED_M = 0.12, 0.35  # to the edge line's middle; from ther
 VERGE_LINE_LONG_M = 15.0
 VERGE_CURB_M = 0.9
 # What the scan has beyond a road's bare edge is a curb (with a parking lane before it) where
-# this share of it lies at one distance, within so much, over so many metres; a ditch does not.
-STEADY_SHARE, STEADY_M, STEADY_WINDOW_M = 0.27, 0.35, 70.0
-STEADY_CLIMB_M = 0.045  # behind a curb the ground is as good as level
+# this share of it lies at one distance, within so much, over so many metres. The bank of a
+# ditch does so for shorter pieces only (0.06-0.13; curbs 0.6-0.95).
+STEADY_SHARE, STEADY_M, STEADY_WINDOW_M = 0.35, 0.35, 250.0
 BIKE_ROOM_M = 1.9  # a curb this near the edge line: a gutter or a bike lane between them
 AGAIN_M = 0.8  # the road swings beside the map's line by more: its lines are read again
 SIDES_END_M = 3.0  # a street's ends stay where the next one goes on
@@ -1543,11 +1543,9 @@ def merge_lines(rule: Sequence[PaintLine], fit: RoadFit | None) -> list[PaintLin
     return [p for p in (_on_road(p, fit) for p in out) if p.keep.any()]
 
 
-def _steady_beyond(gap: np.ndarray, bare: np.ndarray, s: np.ndarray,
-                   climb: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
+def _steady_beyond(gap: np.ndarray, bare: np.ndarray, s: np.ndarray) -> np.ndarray:
     """(N,) where the scanned curb runs beside the `bare` edge at one distance `gap` (NaN: no
-    curb seen) all along: then it is the road's edge. Not where the ground goes on to `climb`
-    behind it: the bank of a ditch."""
+    curb seen) all along: then it is the road's edge."""
     out = np.zeros(len(gap), bool)
     rows = np.flatnonzero(bare)
     if len(rows) < 2:
@@ -1560,14 +1558,7 @@ def _steady_beyond(gap: np.ndarray, bare: np.ndarray, s: np.ndarray,
         middle = np.nanmedian(near[some], axis=1)
         with np.errstate(invalid="ignore"):
             like = np.abs(near[some] - middle[:, None]) < STEADY_M
-            steady[some] = like.mean(axis=1) > STEADY_SHARE
-            if climb is not None:
-                climb = np.where(np.isfinite(gap), climb, np.nan)[rows]
-                climb = np.lib.stride_tricks.sliding_window_view(climb, n)[some]
-                k = np.isfinite(climb).any(axis=1)
-                bank = np.zeros(len(climb), bool)
-                bank[k] = np.nanmedian(climb[k], axis=1) > STEADY_CLIMB_M
-                steady[some] &= ~bank
+        steady[some] = like.mean(axis=1) > STEADY_SHARE
     # (at the ends of the stretch: the last whole window)
     out[rows] = steady[np.clip(np.arange(len(rows)) - n // 2, 0, len(steady) - 1)]
     return out
@@ -1947,7 +1938,6 @@ class PhotoRoads:
         found = street_curbs.read_curbs(self.scan, p, n, want, want, self._green, lawns)
         # (`fit_road` takes the gutter and the curb off what the photo shows of a curbed road)
         back = CURB_BACK_M * (np.interp(read.s, s, np.asarray(curbed, float)) > 0.5)
-        read.climb_left, read.climb_right = found.climb_left, found.climb_right
         for side, at in (("left", found.left), ("right", found.right)):
             seen = np.isfinite(at)
             edge = at - street_curbs.FACE_M + back
@@ -1980,8 +1970,9 @@ class PhotoRoads:
             with np.errstate(invalid="ignore"):  # (a gutter, a bike lane: the curb is the edge)
                 gap = np.where(curb, getattr(read, side) - back - v, np.nan)
                 bare = np.isfinite(v)
-                on[side] = bare & ~(gap < BIKE_ROOM_M)
-                on[side] &= ~_steady_beyond(gap, bare, read.s, getattr(read, f"climb_{side}"))
+                gutter = gap < BIKE_ROOM_M
+                gap = np.where(gutter, np.nan, gap)
+                on[side] = bare & ~gutter & ~_steady_beyond(gap, bare, read.s)
             at[side] = v
         for side, other, sign in (("left", "right", 1), ("right", "left", -1)):
             open_ = _mean(on[other].astype(float), read.s, 60.0) > 0.5
