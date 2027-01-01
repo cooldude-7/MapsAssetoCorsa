@@ -340,6 +340,15 @@ class Arm:
         return all(lg.window for lg in self.legs)
 
 
+SIGNED = ("signal", "all_way", "stop", "yield")
+
+
+def on_a_street(x) -> bool:
+    """Whether an intersection is one of a public road, with a sign or without (the entrance of
+    a plaza): its curbs are laid where the real ones are, and inspected."""
+    return x.kind in SIGNED or any(a.public for a in x.arms)
+
+
 @dataclass
 class Intersection:
     nodes: tuple[int, ...]

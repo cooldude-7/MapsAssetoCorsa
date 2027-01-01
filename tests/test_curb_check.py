@@ -382,8 +382,9 @@ def test_an_intersection_without_curbs_is_laid_on_its_real_edge_and_inspected():
 
     square = ROADS.buffer(3.0).buffer(-3.0)  # the map's own corners, far too tight
 
-    def hits(outline):
+    def hits(outline, kind="stop"):
         c = ctx(outline)
+        c.net.intersections[0].kind = kind
         c.net.curbs, c.net.curbed_nodes = curb_scan.CurbScan(NoCurbs()), frozenset()
         c.net.polygons["asphalt"], c.net.urban_bands = outline, {}
         got = photo_edge.photo_edge(c)
@@ -392,15 +393,18 @@ def test_an_intersection_without_curbs_is_laid_on_its_real_edge_and_inspected():
 
     assert hits(REAL) == []
     assert len(hits(square)) == 4
+    assert len(hits(square, "none")) == 4  # (a plaza's entrance has no sign, but curbs)
 
     line = np.stack([np.zeros(61), np.linspace(-90.0, 90.0, 61)], axis=1)
     side = SimpleNamespace(xz=line, highway="residential", paved=True,
                            model=SimpleNamespace(half_width=np.full(61, HALF)))  # fmt: skip
     join = SimpleNamespace(node=1, xz=np.zeros(2), fillets=square.difference(ROADS))
-    x = SimpleNamespace(kind="stop", centre=np.zeros(2), nodes=[1], arms=[])
-    carriage = [shapely.box(-HALF, -90, HALF, 90)]
     route = np.array([shapely.box(a, -HALF, a + 6, HALF) for a in range(-90, 90, 6)], object)
-    cut, _ = _photo_outline([x], [join], set(), [side], carriage, route, None,
-                            curb_scan.CurbScan(NoCurbs()))  # fmt: skip
-    built = shapely.union_all([*carriage, join.fillets, *route]).difference(cut)
-    assert hits(built.buffer(0.05).buffer(-0.05)) == []
+    for kind in ("stop", "none"):
+        arm = SimpleNamespace(public=True, legs=())
+        x = SimpleNamespace(kind=kind, centre=np.zeros(2), nodes=[1], arms=[arm])
+        carriage, join.fillets = [shapely.box(-HALF, -90, HALF, 90)], square.difference(ROADS)
+        cut, _ = _photo_outline([x], [join], set(), [side], carriage, route, None,
+                                curb_scan.CurbScan(NoCurbs()))  # fmt: skip
+        built = shapely.union_all([*carriage, join.fillets, *route]).difference(cut)
+        assert hits(built.buffer(0.05).buffer(-0.05), kind) == []

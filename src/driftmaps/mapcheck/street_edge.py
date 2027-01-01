@@ -24,7 +24,7 @@ from driftmaps.geometry.street_curbs import (
     read_lawns,
 )
 from driftmaps.mapcheck.context import Ctx
-from driftmaps.mapcheck.photo_edge import FULL_M, KINDS, SMALL_M, built
+from driftmaps.mapcheck.photo_edge import FULL_M, SMALL_M, built
 
 OFF_M = 0.7
 RUN_M = 5.0  # (cars at the curb are out of the scan; shorter ones are a driveway's corner)
@@ -286,10 +286,10 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
     near = cKDTree(np.asarray(mouths, float).reshape(-1, 2)) if mouths else None
     scan, hits = getattr(net, "curbs", None), []
     # (round an intersection `photo_edge` holds each curb against the real one)
-    held = [(cKDTree(np.array(at)), far) for kinds, far in (
-                (("signal",), FULL_M), (tuple(k for k in KINDS if k != "signal"), SMALL_M[0]))
-            if scan is not None and (at := [x.centre for x in net.intersections if x.kind in kinds
-                                            and any(a.public for a in x.arms)])]  # fmt: skip
+    held = [(cKDTree(np.array(at)), far) for signal, far in ((True, FULL_M), (False, SMALL_M[0]))
+            if scan is not None and (at := [
+                x.centre for x in net.intersections
+                if (x.kind == "signal") == signal and any(a.public for a in x.arms)])]  # fmt: skip
     m = ctx.geo.model
     every = [m.centre[:, [0, 2]], *(r.xz for r in net.side_roads)]
     every = [shapely.segmentize(shapely.LineString(q), 2.0) for q in every]

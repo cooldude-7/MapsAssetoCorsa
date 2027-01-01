@@ -20,6 +20,7 @@ from scipy.ndimage import binary_closing
 
 from driftmaps.geometry.corner_fix import bends_more
 from driftmaps.geometry.curb_scan import standing, with_noses
+from driftmaps.geometry.intersections import SIGNED
 from driftmaps.geometry.median_sides import openings
 from driftmaps.geometry.outline_photo import (
     ALONG_M,
@@ -55,7 +56,6 @@ ON_STEP_M, ON_STEEP, ON_LIGHT, ON_PALE = 0.05, 0.05, 0.09, 1.2
 EDGE_M = 12.0  # of a free roam's box
 # What of a finished map a car drives on (a sidewalk across a road is no road).
 DRIVEN = r"^1ROAD_(c|net|dw|places|ground|apron|ap_net)|^1GRAVEL|^places_|^ground_"
-KINDS = ("signal", "all_way", "stop", "yield")
 
 
 @dataclass
@@ -311,10 +311,10 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
     paved = paved_by(net)
     curbed = getattr(net, "curbed_nodes", ())
     # (without curbs only the scan tells the asphalt from the bare ground beside it)
-    todo = [x for x in net.intersections if x.kind in KINDS and any(a.public for a in x.arms)
-            and (curbs is not None or behind_of(x.nodes, curbed))]  # fmt: skip
-    reach = {k: (NONE_M if k == "signal" else SMALL_M[1]) + SCAN_REACH_M + 0.5 for k in KINDS}
-    places = [(x.centre, reach[x.kind]) for x in todo]
+    todo = [x for x in net.intersections if any(a.public for a in x.arms)
+            and (curbs is not None or x.kind in SIGNED and behind_of(x.nodes, curbed))]  # fmt: skip
+    places = [(x.centre, (NONE_M if x.kind == "signal" else SMALL_M[1]) + SCAN_REACH_M + 0.5)
+              for x in todo]  # fmt: skip
     scans = curbs.patches(places) if curbs is not None else repeat(None)
     driveways = _driveway_mouths(net)
     streets = [(r.xz, r.model.half_width) for r in getattr(net, "side_roads", ())

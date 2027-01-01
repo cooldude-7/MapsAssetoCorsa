@@ -2858,7 +2858,7 @@ ISLAND_MOST_M2 = 900.0  # a bigger hole in the pavement is a block, not an islan
 JOG_M, JOG_MOST_M2 = 6.0, 4.0
 SCAN_BEYOND_M = 12.0
 SCAN_ISLAND_LEAST_M2 = 2.0
-PHOTO_CORNER_KINDS = ("signal", "all_way", "stop", "yield")
+PHOTO_CORNER_KINDS = ix.SIGNED
 # Between the intersections: curbs so far off the street as built, for so long ...
 BETWEEN_OFF_M, BETWEEN_MOST_M, BETWEEN_LEAST_M = 0.5, 3.0, 4.0
 BEHIND_VERGE_M = 6.0  # no street is that narrow
@@ -3016,7 +3016,8 @@ def _photo_outline(
         mine = [by_node[n] for n in x.nodes if n in by_node and by_node[n].fillets is not None]
         on = any(j.node in curbed for j in mine)
         # (without curbs only the scan tells the asphalt from the bare ground beside it)
-        if x.kind in PHOTO_CORNER_KINDS and mine and (on or curbs is not None):
+        want = ix.on_a_street(x) if curbs is not None else on and x.kind in PHOTO_CORNER_KINDS
+        if want and mine:
             full, none = (op.FULL_M, op.NONE_M) if x.kind == "signal" else op.SMALL_M
             todo.append((x.centre, x.arms, mine, full, none, behind_of(x.nodes, curbed)))
     again_only = bool(left)
@@ -3313,7 +3314,7 @@ def _off_their_curbs(
     if verges is not None and not verges.is_empty:
         bad &= (off < 0.0) | ~shapely.dwithin(at, verges, BEHIND_VERGE_M)
     for x in xs:
-        if x.kind in PHOTO_CORNER_KINDS:
+        if ix.on_a_street(x):
             full = op.FULL_M if x.kind == "signal" else op.SMALL_M[0]
             bad &= np.hypot(*(points - x.centre).T) > full - 2.0
     # (the corners of a driveway's mouth leave the street too, for a few metres)
