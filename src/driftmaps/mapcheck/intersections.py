@@ -58,7 +58,7 @@ def _photo_said(x, decided) -> None:
             near = [b for b in y.arms if a.key & b.key and float(a.direction @ b.direction) > 0.9]
             if near:
                 b = max(near, key=lambda b: float(a.direction @ b.direction))
-                a.photo, a.stop_seen = b.photo, b.stop_seen
+                a.photo, a.stop_seen, a.unlined = b.photo, b.stop_seen, b.unlined
 
 
 SKEWS = sorted(np.tan(np.radians(np.arange(-16.0, 16.1, 2.0))), key=abs)
@@ -327,7 +327,7 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
                 lg = r["leg"]
                 road = f"{lg.kind}:{lg.road}"
                 st = [s for s in r["signs"] if s["kind"] == "sign:stop"]
-                if st and r["bar"] is None and lg.length > r["clear"] + 6.0:
+                if st and r["bar"] is None and not arm.unlined and lg.length > r["clear"] + 6.0:
                     flag("stop_without_line", road=road)
                 if r["bar"] is not None and not st and not is_signal:
                     flag("line_without_stop", road=road)

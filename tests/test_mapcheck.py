@@ -267,6 +267,11 @@ def test_a_side_street_has_its_stop_sign_and_line(corner):
     check = intersections.intersections
     assert kinds(check(_at_corner(net, [sign], line))) == {}
     assert kinds(check(_at_corner(net, [sign]))) == {"stop_without_line": 1}
+    for a in net.intersections[0].arms:  # (the photo is clear there, and shows none)
+        a.unlined = True
+    assert kinds(check(_at_corner(net, [sign]))) == {}
+    for a in net.intersections[0].arms:
+        a.unlined = False
     assert kinds(check(_at_corner(net, [], line))) == {"no_control": 1, "line_without_stop": 1}
 
 
