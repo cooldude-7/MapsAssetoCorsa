@@ -256,6 +256,7 @@ CURB_SLOPE = 0.16  # no road is that steep over half a metre
 RIM_M = 0.45  # across an island's edge the ground ...
 RIM_STEP_M = 0.075  # ... rises by this much ...
 LONG_M, LONG_STEP_M = 15.0, 0.05  # a median: nothing on a road is this long and has two low steps
+RING_M, RINGED_MOST_M2 = 1.5, 400.0  # ground with a curb all round: the road beyond, its size
 RIM_SHARE = 0.6  # ... along this much of it
 DISHED_M, DISH_WIDE_M = 0.035, 1.8  # the middle of a low median, between its curbs
 RAISED_M = 0.055  # above the road beside it: something with a curb round it
@@ -279,15 +280,39 @@ def raised(patch: Patch, paved: shapely.Geometry) -> tuple[np.ndarray, np.ndarra
     f = np.where(np.isfinite(h), h - level, 0.0)
     dz, dx = np.gradient(f, CELL_M)
     steep = binary_dilation(np.hypot(dx, dz) > CURB_SLOPE, iterations=2)
-    road, over = inside & ~steep, np.zeros(h.shape)
+    ringed = _ringed(f, inside & ~steep)
+    flat = inside & ~steep & ~ringed
+    road, over = flat, np.zeros(h.shape)
     for _ in range(3):
         over = f - _surface(f, road)
-        road = inside & ~steep & (over < RAISED_M)
+        road = flat & (over < RAISED_M)
     # A road is domed: near by it is known best, once what stands on it is left out.
     solid = _blobs(inside & _high(over) & (_rim(over, inside) > 0.0))
     solid = binary_dilation(solid, iterations=2)
-    over = f - _surface(f, inside & ~steep & ~solid, NEAR_ROAD_M)
+    over = f - _surface(f, flat & ~solid, NEAR_ROAD_M)
     return np.where(np.isfinite(h), over, np.nan), inside
+
+
+def _ringed(f: np.ndarray, flat: np.ndarray) -> np.ndarray:
+    """The cells of `flat` ground with a curb all round them and the road lower outside it."""
+    runs, _ = label(flat)
+    out, n = np.zeros(f.shape, bool), int(round(RING_M / CELL_M))
+    for j, box in enumerate(find_objects(runs), start=1):
+        mine = runs[box] == j
+        if not ISLAND_LEAST_M2 / 4 < mine.sum() * CELL_M**2 < RINGED_MOST_M2:
+            continue
+        wide = tuple(slice(max(b.start - n, 0), b.stop + n) for b in box)
+        mine, a = runs[wide] == j, f[wide]
+        beside = binary_dilation(mine, iterations=n) & flat[wide] & ~mine
+        if beside.sum() < 0.5 * mine.sum() ** 0.5:
+            continue
+        # Each of its cells against the road straight beside it: the street may climb.
+        near = gaussian_filter(beside.astype(float), 0.5 * n)
+        level = gaussian_filter(np.where(beside, a, 0.0), 0.5 * n) / np.maximum(near, 1e-9)
+        edge = mine & (near > 0.05)
+        if edge.any() and np.mean((a - level)[edge] > RAISED_M) > RIM_SHARE:
+            out[wide] |= mine
+    return out
 
 
 def _surface(f: np.ndarray, road: np.ndarray, *first: float) -> np.ndarray:

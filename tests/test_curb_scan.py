@@ -806,3 +806,29 @@ def test_a_low_curb_behind_a_corner_built_out_into_the_street_is_found():
 
     at = np.r_[np.full(20, 4.0), np.linspace(-5, 5, 20), np.full(5, 1.0)]
     assert _steady(np.ones(45, bool), at).tolist() == [True] * 20 + [False] * 25
+
+
+def test_a_median_on_a_steeply_domed_road_is_found():
+    """In each round more of such a road seemed high, and the median drowned in it."""
+    def height(x, z):
+        across = np.abs(x)
+        road = 100.0 + 0.04 * (HALF - np.minimum(across, HALF))
+        land = np.where(across > HALF, CURB + 0.05 * (across - HALF), 0.0)
+        on = np.hypot(x - 0.6, np.maximum(np.abs(z) - 9.0, 0.0)) < 1.4
+        return road + land + CURB * on
+
+    patch = curb_scan.CurbScan(Reader(height)).patch((0.0, 0.0), 40.0)
+    found, land = curb_scan.standing(patch, shapely.box(-HALF, -38, HALF, 38))
+    real = shapely.LineString([(0.6, -9), (0.6, 9)]).buffer(1.4)
+    assert len(found) == 1 and not land
+    assert found[0].intersection(real).area > 0.9 * real.area
+    assert found[0].difference(real.buffer(0.3)).area < 1.5
+
+
+def test_level_ground_inside_a_low_rim_is_no_island():
+    rim = lambda x, z: 100.0 + 0.15 * (np.abs(np.hypot(x, z) - 3.0) < 0.4)  # noqa: E731
+    patch = curb_scan.CurbScan(Reader(rim)).patch((0.0, 0.0), 40.0)
+    f = np.nan_to_num(patch.height - 100.0)
+    dz, dx = np.gradient(f, curb_scan.CELL_M)
+    ringed = curb_scan._ringed(f, np.hypot(dx, dz) < curb_scan.CURB_SLOPE)
+    assert not ringed[np.hypot(*patch.cells()) < 2.0].any()

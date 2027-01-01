@@ -322,7 +322,7 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
         found = pinches(width, np.zeros(len(p), bool))
         if not found:
             continue
-        real = np.zeros(len(p), bool)
+        wide, thin = np.zeros(len(p), bool), np.zeros(len(p), bool)
         if scan is not None:  # a bus bay, a narrowed crossing: the curbs are there
             half = np.broadcast_to(half, s.shape)
             off = off_curbs(scan, xz, half, _green(net), small)[1][: len(p)]
@@ -330,12 +330,15 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
             with np.errstate(invalid="ignore"):
                 n = len(off)
                 beyond = (width - gutter - 2.0 * h)[:n]
-                real[:n] = (beyond > low - 0.6 * PINCH_M) & (beyond < high + 0.6 * PINCH_M)
-            real = median_filter(real.astype(np.uint8), 9, mode="nearest") > 0
-        real |= mouth  # (looked at elsewhere)
+                # (Too wide only where it is wider than they are, too narrow where narrower.)
+                wide[:n] = beyond < high + 0.6 * PINCH_M
+                thin[:n] = beyond > low - 0.6 * PINCH_M
+            wide, thin = (median_filter(x.astype(np.uint8), 9, mode="nearest") > 0
+                          for x in (wide, thin))  # fmt: skip
         on_deck = np.interp(r, s, bridge.astype(float)) > 0.0
         hits += [{**ctx.where(p[i]), "metres": round(d, 1), "length": round(n, 1)}
-                 for i, d, n in pinches(width, real | on_deck)
+                 for sign, real in ((1.0, wide), (-1.0, thin))
+                 for i, d, n in pinches(width, real | on_deck | mouth) if d * sign > 0.0
                  if scan is None or not (curbs_agree(net, p[i], 0.5 * n)
                                          or asphalt_agrees(net, p[i], 0.5 * n))]  # fmt: skip
     return {"street_pinch": hits} if hits else {}

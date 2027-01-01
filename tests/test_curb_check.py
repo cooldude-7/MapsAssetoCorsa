@@ -436,3 +436,20 @@ def test_a_curb_that_runs_on_across_a_lanes_mouth_is_no_wrong_corner():
     # A real corner further in comes back to the built one.
     back = -np.clip(1.6 - np.abs(x - 20.0) / 5.0, 0.0, None)
     assert len(spots(back)) == 1
+
+
+def test_a_street_that_widens_a_little_later_than_its_curbs_is_no_bulge(monkeypatch):
+    """Where the curbs part further than the road does, the road is not too wide there."""
+    n = 241
+    step = np.clip((np.arange(n) - 100) / 20.0, 0, 1) * np.clip((160 - np.arange(n)) / 20.0, 0, 1)
+    for real, built, found in ((1.0, 0.6, 0), (0.0, 1.2, 1), (1.0, 1.0, 0)):
+        off = np.stack([real * step, real * step], axis=1) * 0.5
+        monkeypatch.setattr(street_edge, "off_curbs", lambda *a, o=off: (None, o))
+        monkeypatch.setattr(street_edge, "_built_width", lambda road, isl, p, t, h, b=built: (
+            2 * h + b * 1.2 * np.resize(step, len(p)), np.zeros(len(p))))  # fmt: skip
+        monkeypatch.setattr(street_edge, "curbs_agree", lambda *a: False)
+        monkeypatch.setattr(street_edge, "asphalt_agrees", lambda *a: False)
+        c = ctx(REAL)
+        c.net.intersections, c.net.junctions = [], []
+        hits = street_edge.street_width(c).get("street_pinch", [])
+        assert bool(hits) == bool(found), (real, built, hits)
