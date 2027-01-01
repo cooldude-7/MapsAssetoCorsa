@@ -70,7 +70,7 @@ from driftmaps.geo.attributes import (
     parse_width,
     surface_class,
 )
-from driftmaps.geometry import curb_scan, lane_walks, median_photo, median_sides, walk_ends
+from driftmaps.geometry import curb_scan, elbow, lane_walks, median_photo, median_sides, walk_ends
 from driftmaps.geometry import intersections as ix
 from driftmaps.geometry.barriers import ScenePiece
 from driftmaps.geometry.clip import only_areas
@@ -219,6 +219,7 @@ _ROAD_CLASSES = frozenset(
     "motorway trunk primary secondary tertiary unclassified residential living_street road "
     "busway service track".split()
 )
+ELBOW_CLASSES = frozenset({"residential", "living_street", "unclassified"})
 NO_CURB_SHOULDER_M = 0.3  # the worn strip between asphalt and lawn
 _RURAL_SHOULDER_CLASSES = frozenset(
     "motorway trunk primary secondary tertiary unclassified road".split()
@@ -1656,6 +1657,12 @@ def build_network(
                 if tc is not None and tc.tags.get("highway") == "turning_loop":
                     end = sr.model.centre[-1, [0, 2]]
                     loop_islands.append(shapely.Point(end).buffer(TURNING_LOOP_ISLAND_M, 16))
+        if curbs is not None and sr.paved and sr.highway in ELBOW_CLASSES:
+            green = None if photo_roads is None else photo_roads._green
+            for at in elbow.bends(sr.xz):
+                bulb = elbow.bulb(curbs, poly, sr.xz, m.half_width, at, green)
+                if bulb is not None:
+                    poly = _union([poly, bulb])
         if (
             sr.start_node >= 0
             and sr.start_node == sr.end_node
