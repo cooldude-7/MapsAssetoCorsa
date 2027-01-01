@@ -195,6 +195,15 @@ def _maps_end(ctx: Ctx, at: np.ndarray) -> bool:
     return box is not None and not box.contains(at[None], -EDGE_M)[0]
 
 
+def _in_a_yard(ctx: Ctx, at: np.ndarray) -> bool:
+    """Whether the road there is a lane to a yard or a garage: beside one all is paved."""
+    at, best = shapely.Point(at), (np.inf, "")
+    for r in getattr(ctx.net, "side_roads", ()):
+        best = min(best, (shapely.LineString(r.xz).distance(at), r.highway or ""))
+    route = shapely.LineString(ctx.geo.model.centre[:, [0, 2]])
+    return best[1] == "service" and best[0] < route.distance(at)
+
+
 def paved_by(net) -> shapely.Geometry:
     """All that the network lays for cars."""
     paved = [net.polygons.get(k) for k in ("asphalt", "gravel", "driveways")]
@@ -315,7 +324,8 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
             by = paved.intersection(shapely.Point(x.centre).buffer(full + 2 * ON_M))
             short += [{**ctx.where(s.at), "length": s.length, "node": x.nodes[0]}
                       for s in goes_on(whole, by, scan, x.centre, full, pixels)
-                      if not _driven(ctx, s.at) and not _maps_end(ctx, s.at)]  # fmt: skip
+                      if not _driven(ctx, s.at) and not _maps_end(ctx, s.at)
+                      and not _in_a_yard(ctx, s.at)]  # fmt: skip
         for s in got.spots:
             off.append({**ctx.where(s.at), "metres": round(s.off, 1), "length": s.length,
                         "node": x.nodes[0]})  # fmt: skip

@@ -152,6 +152,7 @@ houses round it. Recorded on 2026-12-28 from what a normal build downloads, then
 | `photo_near.jpg`, `photo_near_nir.jpg` | aerial photo, 0.3 m pixels in EPSG:3857 (0.22 m on the ground), and its near-infrared band at half that | Ontario GEO Imagery Data Service 2023-2027 |
 | `photo_far.jpg`, `photo_far_nir.jpg` | the same with 1.2 m pixels over a wider window | the same |
 | `lidar.xz` | 234,703 lidar points within 42 m of the route (class, x, z, height in 4 cm steps, in the track's frame) | Ontario Classified Point Cloud (Lidar-Derived), tile named in `index.json` |
+| `curbs.xz` | the same scan's ground at full density within 9 m of the streets, averaged on a grid of 15 cm: height in 1 cm steps, and how brightly it shines back (the curbs are read from this) | as `lidar.xz` |
 | `index.json` | the photos' corners, the frame's origin and the lidar tile | |
 
 Licences and attribution:

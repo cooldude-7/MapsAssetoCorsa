@@ -23,6 +23,7 @@ AVERAGE_M = 2.0  # (sigma) along the street
 REACH_M = 1.5  # a curb is so near the side as drawn
 INSIDE_M, OUTSIDE_M = (0.1, 0.4), (0.1, 0.4)
 STEP_M = 0.045
+LANE_STEP_M = 0.07  # a curb farther in than that: a lane was drawn as median
 FAR_COST = 0.012  # metres of step per metre from where the side was drawn
 FOOT_M = 0.12  # from the middle of the step to the curb's foot
 SEEN_SHARE = 0.4  # of the rows round a place
@@ -116,10 +117,16 @@ def _side(h: np.ndarray, d: np.ndarray, drawn: np.ndarray, sign: int) -> np.ndar
     step = mean(-INSIDE_M[1], -INSIDE_M[0]) - mean(*OUTSIDE_M)
     out = sign * d[None, :]
     far = np.abs(out - drawn[:, None])
-    step = np.where((far <= REACH_M) & (out > 0.15) & np.isfinite(step), step, -1.0)
-    j = np.argmax(step - FAR_COST * far, axis=1)
+    step = np.where((out > 0.15) & np.isfinite(step), step, -1.0)
+    near = np.where(far <= REACH_M, step, -1.0)
+    j = np.argmax(near - FAR_COST * far, axis=1)
     rows = np.arange(len(h))
-    return np.where(step[rows, j] > STEP_M, out[0, j] + FOOT_M, np.nan)
+    got = np.where(near[rows, j] > STEP_M, out[0, j] + FOOT_M, np.nan)
+    # No curb near by: a turn lane was drawn as median. Its curb is the first one in from there.
+    curb = (step > LANE_STEP_M) & (out < drawn[:, None] - REACH_M)
+    curb &= (step >= np.roll(step, 1, axis=1)) & (step >= np.roll(step, -1, axis=1))
+    first = np.max(np.where(curb, out, 0.0), axis=1)
+    return np.where(np.isnan(got) & (first > 0.0), first + FOOT_M, got)
 
 
 def _settled(got: np.ndarray, drawn: np.ndarray) -> np.ndarray:

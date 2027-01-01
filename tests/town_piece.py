@@ -21,12 +21,13 @@ from driftmaps.elevation.sources import CogSource, SourceInfo
 from driftmaps.geo.aerial import AerialSource
 from driftmaps.geo.barriers import parse_barriers, parse_roadside
 from driftmaps.geo.buildings import parse_buildings
-from driftmaps.geo.lidar import LidarPoints, LidarTile
+from driftmaps.geo.lidar import LidarNoCoverage, LidarPoints, LidarTile
 from driftmaps.geo.overpass import parse_network, parse_overpass
 from driftmaps.geo.places import parse_places
 from driftmaps.geo.roadside_osm import parse as parse_fences
 from driftmaps.geo.router import Route, route_from_pins
 from driftmaps.geo.street_features import parse_street_features
+from driftmaps.geometry.curb_scan import BLOCK, CELL_M, GROUND
 from driftmaps.geometry.terrain import TerrainOptions
 
 HERE = Path(__file__).resolve().parent / "fixtures" / "town"
@@ -88,9 +89,36 @@ class TownLidar:
         self.tile = LidarTile(about["tile"], "", about["project"], about["date"], about["zone"],
                               about["e100"], about["n100"])  # fmt: skip
         self.classes = frozenset(about["classes"])
+        self.curbs = self._curbs()
 
-    def points(self, areas):  # (recorded without the light: no curbs are read from them)
-        return next(self.iter_tiles(areas))
+    def _curbs(self) -> dict[tuple[int, int], tuple]:
+        """Per block of `curb_scan`: the ground (x and z, height, light) in its cells."""
+        about, size = INDEX["curbs"], BLOCK * CELL_M
+        keys = [tuple(map(int, k.split(","))) for k in about["blocks"].split()]
+        raw = np.frombuffer(lzma.decompress((HERE / "curbs.xz").read_bytes()), np.uint8)
+        n, m = about["points"], len(keys) * BLOCK * BLOCK // 8
+        there = np.unpackbits(raw[:m]).astype(bool).reshape(len(keys), BLOCK, BLOCK)
+        step = raw[m : m + n].astype(int) + 256 * raw[m + n : m + 2 * n].astype(np.int8).astype(int)
+        light, out, a = raw[m + 2 * n :].astype(np.uint16) * 257, {}, 0
+        for key, cells in zip(keys, there, strict=True):
+            j, i = np.nonzero(cells)
+            b = a + len(i)
+            xz = np.stack([key[0] * size + (i + 0.5) * CELL_M, key[1] * size + (j + 0.5) * CELL_M])
+            y = np.cumsum(step[a:b]) * about["step_m"]
+            out[key], a = (xz.T, y.astype(np.float32), light[a:b]), b
+        return out
+
+    def points(self, areas):
+        """What `CurbScan` asks for, whole blocks of it: the ground at every cell of its grid."""
+        size = BLOCK * CELL_M
+        got = [v for (i, j), v in self.curbs.items()
+               if any(a.contains(shapely.Point((i + 0.5) * size, (j + 0.5) * size))
+                      for a, _ in areas)]  # fmt: skip
+        if not got:
+            raise LidarNoCoverage("nothing recorded here")
+        xz, y, light = (np.concatenate(v) for v in zip(*got, strict=True))
+        return LidarPoints(xz, y, np.full(len(y), GROUND, np.uint8), np.zeros(len(y), np.int16),
+                           [self.tile], [self.classes], light)  # fmt: skip
 
     def iter_tiles(self, areas):
         inside = np.zeros(len(self.y), bool)

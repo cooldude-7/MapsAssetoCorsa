@@ -139,7 +139,7 @@ def edges(ctx: Ctx) -> dict[str, list[dict]]:
         spurs, dents = notches(solid_whole)
         for poly in shapely.get_parts(solid_whole):
             for at in wobbles(np.asarray(poly.exterior.coords)):
-                known = any(np.hypot(at[0] - h["x"], at[1] - h["z"]) < SWINGS_M for h in swings)
+                known = any(np.hypot(*(at - h["xz"])) < SWINGS_M for h in swings)
                 if np.hypot(*(at - x.centre)) < NEAR_M and not known:
                     swings.append({**ctx.where(at), "node": x.nodes[0]})
         odd = [(shapely.get_coordinates(p.centroid)[0], 0.0) for p in spurs + dents]
