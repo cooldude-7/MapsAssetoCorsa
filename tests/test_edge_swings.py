@@ -1,0 +1,88 @@
+"""Swings, kinks and hairs of the built road's edges."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import shapely
+
+from driftmaps.geometry import edge_swings as es
+from driftmaps.geometry import network
+
+ROAD = shapely.box(-60.0, -4.0, 60.0, 4.0)
+ENDS = np.array([[-60.0, 0.0], [60.0, 0.0]])
+
+
+def scan_of(real):
+    """A laser scan with a curb all round `real`."""
+    def patch(centre, half_m):
+        rng = np.random.default_rng(3)
+
+        def heights(at):
+            on = shapely.contains_xy(real, at[..., 0], at[..., 1])
+            return 100.0 + 0.14 * ~on + rng.normal(0.0, 0.004, on.shape)
+
+        return SimpleNamespace(heights=heights, lights=lambda at: np.ones(at.shape[:-1]))
+
+    return SimpleNamespace(patches=lambda places: (patch(*at) for at in places))
+
+
+def bump(deep):
+    x = np.linspace(-7.0, 7.0, 57)
+    edge = np.stack([x, 4.0 - deep * np.cos(np.pi * x / 14.0) ** 2], axis=1)
+    return shapely.Polygon([*edge, (7.0, 4.0 + np.sign(deep)), (-7.0, 4.0 + np.sign(deep))])
+
+
+def test_a_dent_and_a_bulge_are_told_apart():
+    (dent,) = es.find(ROAD.difference(bump(2.5)), scan_of(ROAD), ends=ENDS)
+    (bulge,) = es.find(ROAD.union(bump(-2.5)), scan_of(ROAD), ends=ENDS)
+    assert dent.into and not bulge.into
+    for one in (dent, bulge):
+        assert abs(one.middle[0]) < 1.0 and 2.0 < one.deep < 2.6
+        assert 10.0 < one.piece.area < 22.0
+    real = ROAD.difference(bump(2.5))
+    assert es.find(real, scan_of(real), ends=ENDS) == []
+
+
+def test_a_jag_becomes_a_curve():
+    """Two readings that do not meet: the edge steps in by a metre."""
+    road = shapely.union_all([shapely.box(-60, -4, 0, 4), shapely.box(-0.1, -4, 60, 3)])
+    at = es.kinks(road, ENDS)
+    assert len(at) and np.hypot(*(at - (0.0, 3.5)).T).max() < 1.6
+    more, less = es.without_kinks(road, at)
+    now = road.union(shapely.union_all(more)).difference(shapely.union_all(less))
+    assert len(es.kinks(now, ENDS)) == 0
+    assert now.symmetric_difference(road).area < 1.5
+    assert not any(map(len, es.without_kinks(ROAD, es.kinks(ROAD, ENDS))))
+
+
+def test_a_narrow_lane_stays_open():
+    lane = shapely.box(-1.5, 3.9, 1.5, 40.0)
+    road = ROAD.union(lane)
+    more, less = es.without_kinks(road, es.kinks(road, ENDS))
+    cut = shapely.union_all(less) if less else shapely.Polygon()
+    assert cut.intersection(lane).area < 0.5 and more
+
+
+def test_a_hair_beside_the_curb_is_no_road():
+    hair = shapely.Polygon([(5, 4.0), (25, 4.0), (25, 4.6), (5, 4.35)])
+    gap = shapely.Polygon([(5.5, 4.0), (26, 4.0), (26, 4.3), (5.5, 4.02)])
+    (got,) = es.hairs(ROAD.union(hair).difference(gap))
+    assert got.intersection(ROAD).area < 0.5 and got.length > 20.0
+    assert es.hairs(ROAD) == []
+
+
+def test_the_build_takes_out_what_no_curb_has():
+    """A dent in a street's own pavement: read once more without success, it runs straight on."""
+    street = SimpleNamespace(xz=np.array([[-60.0, 0.0], [60.0, 0.0]]), paved=True)
+    far = np.array([[500.0, 0.0, 0.0], [520.0, 0.0, 0.0]])
+    join = SimpleNamespace(xz=np.array([0.0, 0.0]), fillets=shapely.Polygon())
+    carriage, asked = [ROAD.difference(bump(2.5))], []
+    net = SimpleNamespace(intersections=[], photo_pixels=None, curbs=scan_of(ROAD))
+    cut = network._no_swings(
+        net, [join], [street], carriage, np.array([shapely.box(500, -4, 520, 4)], object),
+        SimpleNamespace(centre=far), [], shapely.Polygon(),
+        lambda places: asked.extend(places) or shapely.Polygon(),
+    )  # fmt: skip
+    assert len(asked) == 1 and cut.is_empty
+    now = carriage[0].union(join.fillets)
+    assert ROAD.difference(now).area < 1.0 and now.difference(ROAD).area < 1.0

@@ -1,0 +1,256 @@
+"""Where the built edge of a road swings out or in and back again although it runs on straight
+before and after that, and no real curb swings with it.
+
+Where the real edge cannot be read (under a tree, beside parked cars), or where nothing looks for
+it (two halves of a street that become one), a road can get a dent. But no road has one of a
+metre or more without a reason: a real bay or a crossing built out has its curb all along, and
+the laser scan shows it. A swing without one is a mistake: the build reads such a place once
+more and, if that does not help, lets the edge run straight on; the map check lists the rest."""
+
+from __future__ import annotations
+
+import warnings
+from dataclasses import dataclass
+
+import numpy as np
+import shapely
+from scipy.ndimage import uniform_filter1d
+from scipy.spatial import cKDTree
+
+from driftmaps.geometry.curb_scan import steps
+from driftmaps.geometry.outline_photo import (
+    ACROSS_M,
+    ALONG_M,
+    AVERAGE_M,
+    CURB_SURE,
+    curb_of_road,
+)
+from driftmaps.geometry.street_curbs import GRASS_GREEN
+
+LONG_M = (6.0, 8.0, 10.0, 13.0, 17.0, 20.0)  # the lengths of a swing looked for
+STRAIGHT_M, STRAIGHT_OFF_M = 3.0, 0.5  # so far before and after it the edge runs along the chord
+ALONG = 0.96  # cosine between the edge and the chord at both ends
+DEEP_M = 1.2
+REAL = 0.35  # with a curb along this share of the swing it is a real one
+CHORD = 0.5  # a curb along so much of the straight line instead: surely wrong
+LAWN, LAWN_LIGHT, LAWN_M = 0.7, 1.12, (0.8, 1.1, 1.4)  # an edge without a curb: grass beside it
+NEAR_M = 0.75
+REACH_M = 3.0
+CUT_M = 15.0  # where the map ends
+RING_M = 30.0
+HAIR_WIDE_M, HAIR_LONG_M = 0.5, 1.0
+# A kink: the edge turns by so many degrees within a metre. It becomes a curve of one of these
+# radii, if that changes so little.
+KINK_TURN, KINK_M, KINK_STEP_M = 28.0, 1.0, 0.25
+KINK_RADII_M, KINK_MOST_M2, KINK_NEAR_M = (2.5, 1.5, 0.9), 3.0, 0.6
+
+
+def swings(ring: np.ndarray, least_m: float = DEEP_M) -> list[tuple[int, int, float]]:
+    """(first point, number of steps, metres deep) of the swings of a closed outline `ring`
+    (N, 2), a point every `ALONG_M`; the deepest first, none on top of another."""
+    n = len(ring)
+    at = np.arange(n)
+    q = uniform_filter1d(ring, 5, axis=0, mode="wrap")
+    t = np.roll(q, -2, axis=0) - np.roll(q, 2, axis=0)
+    t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+    few, found = int(STRAIGHT_M / ALONG_M), []
+    for w in (int(v / ALONG_M) for v in LONG_M):
+        if n < w + 2 * few:
+            break
+        end = (at + w) % n
+        u = q[end] - q[at]
+        long = np.hypot(*u.T)
+        u /= np.maximum(long, 1e-9)[:, None]
+        ok = long > 0.55 * w * ALONG_M
+        ok &= ((t * u).sum(axis=1) > ALONG) & ((t[end] * u).sum(axis=1) > ALONG)
+        for a, b in ((at, (at - few) % n), (end, (end + few) % n)):
+            v = q[b] - q[a]
+            ok &= np.abs(v[:, 0] * u[:, 1] - v[:, 1] * u[:, 0]) < STRAIGHT_OFF_M
+        k = np.flatnonzero(ok)
+        if len(k):
+            v = q[(k[:, None] + np.arange(w + 1)) % n] - q[k][:, None]
+            deep = np.abs(v[..., 0] * u[k, 1, None] - v[..., 1] * u[k, 0, None]).max(axis=1)
+            far = deep > least_m
+            found += [(int(a), w, float(d)) for a, d in zip(k[far], deep[far], strict=True)]
+    used, out = np.zeros(n, bool), []
+    for k, w, deep in sorted(found, key=lambda f: (-f[2], f[1])):
+        here = (k + np.arange(w + 1)) % n
+        if used[here].mean() < 0.3:
+            out.append((k, w, deep))
+        used[here] = True
+    return out
+
+
+def _curbed(patch, p: np.ndarray, normal: np.ndarray) -> np.ndarray:
+    """(N,) whether a real curb stands at the points `p`."""
+    across = np.arange(-REACH_M, REACH_M + 0.5 * ACROSS_M, ACROSS_M)
+    size = int(AVERAGE_M / ALONG_M)
+    rise = steps(patch.heights, p, normal, across,
+                 lambda v: uniform_filter1d(v, size, axis=0, mode="nearest"))  # fmt: skip
+    return curb_of_road(rise, ACROSS_M)[:, np.abs(across) < NEAR_M].max(axis=1) > CURB_SURE
+
+
+def _lawn(patch, p: np.ndarray, normal: np.ndarray, green=None) -> np.ndarray:
+    """(N,) whether the ground beside the edge is grass: brighter to the laser than the road and,
+    with a photo, `green` in that."""
+    at = normal[:, None] * np.array(LAWN_M)[:, None]
+    with warnings.catch_warnings(), np.errstate(invalid="ignore"):
+        warnings.simplefilter("ignore")
+        out, road = (np.nanmean(patch.lights(p[:, None] + s * at), axis=1) for s in (1.0, -1.0))
+        lawn = out > LAWN_LIGHT * road
+        if green is None:
+            return lawn
+        at = (p[:, None] + at).reshape(-1, 2)
+        return lawn & (np.nanmean(green(at).reshape(len(p), -1), axis=1) > GRASS_GREEN)
+
+
+def real_swing(patch, p: np.ndarray, normal: np.ndarray, deep: float, green=None) -> bool:
+    """Whether the edge `p` (N, 2; `normal` away from the road) that swings `deep` metres off
+    the line from its first to its last point does so with the real one."""
+    u = (p[-1] - p[0]) / np.hypot(*(p[-1] - p[0]))
+    off = (p - p[0])[:, 0] * u[1] - (p - p[0])[:, 1] * u[0]
+    out = np.abs(off) > 0.4 * deep
+    if not out.any() or _curbed(patch, p, normal)[out].mean() >= REAL:
+        return True
+    side = np.array([u[1], -u[0]])
+    chord = p[0] + ((p - p[0]) @ u)[:, None] * u
+    side = np.repeat(side[None] * np.sign(side @ (normal[0] + normal[-1])), len(p), axis=0)
+    if _curbed(patch, chord, side)[out].mean() > CHORD:
+        return False
+    return bool(_lawn(patch, p, normal, green)[out].mean() > LAWN)
+
+
+def _every(ring, step_m: float) -> np.ndarray:
+    """Points (N, 2) of a closed line about every `step_m`."""
+    at = shapely.get_coordinates(ring)
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(at, axis=0).T))])
+    to = np.arange(int(s[-1] / step_m)) * s[-1] / int(s[-1] / step_m)
+    return np.stack([np.interp(to, s, at[:, k]) for k in (0, 1)], axis=1)
+
+
+@dataclass(frozen=True)
+class Swing:
+    p: np.ndarray  # (N, 2) the edge from where it leaves the straight line to where it is back
+    out: np.ndarray  # (N, 2) away from the road
+    deep: float
+    middle: np.ndarray  # its deepest point
+
+    @property
+    def half_m(self) -> float:
+        return 0.5 * len(self.p) * ALONG_M
+
+    @property
+    def piece(self) -> shapely.Geometry:
+        """What lies between the edge and the straight line."""
+        return shapely.make_valid(shapely.Polygon(self.p)).buffer(0)
+
+    @property
+    def into(self) -> bool:
+        """Whether it swings into the road, not out of it."""
+        chord = 0.5 * (self.p[0] + self.p[-1]) - self.middle
+        return bool(chord @ self.out[int(np.hypot(*(self.p - self.middle).T).argmin())] > 0.0)
+
+
+def find(
+    road: shapely.Geometry, scan, green=None, ends: np.ndarray | None = None,
+    least_m: float = DEEP_M,
+) -> list[Swing]:  # fmt: skip
+    """The swings of the `road`'s edges (with the islands in it) that the laser `scan` has no
+    curb for. `green`: the photo's NDVI at points. `ends` (N, 2): where the map's roads stop."""
+    tree, looks = cKDTree(ends) if ends is not None and len(ends) else None, []
+    for poly in shapely.get_parts(road.buffer(0.15).buffer(-0.15)):
+        if poly.geom_type != "Polygon":
+            continue
+        for ring in (poly.exterior, *poly.interiors):
+            if ring.length < RING_M:
+                continue
+            p = _every(ring, ALONG_M)
+            n = len(p)
+            t = np.roll(p, -2, axis=0) - np.roll(p, 2, axis=0)
+            t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+            normal = np.stack([t[:, 1], -t[:, 0]], axis=1)
+            for k, w, deep in swings(p, least_m):
+                here = (k + np.arange(w + 1)) % n
+                q, out = p[here], normal[here]
+                if shapely.contains_xy(poly, *(q + 0.4 * out).T).mean() > 0.5:
+                    out = -out
+                u = q[-1] - q[0]
+                far = np.abs((q - q[0])[:, 0] * u[1] - (q - q[0])[:, 1] * u[0])
+                one = Swing(q, out, deep, q[int(np.argmax(far))])
+                if tree is None or tree.query(one.middle)[0] > CUT_M:
+                    looks.append(one)
+    patches = scan.patches([(f.middle, 2.0 * f.half_m + f.deep + REACH_M + 2.0) for f in looks])
+    return [f for f, patch in zip(looks, patches, strict=True)
+            if patch is not None and not real_swing(patch, f.p, f.out, f.deep, green)]  # fmt: skip
+
+
+def hairs(road: shapely.Geometry) -> list[shapely.Polygon]:
+    """The slivers along the `road`'s edges that are no road: left where a strip of it was taken
+    off beside a new curb."""
+    r = HAIR_WIDE_M / 2.0
+    out = road.difference(road.buffer(-r).buffer(1.1 * r))
+    return [p.buffer(0.01) for p in shapely.get_parts(out)
+            if p.geom_type == "Polygon" and p.length > 2.0 * HAIR_LONG_M]  # fmt: skip
+
+
+def kinks(road: shapely.Geometry, ends: np.ndarray | None = None) -> np.ndarray:
+    """(N, 2) where the `road`'s edges turn more sharply than a curb does; not at the `ends`."""
+    out = [np.zeros((0, 2))]
+    for poly in shapely.get_parts(road):
+        for ring in (poly.exterior, *poly.interiors) if poly.geom_type == "Polygon" else ():
+            if ring.length < RING_M:
+                continue
+            p = _every(ring, KINK_STEP_M)
+            k = round(KINK_M / KINK_STEP_M)
+            a, b = p - np.roll(p, k, axis=0), np.roll(p, -k, axis=0) - p
+            turn = np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(axis=1))
+            out.append(p[np.abs(turn) > np.radians(KINK_TURN)])
+    at = np.concatenate(out)
+    if len(at) and ends is not None and len(ends):
+        at = at[cKDTree(ends).query(at)[0] > CUT_M]
+    return at
+
+
+def without_kinks(road: shapely.Geometry, at: np.ndarray) -> tuple[list, list]:
+    """(what to add to the `road`, what to take off it) for curves in place of the kinks `at`."""
+    more, less = [], []
+    if not len(at):
+        return more, less
+    far = 2.0 * KINK_RADII_M[0]
+    for place in shapely.get_parts(shapely.union_all(shapely.buffer(shapely.points(at), 1.5))):
+        x0, z0, x1, z1 = place.bounds
+        here = shapely.clip_by_rect(road, x0 - 2 * far, z0 - 2 * far, x1 + 2 * far, z1 + 2 * far)
+        here, core = shapely.make_valid(here), place.buffer(far)
+        todo = shapely.points(at[shapely.contains_xy(place, *at.T)])
+        for radius in KINK_RADII_M:  # (the largest curve that leaves a narrow lane open)
+            whole = here.buffer(radius).buffer(-2.0 * radius).buffer(radius)
+            near = shapely.MultiPoint(todo)
+            for a, b, to in ((whole, here, more), (here, whole, less)):
+                got = [q for q in shapely.get_parts(a.difference(b.buffer(0.005)).buffer(0))
+                       if 0.005 < q.area < KINK_MOST_M2 and core.contains(q)
+                       and q.distance(near) < KINK_NEAR_M]  # fmt: skip
+                to += [q.buffer(0.01) for q in got]
+                if got:
+                    todo = todo[shapely.distance(todo, shapely.union_all(got)) > KINK_NEAR_M]
+            if not len(todo):
+                break
+    return more, less
+
+
+def road_ends(route: np.ndarray, sides, joints) -> np.ndarray:
+    """(N, 2) where the map's roads stop (the `route`'s middle line, the side roads): cut there,
+    not built. `joints`: the middles of its intersections and junctions."""
+    ends = np.array([route[0], route[-1], *(r.xz[k] for r in sides for k in (0, -1))], float)
+    if not len(joints):
+        return ends
+    return ends[cKDTree(np.asarray(joints, float)).query(ends)[0] > 2.0]
+
+
+def ndvi(pixels):
+    """The photo's NDVI at points; None without a photo."""
+
+    def green(q: np.ndarray) -> np.ndarray:
+        px = np.asarray(pixels(q), float)
+        return (px[:, 3] - px[:, 0]) / (px[:, 3] + px[:, 0] + 1.0)
+
+    return green if pixels is not None else None

@@ -12,6 +12,7 @@ import shapely
 from scipy.ndimage import grey_closing, grey_opening, label, median_filter
 from scipy.spatial import cKDTree
 
+from driftmaps.geometry import edge_swings
 from driftmaps.geometry.outline_photo import SCAN_REACH_M, read_edges
 from driftmaps.geometry.road_fit import LAWN_MOST_M, LAWN_OVER_M, SMALL_CLASSES
 from driftmaps.geometry.street_curbs import (
@@ -193,14 +194,7 @@ def _street_lines(ctx: Ctx) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, in
 
 
 def _green(net):
-    """The photo's NDVI at points; None without a photo."""
-    pixels = getattr(net, "photo_pixels", None)
-
-    def green(q: np.ndarray) -> np.ndarray:
-        px = np.asarray(pixels(q), float)
-        return (px[:, 3] - px[:, 0]) / (px[:, 3] + px[:, 0] + 1.0)
-
-    return green if pixels is not None else None
+    return edge_swings.ndvi(getattr(net, "photo_pixels", None))
 
 
 def _to_the_curve(mouth: np.ndarray, built: np.ndarray) -> np.ndarray:
@@ -399,3 +393,20 @@ def _on_grass(scan, p, normal, half, green) -> list[tuple[int, float]]:
     parts = np.split(rows, np.flatnonzero(np.diff(rows) > 2) + 1)
     return [(int(g[len(g) // 2]) * step, len(g) * 2.0)
             for g in parts if len(g) * 2.0 >= ON_GRASS_M]  # fmt: skip
+
+
+def edge_swing(ctx: Ctx) -> dict[str, list[dict]]:
+    """Bulges and dents of the road's edge that no real curb has."""
+    net = ctx.net
+    scan = getattr(net, "curbs", None)
+    curbed = net.urban_bands.get("curb") if net is not None else None
+    if scan is None or curbed is None or curbed.is_empty:
+        return {}
+    islands = net.polygons.get("islands")
+    road = shapely.union_all([*_road(net), *([] if islands is None else [islands])])
+    joints = [x.centre for x in net.intersections]
+    joints += [j.xz for j in getattr(net, "junctions", ())]
+    ends = edge_swings.road_ends(ctx.geo.model.centre[:, [0, 2]], net.side_roads, joints)
+    hits = [{**ctx.where(f.middle), "metres": round(f.deep, 1), "length": round(2 * f.half_m, 1)}
+            for f in edge_swings.find(road, scan, _green(net), ends)]  # fmt: skip
+    return {"edge_swing": hits} if hits else {}

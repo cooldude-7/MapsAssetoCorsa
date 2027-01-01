@@ -7,10 +7,10 @@ import pytest
 import shapely
 import shapely.affinity
 
-from driftmaps.geometry import curb_scan
+from driftmaps.geometry import curb_scan, edge_swings
 from driftmaps.geometry.network import _islands_as_scanned
 from driftmaps.geometry.outline_photo import SMALL_M
-from driftmaps.mapcheck import edge_swing, photo_edge, street_edge
+from driftmaps.mapcheck import photo_edge, street_edge
 
 HALF, CURB, GUTTER = 4.0, 0.14, 0.33
 ROADS = shapely.union_all([shapely.box(-90, -HALF, 90, HALF), shapely.box(-HALF, -90, HALF, 90)])
@@ -69,11 +69,11 @@ def test_a_corner_without_its_curve_is_found():
 
 def test_a_bulge_that_no_real_curb_has_is_found():
     """A parked car and a tree: the curb was drawn round them, into the road."""
-    assert edge_swing.edge_swing(ctx(REAL)) == {}
+    assert street_edge.edge_swing(ctx(REAL)) == {}
     s = np.linspace(-6.0, 6.0, 49)
     bulge = np.stack([HALF + 0.5 - 3.0 * np.cos(np.pi * s / 12.0) ** 2, s + 40.0], axis=1)
     bulge = shapely.Polygon([*bulge, (HALF + 3.0, 46.0), (HALF + 3.0, 34.0)])
-    (hit,) = edge_swing.edge_swing(ctx(REAL.difference(bulge)))["edge_swing"]
+    (hit,) = street_edge.edge_swing(ctx(REAL.difference(bulge)))["edge_swing"]
     assert np.hypot(hit["xz"][0] - 1.5, hit["xz"][1] - 40.0) < 2.5 and 2.0 < hit["metres"] < 3.1
 
 
@@ -82,7 +82,7 @@ def test_a_real_bay_is_no_bulge():
     z = np.linspace(-90.0, 90.0, 361)
     x = HALF + 2.0 * np.exp(-((z - 40.0) / 5.0) ** 4)
     road = shapely.Polygon([*np.stack([x, z], axis=1), (-HALF, 90.0), (-HALF, -90.0)])
-    saw, rng = edge_swing.swings, np.random.default_rng(2)
+    saw, rng = edge_swings.swings, np.random.default_rng(2)
     ring = shapely.LineString(road.exterior.coords)
     n = int(ring.length / 0.5)
     p = shapely.get_coordinates(shapely.line_interpolate_point(ring, np.arange(n) * 0.5))
@@ -101,9 +101,9 @@ def test_a_real_bay_is_no_bulge():
 
         return SimpleNamespace(heights=heights, lights=lambda at: np.ones(at.shape[:-1]))
 
-    assert edge_swing.real_swing(patch(road), q, normal, deep)
+    assert edge_swings.real_swing(patch(road), q, normal, deep)
     straight = shapely.box(-HALF, -90.0, HALF, 90.0)
-    assert not edge_swing.real_swing(patch(straight), q, normal, deep)
+    assert not edge_swings.real_swing(patch(straight), q, normal, deep)
 
 
 def test_a_pinch_is_found_unless_the_real_curbs_have_it():

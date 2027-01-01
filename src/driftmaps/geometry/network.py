@@ -70,7 +70,15 @@ from driftmaps.geo.attributes import (
     parse_width,
     surface_class,
 )
-from driftmaps.geometry import curb_scan, elbow, lane_walks, median_photo, median_sides, walk_ends
+from driftmaps.geometry import (
+    curb_scan,
+    edge_swings,
+    elbow,
+    lane_walks,
+    median_photo,
+    median_sides,
+    walk_ends,
+)
 from driftmaps.geometry import intersections as ix
 from driftmaps.geometry.barriers import ScenePiece
 from driftmaps.geometry.clip import only_areas
@@ -1855,6 +1863,14 @@ def build_network(
                 net.verges, ends=net.walk_ends, left=as_left,
             )  # fmt: skip
             route_cut = _union([route_cut, more_cut])
+        if curbs is not None:
+            route_cut = _no_swings(
+                net, junctions, sides, carriage, asphalt_q[~hidden_seg], model, medians, route_cut,
+                lambda places: _photo_outline(
+                    net.intersections, junctions, {j.node for j in curbed_corners}, sides,
+                    carriage, asphalt_q[~hidden_seg], net.photo_pixels, curbs,
+                    [p for p, _ in medians], net.verges, between=places)[0],
+            )  # fmt: skip
     if photo_roads is not None:
         for x, own in lane_walks.find(net.intersections, sides, photo_roads.pixels):
             x.lane_walks.append(own)
@@ -3043,29 +3059,90 @@ def _photo_outline(
                 round_off = _rounded(_union([whole, more]).difference(less), land, disc)
                 more = _clean(_union([more, round_off[0]]).difference(round_off[1]))
                 less = _clean(_union([less, round_off[1]]).difference(round_off[0]))
-        if not less.is_empty:
-            for k in at:
-                if carriage[k].intersects(less):
-                    carriage[k] = _clean(carriage[k].difference(less))
-            for j in fills:
-                if j.fillets.intersects(less):
-                    j.fillets = _clean(j.fillets.difference(less))
-            for arm in arms:
-                for lg in arm.legs:
-                    if lg.poly is not None and lg.kind == "side":
-                        lg.poly = _clean(lg.poly.difference(less))
-            thin = 0.5 * ROUTE_CUT_LEAST_M
-            wide = _clean(_union(list(quads))).intersection(less).buffer(-thin).buffer(thin)
-            over += [p for p in _polygons(wide, 0.0) if p.area > 0.3]
-        for p in _polygons(more, 0.05):
-            j = min(mine, key=lambda j: p.distance(shapely.Point(j.xz)))
-            j.fillets = _clean(_union([j.fillets, p]).buffer(0.02).buffer(-0.02))
+        over += _lay(more, less, at, carriage, quads, fills, mine, arms)
         if left is not None:
             now = _roads_in(disc, sides, carriage, route_quads, corners)[0]
             left[n] = now.intersection(shapely.Point(centre).buffer(full))
     _close_gaps(sides, before, carriage, [*(j.fillets for j in corners), *route_quads],
                 list(zip(corners, rounded, strict=True)))  # fmt: skip
     return _union(over), stand
+
+
+def _lay(more, less, at, carriage, quads, fills, mine, arms=()) -> list[shapely.Polygon]:
+    """Gives the junctions `mine` the pavement `more` and takes `less` off the side roads `at`
+    and the corners `fills`. Changes those; returns what the route's surface `quads` has too
+    much."""
+    over = []
+    if not less.is_empty:
+        for k in at:
+            if carriage[k].intersects(less):
+                carriage[k] = _clean(carriage[k].difference(less))
+        for j in fills:
+            if j.fillets.intersects(less):
+                j.fillets = _clean(j.fillets.difference(less))
+        for arm in arms:
+            for lg in arm.legs:
+                if lg.poly is not None and lg.kind == "side":
+                    lg.poly = _clean(lg.poly.difference(less))
+        thin = 0.5 * ROUTE_CUT_LEAST_M
+        wide = _clean(_union(list(quads))).intersection(less).buffer(-thin).buffer(thin)
+        over = [p for p in _polygons(wide, 0.0) if p.area > 0.3]
+    for p in _polygons(more, 0.05):
+        j = min(mine, key=lambda j: p.distance(shapely.Point(j.xz)))
+        j.fillets = _clean(_union([j.fillets, p]).buffer(0.02).buffer(-0.02))
+    return over
+
+
+def _no_swings(
+    net, junctions, sides, carriage, route_quads, model, medians, cut, rebuilt
+) -> shapely.Geometry:  # fmt: skip
+    """Where the road's edge swings out or in without a real curb (`edge_swings`), it is read
+    there once more, and what still swings afterwards runs straight on; a kink where two
+    readings meet becomes a curve. Changes `carriage` and the corner fills; returns what the
+    route has too much, `cut` with what was added."""
+    corners = [j for j in junctions if j.fillets is not None]
+    if not corners:
+        return cut
+    joints = [*(x.centre for x in net.intersections), *(j.xz for j in junctions)]
+    ends = edge_swings.road_ends(model.centre[:, [0, 2]], sides, joints)
+    stands, green = _union([p for p, _ in medians]), edge_swings.ndvi(net.photo_pixels)
+
+    def road() -> shapely.Geometry:
+        paved = [g for g, r in zip(carriage, sides, strict=True) if r.paved]
+        whole = _union([*paved, *route_quads, *(j.fillets for j in corners)]).difference(cut)
+        return _union([whole, stands]).buffer(0.1).buffer(-0.1)
+
+    def lay(more, less) -> None:
+        nonlocal cut
+        here = _union([more, less])
+        at = [k for k, g in enumerate(carriage) if sides[k].paved and g.intersects(here)]
+        quads = route_quads[shapely.intersects(route_quads, here)]
+        over = _lay(more.difference(stands), less, at, carriage, quads, corners, corners)
+        cut = _clean(_union([cut, *over]).difference(more))
+
+    none = shapely.Polygon()
+    found = edge_swings.find(road(), net.curbs, green, ends)
+    if found:
+        cut = _union([cut, rebuilt([(f.middle, f.half_m + SWING_BESIDE_M) for f in found])])
+        for f in edge_swings.find(road(), net.curbs, green, ends):
+            here = f.piece.buffer(0.02)
+            if f.into:
+                lay(here, none)
+            elif not any(shapely.LineString(r.xz).crosses(here) for r in sides):
+                lay(none, here)
+    thin = edge_swings.hairs(road())
+    if thin:
+        lay(none, _union(thin).difference(stands))
+    for _ in range(2):
+        now = road()
+        more, less = edge_swings.without_kinks(now, edge_swings.kinks(now, ends))
+        if not more and not less:
+            break
+        lay(_union(more), _union(less).difference(stands))
+    return cut
+
+
+SWING_BESIDE_M = 4.0
 
 
 CHANGED_M2 = 0.2  # so much moved at an intersection since: its curbs are fitted once more
