@@ -398,7 +398,8 @@ def test_an_intersection_without_curbs_is_laid_on_its_real_edge_and_inspected():
 
     line = np.stack([np.zeros(61), np.linspace(-90.0, 90.0, 61)], axis=1)
     side = SimpleNamespace(xz=line, highway="residential", paved=True, start=("cut", 1),
-                           end=("cut", 2), model=SimpleNamespace(half_width=np.full(61, HALF)))  # fmt: skip
+                           end=("cut", 2),
+                           model=SimpleNamespace(half_width=np.full(61, HALF)))  # fmt: skip
     join = SimpleNamespace(node=1, xz=np.zeros(2), fillets=square.difference(ROADS))
     route = np.array([shapely.box(a, -HALF, a + 6, HALF) for a in range(-90, 90, 6)], object)
     for kind in ("stop", "none"):
