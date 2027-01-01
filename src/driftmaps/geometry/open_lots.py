@@ -90,7 +90,7 @@ def open_lots(net) -> list[shapely.Polygon]:
     scan, pixels = getattr(net, "curbs", None), getattr(net, "photo_pixels", None)
     if scan is None:
         return []
-    todo = [x for x in net.intersections if any(a.public for a in x.arms)]
+    todo = net.intersections
     found: list[shapely.Polygon] = []
     paved = paved_by(net)
     patches = scan.patches([(x.centre, NONE_M + SCAN_REACH_M + 0.5) for x in todo])

@@ -401,7 +401,7 @@ def test_an_intersection_without_curbs_is_laid_on_its_real_edge_and_inspected():
     join = SimpleNamespace(node=1, xz=np.zeros(2), fillets=square.difference(ROADS))
     route = np.array([shapely.box(a, -HALF, a + 6, HALF) for a in range(-90, 90, 6)], object)
     for kind in ("stop", "none"):
-        arm = SimpleNamespace(public=True, legs=())
+        arm = SimpleNamespace(public=kind == "stop", legs=())  # (or two lanes of a lot)
         x = SimpleNamespace(kind=kind, centre=np.zeros(2), nodes=[1], arms=[arm])
         carriage, join.fillets = [shapely.box(-HALF, -90, HALF, 90)], square.difference(ROADS)
         cut, _ = _photo_outline([x], [join], set(), [side], carriage, route, None,

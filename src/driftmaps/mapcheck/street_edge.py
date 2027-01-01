@@ -289,7 +289,7 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
     held = [(cKDTree(np.array(at)), far) for signal, far in ((True, FULL_M), (False, SMALL_M[0]))
             if scan is not None and (at := [
                 x.centre for x in net.intersections
-                if (x.kind == "signal") == signal and any(a.public for a in x.arms)])]  # fmt: skip
+                if (x.kind == "signal") == signal])]  # fmt: skip
     m = ctx.geo.model
     every = [m.centre[:, [0, 2]], *(r.xz for r in net.side_roads)]
     every = [shapely.segmentize(shapely.LineString(q), 2.0) for q in every]

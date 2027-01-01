@@ -311,8 +311,8 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
     paved = paved_by(net)
     curbed = getattr(net, "curbed_nodes", ())
     # (without curbs only the scan tells the asphalt from the bare ground beside it)
-    todo = [x for x in net.intersections if any(a.public for a in x.arms)
-            and (curbs is not None or x.kind in SIGNED and behind_of(x.nodes, curbed))]  # fmt: skip
+    todo = [x for x in net.intersections
+            if curbs is not None or x.kind in SIGNED and behind_of(x.nodes, curbed)]  # fmt: skip
     places = [(x.centre, (NONE_M if x.kind == "signal" else SMALL_M[1]) + SCAN_REACH_M + 0.5)
               for x in todo]  # fmt: skip
     scans = curbs.patches(places) if curbs is not None else repeat(None)
