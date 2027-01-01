@@ -917,3 +917,17 @@ def test_an_intersection_at_the_edge_of_the_map_keeps_all_its_streets():
     inside = line[:, 0] <= 10.0
     network._whole_arms(inside, line, (False, True))
     assert line[inside][-1, 0] == 10.0
+
+
+def test_seam_strips_lie_under_every_outline_whatever_square_they_are_in():
+    from driftmaps.geometry.network import SEAM_CELL_M, SEAM_HALF_M, _polygons, _seam_strips
+
+    road = shapely.box(-130.0, -4.0, 2.4 * SEAM_CELL_M, 4.0)
+    island = shapely.Point(SEAM_CELL_M, 0.0).buffer(2.0)
+    got = _polygons(_seam_strips([road, island], road), 0.0)
+    want = shapely.union(road.boundary, island.boundary).buffer(SEAM_HALF_M, quad_segs=1)
+    want = want.intersection(road)
+    union = shapely.union_all(got)
+    assert union.symmetric_difference(want).area < 0.01
+    assert sum(p.area for p in got) == pytest.approx(union.area, abs=1e-6)  # none twice
+    assert _seam_strips([shapely.Polygon()], road).is_empty

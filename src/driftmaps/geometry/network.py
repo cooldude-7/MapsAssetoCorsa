@@ -769,6 +769,8 @@ MATERIALS: dict[str, tuple[str, str, str, dict]] = {
 PATH_ZONE_M = 8.0  # an asphalt path lies this close to the asphalt's edge
 SNAP_M = 1e-5  # outlines GEOS cannot work with are snapped to this grid (0.01 mm)
 SEAM_HALF_M = 0.03  # a strip of asphalt this far to both sides of a joint ...
+OUTLINE_M = 0.002  # the road's outline is that exact
+SEAM_CELL_M = 100.0  # they are made in squares of this size
 SEAM_DROP_M = 0.006  # ... and this far under the surfaces
 
 
@@ -782,13 +784,35 @@ def _seam_strips(
     lines = _union([g.boundary for g in surfaces if not g.is_empty])
     if lines.is_empty:
         return shapely.Polygon()
+    # (in squares: the strips of a long map's outlines at once take many gigabytes)
+    x0, z0, x1, z1 = lines.bounds
+    parts = shapely.get_parts(lines)
+    tree, out = shapely.STRtree(parts), []
+    ground_parts = shapely.get_parts(ground)
+    ground_tree = shapely.STRtree(ground_parts)
+    for x in np.arange(x0 - 1.0, x1 + 1.0, SEAM_CELL_M):
+        for z in np.arange(z0 - 1.0, z1 + 1.0, SEAM_CELL_M):
+            cell = (x, z, x + SEAM_CELL_M, z + SEAM_CELL_M)
+            box = shapely.box(*cell)
+            near = parts[tree.query(box.buffer(1.0))]
+            if not len(near):
+                continue
+            strips = _strips(shapely.union_all(shapely.clip_by_rect(
+                near, x - 1.0, z - 1.0, cell[2] + 1.0, cell[3] + 1.0)))  # fmt: skip
+            under = ground_parts[ground_tree.query(box, predicate="intersects")]
+            under = shapely.union_all(shapely.make_valid(shapely.clip_by_rect(under, *cell)))
+            out += _polygons(strips.intersection(under))
+    return shapely.GeometryCollection(out)  # (they share the squares' sides)
+
+
+def _strips(lines: shapely.Geometry) -> shapely.Geometry:
     how = {"cap_style": "flat", "join_style": "mitre", "quad_segs": 1}
     strips = lines.buffer(SEAM_HALF_M, **how)
     if not strips.is_valid:
         # Two corners of an outline less than a thousandth of a millimetre apart: the mitre
         # between them points anywhere, and the strip crosses itself. Snapped they are one.
         strips = shapely.set_precision(lines, SNAP_M).buffer(SEAM_HALF_M, **how)
-    return _union(_polygons(strips.intersection(ground)))
+    return strips
 
 
 class Batcher:
@@ -1938,6 +1962,9 @@ def build_network(
     # the curb's own mesh, and a hairline between the two would show the sky.
     blockers = _union([route_kept, route_sh_kept, islands_all.buffer(-ISLAND_TUCK_M)])
     paved_all = only_areas(_union([paved_raw, *gone_sh]).difference(blockers))
+    # (the corners' curves come with a point every few millimetres, which every later step and
+    # the meshes would carry along; the strips of `_seam_strips` lie under what is left open)
+    paved_all = only_areas(shapely.make_valid(paved_all.simplify(OUTLINE_M)))
     unpaved = _union([c for c, sr in zip(carriage, sides, strict=True) if not sr.paved])
     paved_hard = _union(
         [
@@ -1949,7 +1976,7 @@ def build_network(
         ]
     )
     gravel_road = unpaved.difference(only_areas(paved_hard)).intersection(paved_all)
-    asphalt = paved_all.difference(gravel_road)
+    asphalt = only_areas(paved_all.difference(gravel_road))
     shoulder_all = only_areas(_union(shoulders).difference(_union([paved_all, blockers])))
     # Acute notches where the network meets the route (or itself) are filled with gravel: the
     # terrain's triangulation cannot follow a boundary into a sliver that thin. Beside a curbed
@@ -2223,7 +2250,8 @@ def build_network(
             _side_lines(part, lines, others, others_for_lines, cuts, height, batch)
     forks = _into_forks(sides, side_paint, _union([raised_all, stop_paint.buffer(0.3),
                                                    route_kept, route_sh_kept]))  # fmt: skip
-    add("paint_yellow", _union(forks).intersection(asphalt), lift=PAINT_LIFT_M, tile=1.0)
+    forks = only_areas(_union(forks)).intersection(asphalt)
+    add("paint_yellow", forks, lift=PAINT_LIFT_M, tile=1.0)
 
     if hard:
         batch.drape(("paint_white", "paint_yellow", "paint_green", "walk_brick", "walk_rainbow"),
