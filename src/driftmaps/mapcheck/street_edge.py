@@ -42,7 +42,7 @@ CURVE_MOST_M, CURVE_LEAST = 15.0, 0.01  # (metres narrower from row to row)
 MOUTH_DEEP = 1.5
 MOUTH_M = 14.0  # from a junction beyond the street's edge: its corners widen the asphalt
 CLEAR_M = 30.0  # from an intersection: `photo_edge` looks there
-AGREE_BESIDE_M, AGREE_SEEN, AGREE_M = 6.0, 0.55, 0.4
+AGREE_BESIDE_M, AGREE_SEEN, AGREE_M, AGREE_MOST = 6.0, 0.55, 0.5, 0.85
 ENDS_SEEN, ENDS_M, ENDS_AGREE, ENDS_OFF_M = 0.4, 0.6, 0.8, (-0.57, 0.9)
 CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
                      "living_street"})  # fmt: skip
@@ -231,7 +231,9 @@ def curbs_agree(net, at: np.ndarray, reach_m: float) -> bool:
     off = [e.seen[np.hypot(*(e.ring - at).T) < full] for e in edges]
     off = np.concatenate(off) if off else np.zeros(0)
     seen = off[np.isfinite(off)]
-    return len(seen) > AGREE_SEEN * max(len(off), 1) and np.mean(np.abs(seen) < AGREE_M) > 0.9
+    if len(seen) <= AGREE_SEEN * max(len(off), 1):
+        return False
+    return bool(np.mean(np.abs(seen) < AGREE_M) > AGREE_MOST)
 
 
 def asphalt_agrees(net, at: np.ndarray, reach_m: float) -> bool:
