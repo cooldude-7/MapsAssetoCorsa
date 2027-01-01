@@ -3071,6 +3071,9 @@ def _photo_outline(
             found = curb_scan.with_holes(scan, found, _union([m for m in medians
                                                               if m.intersects(disc)]))  # fmt: skip
             found = curb_scan.with_noses(scan, found, road)
+            # (the ground inside a small loop has the loop's own curb round it)
+            bare = road.difference(_union([whole, more, *medians]).difference(less).buffer(0.1))
+            found = [q for q in found if q.intersection(bare).area < 0.5 * q.area]
             stand.append((shapely.Point(centre).buffer(full), found))
             land = _no_crossing(land, [sides[k].xz for k in at])
             if land:  # up to the edge, with the gap between
@@ -3486,10 +3489,13 @@ def _islands_as_scanned(medians, stand, own, lanes, ground) -> list[tuple[shapel
         after = []
         beyond = disc.buffer(SCAN_BEYOND_M)
         for p, k in raised:
-            if not p.intersects(disc):
-                after.append((p, k))
-                continue
             mine = [q for q in found if q.intersection(p).area > 0.25 * min(q.area, p.area)]
+            if not p.intersects(disc):  # (one that was begun too late goes on into the disc)
+                mine = [q for q in mine if q.intersection(disc).area > SCAN_ISLAND_LEAST_M2]
+                whole = _union([p, *mine]).buffer(0.4).buffer(-0.8).buffer(0.4) if mine else p
+                found = [q for q in found if not any(q is m for m in mine)]
+                after += [(q, k) for q in _polygons(whole, 0.05)]
+                continue
             found = [q for q in found if not any(q is m for m in mine)]
             rest = p.difference(disc.buffer(0.01))
             # (its last metres beyond the disc: the scan has them too)

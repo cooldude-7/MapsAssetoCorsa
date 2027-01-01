@@ -40,3 +40,43 @@ def test_a_turning_loops_island_is_as_the_laser_scan_has_it():
     pole, disc = shapely.Point(3, 3).buffer(0.8), shapely.Point(0, 0).buffer(30.0)
     assert _loops_as_scanned([drawn, far], [(disc, [pole, real])]) == [real, far]
     assert _loops_as_scanned([drawn], [(disc, [pole])]) == [drawn]
+
+
+def test_a_median_that_was_begun_too_late_goes_on_into_the_intersection():
+    from driftmaps.geometry.network import _islands_as_scanned
+
+    none, disc = shapely.Polygon(), shapely.Point(0, 0).buffer(16.0)
+    late = shapely.box(27, -2, 90, 2)
+    real = shapely.box(9, -2, 45, 2)  # as far as the scan was read round there
+    other = shapely.box(-14, 6, -10, 8)
+    got = _islands_as_scanned([(late, "raised_grass")], [(disc, [real, other])], none, none, None)
+    whole = max((p for p, _ in got), key=lambda p: p.area)
+    assert whole.symmetric_difference(shapely.box(9, -2, 90, 2)).area < 1.0
+    assert len(got) == 2
+    # One beside another road, which the scan does not join to it, stays as it is.
+    got = _islands_as_scanned([(late, "raised_grass")], [(disc, [other])], none, none, None)
+    assert got[0][0].equals(late)
+
+
+def test_the_lawn_inside_a_small_loop_is_no_missing_island():
+    from types import SimpleNamespace
+
+    from driftmaps.mapcheck import photo_edge
+
+    lawn = shapely.box(-8, -5, 8, 5)
+    loop = shapely.box(-16, -13, 16, 13).difference(lawn)
+
+    class Scan:
+        def heights(self, at):
+            return np.zeros(np.shape(at)[:-1])
+
+    net = SimpleNamespace(polygons={"islands": None})
+    found = photo_edge.standing, photo_edge.with_noses
+    try:
+        photo_edge.standing = lambda scan, road, area: ([lawn.buffer(-1)], [])
+        photo_edge.with_noses = lambda scan, got, road: got
+        assert photo_edge.islands_off(net, loop, Scan(), (0, 0), 30.0) == ([], [])
+        paved = loop.union(lawn)
+        assert len(photo_edge.islands_off(net, paved, Scan(), (0, 0), 30.0)[0]) == 1
+    finally:
+        photo_edge.standing, photo_edge.with_noses = found

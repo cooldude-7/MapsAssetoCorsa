@@ -279,7 +279,8 @@ def islands_off(net, whole, scan, centre, reach_m: float) -> tuple[list, list]:
     ]  # fmt: skip
     there, stand = shapely.union_all(found), shapely.union_all(mine)
     miss = [q for q in found if q.area > ISLAND_M2 and disc.contains(q.centroid)
-            and q.intersection(stand.buffer(0.3)).area < ISLAND_SHARE * q.area]  # fmt: skip
+            and q.intersection(stand.buffer(0.3)).area < ISLAND_SHARE * q.area
+            and q.intersection(whole).area > 0.5 * q.area]  # (no: the ground inside a loop)
     extra = []
     for p in mine:
         if p.area <= ISLAND_M2 or not disc.contains(p) or p.intersects(area.boundary):
