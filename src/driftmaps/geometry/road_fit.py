@@ -46,8 +46,8 @@ from scipy.signal import savgol_filter
 from scipy.spatial import cKDTree
 
 from driftmaps.geo.aerial import AerialError
+from driftmaps.geometry import edge_lines, median_photo, small_lines, street_curbs
 from driftmaps.geometry import lanes as lanes_mod
-from driftmaps.geometry import median_photo, small_lines, street_curbs
 from driftmaps.geometry.curb_line import (
     STREET_STEP_M,
     UNSEEN,
@@ -1988,6 +1988,7 @@ class PhotoRoads:
         self._lay_curbs(read, s, xz, left, half, curbed)
         self._only_bare(read, s, xz, left)
         self._lay_verges(read, s, curbed)
+        self._lay_edge_lines(read, s, xz, left, curbed)
         self._lay_lawns(read, s, xz, left, curbed)
         how = dict(curbed=curbed, oneway=oneway, clear=clear, highway=highway)
         fit = fit_road(read, s, half, **how)
@@ -2044,6 +2045,7 @@ class PhotoRoads:
         self._lay_curbs(read, s, there, left, half, how["curbed"])
         self._only_bare(read, s, there, left)
         self._lay_verges(read, s, how["curbed"])
+        self._lay_edge_lines(read, s, there, left, how["curbed"])
         self._lay_lawns(read, s, there, left, how["curbed"])
         fit = fit_road(read, s, half, **how)
         self._to_walks(fit, read, s, there, left, how["curbed"])
@@ -2099,6 +2101,8 @@ class PhotoRoads:
             with np.errstate(invalid="ignore"):
                 here = np.isfinite(lawn) & ~known & ~(edge - back < lawn + LAWN_OVER_M)
                 near = np.abs(edge - back - lawn) < LAWN_OVER_M
+            if (lined := getattr(read, f"lined_{side}")) is not None:
+                here &= ~lined
             setattr(read, f"lawn_{side}", here | near)
             if read.beside is not None:
                 read.beside[1] += (np.isfinite(lawn) & ~known).sum() * street_curbs.ROW_M
@@ -2210,6 +2214,46 @@ class PhotoRoads:
             setattr(read, f"lined_{side}", here | _long_runs(lined[side], read.s,
                                                             VERGE_LINE_LONG_M))  # fmt: skip
             self.stats["verge_km"] += 0.5 * float(here.mean()) * (s[-1] - s[0]) / 1000.0
+
+    def _lay_edge_lines(self, read: RoadRead, s, xz, left, curbed) -> None:
+        """The same from the laser scan, which has the edge lines where the photo has none that
+        can be told from gravel, or a bank behind it that looks like a curb (`edge_lines`)."""
+        if self.scan is None:
+            return
+        p, n = (np.stack([np.interp(read.s, s, v[:, k]) for k in (0, 1)], axis=1)
+                for v in (xz, left))  # fmt: skip
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+        back = CURB_BACK_M * (np.interp(read.s, s, np.asarray(curbed, float)) > 0.5)
+        for side, (line, ground) in zip(("left", "right"), edge_lines.read(self.scan, p, n),
+                                        strict=True):  # fmt: skip
+            edge, curb, bare, lined = (getattr(read, f"{k}{side}")
+                                       for k in ("", "curb_", "bare_", "lined_"))  # fmt: skip
+            none = np.zeros(len(edge), bool)
+            curb, bare, lined = (none if v is None else v for v in (curb, bare, lined))
+            stands = np.where(curb & ~bare, edge - back, np.nan)
+            here = edge_lines.ends_there(line, ground, stands)
+            setattr(read, f"bare_{side}", bare | here)
+            setattr(read, f"lined_{side}", lined | here)
+            if not here.any():
+                continue
+            # Between two pieces of the line the road goes on along it: what stands farther out
+            # there is no curb of its.
+            between, rows = np.zeros(len(edge), bool), np.flatnonzero(here)
+            for a, b in zip(rows[:-1], rows[1:], strict=True):
+                between[a + 1 : b] = read.s[b] - read.s[a] < edge_lines.SIDE_M
+            setattr(read, f"lined_{side}", lined | here | between)
+            on = np.interp(read.s, read.s[here], line[here]) + edge_lines.PAVED_M + back
+            with np.errstate(invalid="ignore"):
+                lost = between & ~(np.abs(edge - on) < edge_lines.PAVED_M)
+            edge = np.where(here, line + edge_lines.PAVED_M + back, np.where(lost, np.nan, edge))
+            setattr(read, side, edge)
+            setattr(read, f"curb_{side}", curb & ~lost | here)
+            if (lawn := getattr(read, f"lawn_{side}")) is not None:
+                setattr(read, f"lawn_{side}", lawn & ~lost)
+            out = getattr(read, f"outside_{side}")
+            if out is not None:
+                setattr(read, f"outside_{side}", np.where(here, 0.0, out))
+            self.stats["edge_line_km"] += 0.5 * float(here.mean()) * (s[-1] - s[0]) / 1000.0
 
     def _to_walks(self, fit: RoadFit, read: RoadRead, s, xz, left, curbed) -> None:
         """A sidewalk with no grass before it lies at the road's very edge. It is often flush

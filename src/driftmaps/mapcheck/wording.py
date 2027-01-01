@@ -19,6 +19,7 @@ KINDS: dict[str, str] = {
     "island_missing": "A real traffic island is missing here.",
     "island_not_there": "This traffic island is not there in reality.",
     "street_off_curb": "The edge of this street is not where its real curb is.",
+    "street_off_line": "The edge of this road is not where its painted edge line is.",
     "street_pinch": "This street gets narrower or wider for a few metres, and no real curb does.",
     "edge_swing": "The edge of the road has a bulge or a dent here, and the real one has none.",
     "edge_step": "The edge of the road steps aside here, and the real one does not.",

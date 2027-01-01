@@ -56,6 +56,7 @@ CHECKS: dict[str, Check] = {
     "edges": edges.edges,
     "curbs": photo_edge.photo_edge,
     "streets": street_edge.street_edge,
+    "edge_lines": street_edge.street_off_line,
     "widths": street_edge.street_width,
     "swings": street_edge.edge_swing,
     "gaps": street_edge.street_gap,

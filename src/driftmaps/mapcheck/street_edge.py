@@ -12,7 +12,7 @@ import shapely
 from scipy.ndimage import grey_closing, grey_opening, label, median_filter
 from scipy.spatial import cKDTree
 
-from driftmaps.geometry import edge_swings
+from driftmaps.geometry import edge_lines, edge_swings
 from driftmaps.geometry.outline_photo import SCAN_REACH_M, read_edges
 from driftmaps.geometry.road_fit import LAWN_MOST_M, LAWN_OVER_M, SMALL_CLASSES
 from driftmaps.geometry.street_curbs import (
@@ -29,6 +29,7 @@ from driftmaps.mapcheck.photo_edge import FULL_M, SMALL_M, built
 OFF_M = 0.7
 RUN_M = 5.0  # (cars at the curb are out of the scan; shorter ones are a driveway's corner)
 WOBBLE_M = 0.15  # so far off an even line, and back within a few metres: seen from a car
+LINE_RUN_M = 10.0
 PINCH_M = 0.6
 PINCH_REACH_M = 60.0  # what is wider or narrower for longer than this is a lane more or less
 PINCH_LEAST_M = 3.0
@@ -267,6 +268,44 @@ def asphalt_agrees(net, at: np.ndarray, reach_m: float) -> bool:
         return False
     fits = [np.abs(v[np.isfinite(v)] - middle) < ENDS_M for v in off]
     return all(v.mean() > ENDS_AGREE for v in fits if len(v) * ROW_M > RUN_M)
+
+
+def street_off_line(ctx: Ctx) -> dict[str, list[dict]]:
+    """Roads without curbs whose edge is not where their painted edge line is. (Gravel beside
+    it looks like more road, or a bank behind that like its curb.)"""
+    net = ctx.net
+    scan = getattr(net, "curbs", None)
+    if scan is None:
+        return {}
+    parts, hits = _road(net), []
+    tree = shapely.STRtree(parts)
+    mouths = [x.centre for x in net.intersections]
+    mouths += [j.xz for j in getattr(net, "junctions", ())]
+    near = cKDTree(np.asarray(mouths, float).reshape(-1, 2)) if mouths else None
+    for xz, half, bridge, _, small in _street_lines(ctx):
+        xz = np.asarray(xz, float)
+        s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xz, axis=0).T))])
+        r = np.arange(0.0, s[-1], ROW_M)
+        if small or s[-1] < 2.0 * edge_lines.LINE_LONG_M:
+            continue
+        p = np.stack([np.interp(r, s, xz[:, k]) for k in (0, 1)], axis=1)
+        t = np.gradient(p, axis=0)
+        t /= np.maximum(np.hypot(*t.T)[:, None], 1e-9)
+        normal = np.stack([t[:, 1], -t[:, 0]], axis=1)
+        h = np.interp(r, s, np.broadcast_to(half, s.shape))
+        sides = _built_sides(parts, tree, p, normal, h)
+        if near is not None:  # (between its corners a street is as wide as before and after)
+            mouth = near.query(p)[0] < MOUTH_M + h
+            sides[mouth] = h[mouth, None]
+        free = ~(np.interp(r, s, bridge.astype(float)) > 0.0)
+        curbs = read_curbs(scan, p, normal, h + FACE_M, h + FACE_M)
+        for side, (line, ground), curb in zip(sides.T, edge_lines.read(scan, p, normal),
+                                              (curbs.left, curbs.right), strict=True):  # fmt: skip
+            here = edge_lines.ends_there(line, ground, curb - FACE_M)
+            off = np.where(here, line + edge_lines.PAVED_M - side, np.nan)
+            hits += [{**ctx.where(p[i]), "metres": round(d, 1), "length": round(n, 1)}
+                     for i, d, n in stretches(off, free) if n >= LINE_RUN_M]  # fmt: skip
+    return {"street_off_line": hits} if hits else {}
 
 
 def _runs(on: np.ndarray) -> list[tuple[int, int]]:

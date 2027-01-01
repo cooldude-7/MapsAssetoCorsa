@@ -291,7 +291,17 @@ def beside(line: np.ndarray) -> shapely.Geometry:
 
 def lights_along(scan: CurbScan, p: np.ndarray, at: np.ndarray) -> np.ndarray:
     """(N, K) the laser's light at the places `at` (N, K, 2) across a street's line `p` (N, 2);
-    NaN where nothing was scanned. In pieces: a square round a whole route fills the memory."""
+    NaN where nothing was scanned."""
+    return _along(scan, p, at, lambda patch, q: patch.lights(q))
+
+
+def heights_along(scan: CurbScan, p: np.ndarray, at: np.ndarray) -> np.ndarray:
+    """The same of the ground's height."""
+    return _along(scan, p, at, lambda patch, q: patch.heights(q))
+
+
+def _along(scan: CurbScan, p: np.ndarray, at: np.ndarray, of) -> np.ndarray:
+    # (In pieces: a square round a whole route fills the memory.)
     out = np.full(at.shape[:2], np.nan)
     if not len(p):
         return out
@@ -307,7 +317,7 @@ def lights_along(scan: CurbScan, p: np.ndarray, at: np.ndarray) -> np.ndarray:
         patch = scan.patch(0.5 * (lo + hi), 0.5 * float((hi - lo).max()) + 1.0,
                            near.buffer(reach, quad_segs=2))  # fmt: skip
         if patch is not None:
-            out[a : a + size] = patch.lights(q).reshape(-1, at.shape[1])
+            out[a : a + size] = of(patch, q).reshape(-1, at.shape[1])
     return out
 
 

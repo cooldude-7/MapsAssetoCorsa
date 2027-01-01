@@ -21,6 +21,10 @@ SOFT_LONG_M = 7.0  # ... and for so long where it is no curb, but where the gras
 STREET_STEP_M = 1.0
 END_HOLD = 1e4
 UNSEEN = 0.02  # what the map says of a street nobody has seen, against what was seen
+UNSEEN_BETWEEN = 0.0005  # ... and between two places where it was seen
+FITS_M, FITS_LEAST = 0.5, 0.2  # an edge this near where it should be; of a street with both
+FITS_LONG_M = 25.0
+FITS_ROUNDS = 8  # (from where both are seen it goes on a piece further each time)
 WIDTH_SLOPE = 1.5  # what a metre of change of the width costs, against (metres off)^2 * metres
 WIDTH_BEND = 0.5
 WIDTH_LEAST = 1e-3
@@ -167,17 +171,44 @@ def middle_of(
     n = int(round(total / STREET_STEP_M)) + 1
     if n < 12:
         return np.zeros(len(s))
-    both = np.isfinite(edge_left) & np.isfinite(edge_right)
-    want = np.where(np.isfinite(edge_left), edge_left - 0.5 * width, 0.5 * width - edge_right)
-    want = np.where(both, 0.5 * (edge_left - edge_right), want)
-    know = np.isfinite(want)
+    by_left, by_right = edge_left - 0.5 * width, 0.5 * width - edge_right
     r = np.linspace(s[0], s[-1], n)
     p, lf = (np.stack([np.interp(r, s, v[:, k]) for k in (0, 1)], axis=1) for v in (xz, left))
     lf /= np.maximum(np.hypot(*lf.T), 1e-9)[:, None]
-    seen = np.interp(r, s, know.astype(float)) > 0.99
-    to = np.interp(r, s, np.where(know, want, 0.0))
     stay = np.interp(r, s, np.asarray(fixed, float)) > 0.0
     stay[:2] = stay[-2:] = True
-    move = as_laid(to, np.where(seen, 1.0, UNSEEN), p, lf, total / (n - 1),
-                   hold=END_HOLD * stay, stiff=STIFF_STREET, closed=False)  # fmt: skip
-    return np.interp(s, r, move)
+
+    def lay(want: np.ndarray) -> np.ndarray:
+        know = np.isfinite(want)
+        seen = np.interp(r, s, know.astype(float)) > 0.99
+        to = np.interp(r, s, np.where(know, want, 0.0))
+        first, last = np.flatnonzero(seen)[[0, -1]] if seen.any() else (n, 0)
+        gap = (np.arange(n) > first) & (np.arange(n) < last)
+        weight = np.where(seen, 1.0, np.where(gap, UNSEEN_BETWEEN, UNSEEN))
+        return np.interp(s, r, as_laid(to, weight, p, lf, total / (n - 1),
+                                       hold=END_HOLD * stay, stiff=STIFF_STREET,
+                                       closed=False))  # fmt: skip
+
+    with np.errstate(invalid="ignore"):
+        fits = np.abs(by_left - by_right) < 2.0 * FITS_M
+    want = np.where(fits, 0.5 * (by_left + by_right), np.nan)
+    if fits.mean() < FITS_LEAST:  # a street with one side in sight
+        want = np.where(np.isfinite(by_left), by_left, by_right)
+        both = np.isfinite(by_left) & np.isfinite(by_right)
+        return lay(np.where(both, 0.5 * (by_left + by_right), want))
+    # Where the edges are wider or narrower apart than the street is, or only one is seen, that
+    # may be the curve of a corner: the one counts that goes on from where both fit.
+    long = np.ones(max(int(FITS_LONG_M * (len(s) - 1) / total), 1))
+    alone = [np.zeros(len(s), bool) for _ in range(2)]  # where only this side is known
+    for k in range(FITS_ROUNDS):
+        near, before = lay(want), np.isfinite(want).sum()
+        for by, mine in zip((by_left, by_right), alone, strict=True):
+            with np.errstate(invalid="ignore"):
+                more = np.isnan(want) & (np.abs(by - near) < FITS_M)
+            if k:  # (only long pieces: step by step it would follow a corner's curve as well)
+                more &= binary_opening(more | mine, long)
+            mine |= more
+            want = np.where(more, by, want)
+        if np.isfinite(want).sum() == before:
+            return near
+    return lay(want)
