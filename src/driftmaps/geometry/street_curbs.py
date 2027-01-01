@@ -51,6 +51,10 @@ LAWN_CURB_M = 0.45
 # What is built out into a street: so long, looked for so far inside the curb beside it, and so
 # much brighter than the road.
 OUT_LONG_M, OUT_LEAST_M, OUT_M, OUT_LIGHT = (4.0, 24.0), 2.5, 1.2, 1.25
+PALE, PALE_M, PALE_RUN_M = (0.06, 0.16), (1.2, 6.5), 6.0  # concrete level with the asphalt: so
+# much brighter, so far from the line, at least so long
+PALE_WIDE_M, PALE_FLAT = 0.3, 0.05  # ... and so wide; the asphalt before it is that even
+PALE_ON = 0.4  # a painted line has asphalt behind it for more than the rest of its length
 FACE_M = 0.33  # gutter, between the asphalt and the curb's face
 
 
@@ -158,6 +162,45 @@ def read_lawn(
     return np.where(seen, off[path], np.nan)
 
 
+def read_pale(patch: Patch, p: np.ndarray, normal: np.ndarray) -> np.ndarray:
+    """How far (N,) the asphalt goes from `p` along `normal` to the concrete of a curb that is
+    level with it (dropped for driveways all along), which shines back brighter in the scan;
+    NaN: no such edge there."""
+    n = len(p)
+    wide, flat = int(round(PALE_WIDE_M / ACROSS_M)), int(round(0.6 / ACROSS_M))
+    off = np.arange(0.0, PALE_M[1] + 1.0, ACROSS_M)
+    light = patch.lights(p[:, None] + normal[:, None] * off[None, :, None])
+    know = np.isfinite(light)
+    many = _average(know.astype(float))
+    middle = light[:, off < PALE_M[0]]
+    if not np.isfinite(middle).any():
+        return np.full(n, np.nan)
+    v = _average(np.where(know, light, 0.0)) / np.maximum(many, 1e-6)
+    v = np.where(many > 0.3, v / max(float(np.nanmedian(middle)), 1e-3), np.nan)
+    score = np.full(v.shape, -1.0)
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for k in range(flat, v.shape[1] - wide - 1):  # (one cell of each is the edge itself)
+            inside = np.nanmean(v[:, k - flat : k], axis=1)
+            rise = np.nanmin(v[:, k + 1 : k + 1 + wide], axis=1) - inside
+            even = np.abs(inside - 1.0) < PALE_FLAT
+            got = np.clip((rise - PALE[0]) / (PALE[1] - PALE[0]), 0.0, 1.0)
+            score[:, k] = np.where(even & np.isfinite(rise), got, 0.0)
+    score[:, (off < PALE_M[0]) | (off > PALE_M[1])] = -1.0
+    path = best_path(np.concatenate([score, score[::-1]]))[:n]
+    seen = score[np.arange(n), path] > 0.4
+    seen = binary_opening(seen, np.ones(int(PALE_RUN_M / ROW_M), bool))
+    beyond = np.clip(path[:, None] + np.arange(4, 10), 0, len(off) - 1)
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pale = np.nanmedian(np.take_along_axis(v, beyond, axis=1), axis=1) > 1.0 + PALE[0]
+    runs, count = label(seen)
+    for k in range(1, count + 1):
+        if pale[runs == k].mean() < PALE_ON:
+            seen[runs == k] = False
+    return np.where(seen, off[path], np.nan)
+
+
 def read_lawns(scan: CurbScan, p: np.ndarray, left: np.ndarray, green: Green | None,
                most_m: float) -> list[np.ndarray]:  # fmt: skip
     """Per side of a road (left, right) how far (N,) its asphalt goes to the grass
@@ -196,6 +239,12 @@ def _or_lawn(curb: np.ndarray, lawn: np.ndarray) -> np.ndarray:
     with np.errstate(invalid="ignore"):
         same = np.abs(curb - np.interp(rows, rows[on], lawn[on])) < LAWN_CURB_M
     return np.where(on, lawn + FACE_M, np.where(same, curb, np.nan))
+
+
+def _or_pale(edge: np.ndarray, pale: np.ndarray) -> np.ndarray:
+    """The level concrete (`read_pale`) where a side has no other `edge` for `PALE_RUN_M`."""
+    gap = binary_opening(np.isnan(edge) & np.isfinite(pale), np.ones(int(PALE_RUN_M / ROW_M), bool))
+    return np.where(gap, pale + FACE_M, edge)
 
 
 def beside(line: np.ndarray) -> shapely.Geometry:
@@ -309,10 +358,10 @@ def read_curbs(scan: CurbScan, p: np.ndarray, left: np.ndarray, want_l: np.ndarr
                want_r: np.ndarray, green: Green | None = None,
                lawns: bool = False) -> Curbs:  # fmt: skip
     """The curbs of a street with the points `p` (N, 2) every `ROW_M` and unit vectors `left`;
-    `want_l`, `want_r` (N,): where they are expected. `lawns`: on
-    a side with hardly any curb, where the grass begins."""
+    `want_l`, `want_r` (N,): where they are expected. `lawns`: on a side with hardly any curb,
+    where the grass begins, and where there is neither, the concrete level with the asphalt."""
     n = len(p)
-    out, lawn = (Curbs(np.full(n, np.nan), np.full(n, np.nan)) for _ in range(2))
+    out, lawn, pale = (Curbs(np.full(n, np.nan), np.full(n, np.nan)) for _ in range(3))
     size = int(PIECE_M / ROW_M)
     lap = int(12.0 / ROW_M)
     for a in range(0, n, size):
@@ -331,9 +380,13 @@ def read_curbs(scan: CurbScan, p: np.ndarray, left: np.ndarray, want_l: np.ndarr
             if lawns:
                 lawn.left[a:b] = read_lawn(patch, p[c], left[c], green)[keep]
                 lawn.right[a:b] = read_lawn(patch, p[c], -left[c], green)[keep]
+                pale.left[a:b] = read_pale(patch, p[c], left[c])[keep]
+                pale.right[a:b] = read_pale(patch, p[c], -left[c])[keep]
         if b == n:
             break
     if lawns:
         both = [_or_lawn(c, g) for c, g in ((out.left, lawn.left), (out.right, lawn.right))]
-        out = Curbs(*both, lawns=(both[0] != out.left, both[1] != out.right))
+        of_lawn = (both[0] != out.left, both[1] != out.right)
+        both = [_or_pale(c, v) for c, v in ((both[0], pale.left), (both[1], pale.right))]
+        out = Curbs(*both, lawns=of_lawn)
     return out

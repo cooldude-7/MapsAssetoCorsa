@@ -4,6 +4,7 @@ from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import shapely
 
 from driftmaps.geometry import curb_scan, street_curbs
@@ -484,6 +485,27 @@ def test_a_street_the_map_has_on_the_lawns_is_found_beside():
     (row, long), = _on_grass(scan, np.stack([aside, z], axis=1), left, half, None)
     assert abs(z[row]) < 6.0 and long > 20.0
     assert _on_grass(scan, there, left, half, None) == []
+
+
+def test_a_street_whose_curb_is_level_with_it_ends_at_the_concrete():
+    """Dropped curbs all along: no step, only a strip of pale concrete, with driveways behind it
+    here and there. A painted line with asphalt behind it is no such edge."""
+    z = np.arange(0.0, 60.0, street_curbs.ROW_M)
+    p, left = np.stack([0 * z, z], axis=1), np.tile([1.0, 0.0], (len(z), 1))
+    want = np.full(len(z), 4.0)
+
+    def light(x, z):
+        drive = (np.abs(z - 30.0) < 4.0) & (x < 9.0)
+        pale = (x > 2.0) & ((x < 2.5) | ~drive)
+        line = (x > -3.3) & (x < -2.9)
+        return np.where(pale, 1.3 * DARK, np.where(line, 1.5 * DARK, DARK))
+
+    scan = curb_scan.CurbScan(Reader(lambda x, z: 0.0 * x, light))
+    grey = lambda q: np.full(len(q), 0.05)  # noqa: E731
+    got = street_curbs.read_curbs(scan, p, left, want, want, grey, lawns=True)
+    assert np.isfinite(got.left).mean() > 0.9
+    assert np.nanmedian(got.left) == pytest.approx(2.0 + street_curbs.FACE_M, abs=0.2)
+    assert np.isnan(got.right).all()
 
 
 def test_a_road_ends_at_the_grass_also_in_the_shade_of_trees():
