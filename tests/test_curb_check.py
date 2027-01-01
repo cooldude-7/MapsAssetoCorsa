@@ -419,7 +419,7 @@ def test_a_curb_that_runs_on_across_a_lanes_mouth_is_no_wrong_corner():
 
     x = np.arange(0.0, 30.0, ALONG_M)
     n, no = len(x), np.zeros(len(x), bool)
-    turn = np.clip(x - 15.0, 0.0, None) ** 2 / 40.0  # (the built corner leaves the street)
+    turn = np.clip(x - 15.0, 0.0, None) ** 2 / 100.0  # (the built corner leaves the street)
     ring = np.stack([x, turn], axis=1)
     normal = np.tile([0.0, 1.0], (n, 1))
 
@@ -434,5 +434,5 @@ def test_a_curb_that_runs_on_across_a_lanes_mouth_is_no_wrong_corner():
     assert len(spots(runs_on, mouths=None)) == len(spots(runs_on, shapely.box(0, 0, 5, 5))) == 1
     assert len(spots(runs_on, grassy=turn > 0.5)) == 1  # the lawn was paved
     # A real corner further in comes back to the built one.
-    back = -np.clip(1.6 - np.abs(x - 20.0) / 4.0, 0.0, None)
+    back = -np.clip(1.6 - np.abs(x - 20.0) / 5.0, 0.0, None)
     assert len(spots(back)) == 1
