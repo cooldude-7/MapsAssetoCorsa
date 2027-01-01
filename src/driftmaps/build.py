@@ -358,6 +358,7 @@ from driftmaps.geometry.network import (
     RoadNetwork,
     build_driveways,
     build_network,
+    level_lots,
 )
 from driftmaps.geometry.network import (
     MATERIALS as NETWORK_MATERIALS,
@@ -2599,7 +2600,8 @@ def _off_driveways(
 ) -> list[PlannedItem]:
     """The planned signs, those a driveway or its apron (`mouths`) was laid under moved beside
     it (`geometry.driveway_clearance`). Signs on one post stay together."""
-    lanes = driveway_area([d.polygon for d in net.driveways], mouths, CURB_CUT_TRANSITION_M)
+    lanes = driveway_area([d.polygon for d in net.driveways if d.source != "lot"], mouths,
+                          CURB_CUT_TRANSITION_M)  # fmt: skip
     net.driveway_area = lanes
     if lanes.is_empty:
         return list(items)
@@ -2648,10 +2650,16 @@ def _driveways(
         mine = {ln.id for ln in lots.lanes}
         net.driveway_ways = [w for w in net.driveway_ways if int(w.id) not in mine]
         mouths = [d.mouth() for d in lots.doors]
+    taken = shapely.union_all([*(b.polygon.buffer(0.3) for b in sc.buildings if b.canopy is None),
+                               *([lots.zone] if lots is not None else ())])  # fmt: skip
+    open_to = [p for lot in net.open_lots for p in shapely.get_parts(lot.difference(taken))
+               if p.area > 5.0]  # fmt: skip
     res = build_driveways(net, _driveway_footprints(sc.buildings), ground, options.network_options,
-                          mouths=mouths)  # fmt: skip
+                          mouths=mouths, lots=open_to)  # fmt: skip
     net.driveways = res.driveways
-    net.planned_items = _off_driveways(net.planned_items, net, res.mouths) + res.items
+    on_lots = shapely.union_all(net.open_lots).buffer(1.0)  # (the posts there stand on them)
+    mouths = [q for q in res.mouths if not on_lots.contains(q)]
+    net.planned_items = _off_driveways(net.planned_items, net, mouths) + res.items
     net.stats.update(res.stats)
     sc.pieces += res.pieces
     if res.masks_changed:
@@ -4599,16 +4607,18 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
             lines=geo.paint,
             section=geo.section,
         )
+        sides = roads.left_outer, roads.right_outer
+        if net is not None:
+            sides = tuple(level_lots(net, edge) for edge in sides)
         ground_args = (
             m,
-            roads.left_outer,
-            roads.right_outer,
+            *sides,
             terrain_fn,
             options.terrain,
             _terrain_extra(net),
         )
         if area is not None:
-            ground_args = area.terrain(net, roads.left_outer, roads.right_outer, terrain_fn)
+            ground_args = area.terrain(net, *sides, terrain_fn)
         # Hook: water (geometry.water): where it is and how high, before anything is placed.
         places_osm = _places_osm(geo, options)
         water = WaterPlan()

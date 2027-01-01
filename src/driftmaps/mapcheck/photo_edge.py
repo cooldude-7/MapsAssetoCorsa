@@ -194,6 +194,12 @@ def _maps_end(ctx: Ctx, at: np.ndarray) -> bool:
     return box is not None and not box.contains(at[None], -EDGE_M)[0]
 
 
+def paved_by(net) -> shapely.Geometry:
+    """All that the network lays for cars."""
+    paved = [net.polygons.get(k) for k in ("asphalt", "gravel", "driveways")]
+    return shapely.union_all([shapely.make_valid(p) for p in paved if p is not None])
+
+
 def built(net, centre, reach_m: float) -> shapely.Geometry:
     """The asphalt round `centre` as it lies there: the curb over a road too wide is its edge."""
     left, right = (np.asarray(c)[:, [0, 2]] for c in net.route_columns[:2])
@@ -278,8 +284,7 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
     if curbed is None or curbed.is_empty:
         return {}
     off, unseen, metres, missing, extra, short = [], [], [], [], [], []
-    paved = [net.polygons.get(k) for k in ("asphalt", "gravel", "driveways")]
-    paved = shapely.union_all([shapely.make_valid(p) for p in paved if p is not None])
+    paved = paved_by(net)
     todo = [x for x in net.intersections if x.kind in KINDS and any(a.public for a in x.arms)
             and curbed.intersects(shapely.Point(x.centre).buffer(SMALL_M[0]))]  # fmt: skip
     reach = {k: (NONE_M if k == "signal" else SMALL_M[1]) + SCAN_REACH_M + 0.5 for k in KINDS}

@@ -938,6 +938,19 @@ def _room_beside(arm: Arm, edge: float, inner: float, w: float, pavement) -> flo
     return max(room, 0.0)
 
 
+def _to_the_centre(lg: Leg, d: float, span: tuple[float, float], right_hand: bool):
+    """The arriving lanes' `span` at the stop line `d` metres out, up to the centre line as the
+    photo shows it farther back: in the last metres before the intersection it shows none."""
+    if lg.lanes is None or not lg.lanes.lines or lg.oneway:
+        return span
+    k = 1 if (lg.sgn < 0) == right_hand else 0  # the end at the centre
+    back = [lg.approach_span(d + q, right_hand) for q in (4.0, 6.0, 8.0) if d + q < lg.length]
+    if len(back) < 3:
+        return span
+    c = float(np.median([s[k] for s in back]))
+    return (span[0], max(c, span[0] + 1.0)) if k else (min(c, span[1] - 1.0), span[1])
+
+
 def stop_line_polygons(
     arm: Arm, right_hand: bool = True, pavement: shapely.Geometry | None = None,
     bays: shapely.Geometry | None = None,
@@ -956,7 +969,7 @@ def stop_line_polygons(
         sp = lg.approach_span(d, right_hand)
         if sp is None:
             continue
-        lo, hi = sp
+        lo, hi = _to_the_centre(lg, d, sp, right_hand)
         hw = lg.half(d)
         lo += 0.2 if lo > -hw + 0.05 else 0.05  # clear of the centre line; up to the curb
         hi -= 0.2 if hi < hw - 0.05 else 0.05

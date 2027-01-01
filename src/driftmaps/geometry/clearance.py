@@ -254,6 +254,8 @@ class DrivableSurface:
                 roads.append(_Road(sr.xz, np.full(len(sr.xz), int(sr.oneway))))
             dw_polys = []
             for d in getattr(net, "driveways", ()) or ():
+                if getattr(d, "source", "") == "lot":  # (signals and lights do stand on those)
+                    continue
                 dw_polys.append(d.polygon)
                 path = np.asarray(d.path, float)
                 roads.append(_Road(path, np.zeros(len(path), np.int64), signed=False))

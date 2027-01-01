@@ -282,7 +282,7 @@ def _driveway_cars(p: _Planner, driveways: Sequence, avoid: shapely.Geometry, gr
     """Cars on `network.Driveway`s, from the house end outwards."""
     for d in driveways:
         path = np.asarray(d.path, np.float64)
-        if len(path) < 2 or d.polygon.is_empty:
+        if len(path) < 2 or d.polygon.is_empty or getattr(d, "source", "") == "lot":
             continue
         shapely.prepare(d.polygon)
         key = (round(float(d.mouth[0]), 1), round(float(d.mouth[1]), 1))

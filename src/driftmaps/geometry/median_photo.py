@@ -231,6 +231,11 @@ def left_arrows(look, path: np.ndarray, ahead: float) -> list[int]:
     """The rows of `path` ((N, 2) points a metre apart along a lane's middle, driven towards
     higher rows if `ahead` > 0) at which the photo shows the middle of a left-turn arrow.
     `look`: brightness (0-1, NaN where not photographed) of the ground at (K, 2) points."""
+    return [int(round(r)) for r, _ in left_arrows_at(look, path, ahead)]
+
+
+def left_arrows_at(look, path: np.ndarray, ahead: float) -> list[tuple[float, float]]:
+    """`left_arrows` as (row, metres its shaft is to the left of the path, as driven)."""
     if len(path) < 6:
         return []
     way = path if ahead > 0 else path[::-1]
@@ -270,16 +275,19 @@ def left_arrows(look, path: np.ndarray, ahead: float) -> list[int]:
     bar[np.ix_(along, on)] = 1.0 / (along.sum() * on.sum())
     bar[np.ix_(along, off)] = -1.0 / (along.sum() * off.sum())
     shaft = correlate(lum, bar, mode="valid")
-    alike = np.where((paint > ARROW_PAINT) & (shaft > share * paint), alike, 0.0).max(axis=1)
+    alike = np.where((paint > ARROW_PAINT) & (shaft > share * paint), alike, 0.0)
+    across = side[0] - ARROW_LEFT_M[0] + alike.argmax(axis=1) * ARROW_CELL_M
+    alike = alike.max(axis=1)
     out: list[float] = []
+    off: list[float] = []
     for k in np.argsort(-alike):
         at = float(s[k] - ARROW_AHEAD_M[0] + ARROW_MID_M[0])
         if alike[k] < ARROW_ALIKE:
             break
         if all(abs(at - q) > ARROW_GAP_M for q in out):
             out.append(at)
-    rows = [int(round(q)) for q in out]
-    return sorted(r if ahead > 0 else len(path) - 1 - r for r in rows)
+            off.append(float(across[k]))
+    return sorted((r if ahead > 0 else len(path) - 1 - r, c) for r, c in zip(out, off, strict=True))
 
 
 def _ridge_at(read: MedianRead, rows: np.ndarray, at: np.ndarray) -> np.ndarray:

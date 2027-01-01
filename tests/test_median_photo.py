@@ -151,6 +151,8 @@ def test_the_photo_tells_a_left_arrow_from_a_car():
     (r,) = median_photo.left_arrows(_seen_from_above(turned, car), path, 1.0)
     assert r == pytest.approx(31.3, abs=1.0)
     assert median_photo.left_arrows(_seen_from_above(car), path, 1.0) == []
+    ((r, off),) = median_photo.left_arrows_at(_seen_from_above(turned, car), path, 1.0)
+    assert off == pytest.approx(-0.5, abs=0.15)  # its shaft is at z = +0.5, right of the path
     back = shapely.affinity.rotate(turned, 180, origin=(40, 0))
     (r,) = median_photo.left_arrows(_seen_from_above(back), path, -1.0)
     assert r == pytest.approx(48.7, abs=1.0)
