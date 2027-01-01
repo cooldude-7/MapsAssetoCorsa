@@ -94,6 +94,7 @@ BEYOND_MOST_M = 5.0  # no lane between a road's edge line and its curb is wider
 BEYOND_ALONG_M = 50.0
 LANE_LIKE_M, TURN_ROOM_M = 1.2, 4.6
 BIKE_ROOM_M = 1.9  # a curb this near the edge line: a gutter or a bike lane between them
+AGAIN_MOST, AGAIN_LONG_M = 3, 30.0  # times; how long it is still off for another one
 AGAIN_M = 0.8  # the road swings beside the map's line by more: its lines are read again
 SIDES_END_M = 3.0  # a street's ends stay where the next one goes on
 SURE_EASE_M = 16.0  # from what stays as it is (a bridge) to the curbs of the laser scan
@@ -1989,14 +1990,20 @@ class PhotoRoads:
         far = np.abs(move) > 3.0
         if far.any() and self._other_road(xz, left, move, far):  # (that is its yellow line)
             move = middle
-        if len(s) > 1 and np.ptp(move) > AGAIN_M:
+        for _k in range(AGAIN_MOST if len(s) > 1 and np.ptp(move) > AGAIN_M else 0):
             got = self._again(s, xz, left, half, move, how)
-            if got is not None and (
-                got[1].measured.mean() > 0.9 * fit.measured.mean()
-                and got[1].use.mean() > 0.9 * fit.use.mean()
+            if got is None or (
+                got[1].measured.mean() < 0.9 * fit.measured.mean()
+                or got[1].use.mean() < 0.9 * fit.use.mean()
             ):
-                read, fit = got
-                self.stats["again_km"] += (s[-1] - s[0]) / 1000.0
+                break
+            read, fit = got
+            self.stats["again_km"] += (s[-1] - s[0]) / 1000.0
+            # Where the map's line ran along the road's very edge, that edge is seen only now.
+            off = _mean(np.abs(fit.shift - move), s, AGAIN_LONG_M)
+            if not off.max() > AGAIN_M or (fit.use > 0).mean() > 0.5:
+                break
+            move = _middle_line(fit, s, xz, left)
         if np.any(oneway):
             new = (np.interp(s, read.s, _unbuilt(read)) > 0.5) & (oneway != 0)
             self._site.append(xz[_long_runs(new, s, SITE_LONG_M)])

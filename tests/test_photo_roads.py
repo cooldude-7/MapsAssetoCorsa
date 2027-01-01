@@ -953,3 +953,42 @@ def test_the_laser_tells_bare_ground_from_a_worn_lane(beyond, bare, monkeypatch)
         at[..., 1] > -4.0, 0.60, beyond))
     PhotoRoads(None, scan=object())._only_bare(read, s, xz, left)
     assert np.isfinite(read.verge_left).all() == bare and np.isnan(read.verge_right).all()
+
+
+def test_a_road_is_read_again_until_its_line_stands_still(monkeypatch):
+    """The map's line comes to run 5 m beside an unpainted street: each reading gets it half of
+    the way, and no reading more is taken than it needs."""
+    from driftmaps.geometry import road_fit
+
+    s = np.arange(0.0, 120.0, 2.0)
+    n = len(s)
+    xz, left = np.stack([s, 0 * s], axis=1), np.tile([0.0, -1.0], (n, 1))
+    true, reads = -5.0 * s / s[-1], []
+
+    def some_fit(read, s, half, **_how):
+        shift = np.full(n, 0.6 * (true - read.at))
+        edges = dict(edge_left=shift + 4.0, edge_right=shift - 4.0, lo=shift - 4.0, hi=shift + 4.0)
+        return road_fit.RoadFit(np.full(n, 4.0), shift, np.ones(n, bool), np.zeros(n), **edges)
+
+    def some_read(ground, s, p, left):
+        reads.append(float(-p[-1, 1]))
+        read = RoadRead(s, np.full(n, 4.0), np.full(n, 4.0), np.ones(n, bool))
+        read.at = -p[:, 1]
+        return read
+
+    class Nothing:
+        def prefetch(self, *_a):
+            pass
+
+    monkeypatch.setattr(road_fit, "fit_road", some_fit)
+    monkeypatch.setattr(road_fit, "read_road", some_read)
+    monkeypatch.setattr(road_fit, "_beside", lambda *_a: None)
+    monkeypatch.setattr(road_fit, "_middle_line", lambda fit, *_a: fit.shift)
+    monkeypatch.setattr(road_fit, "_along_yellow", lambda fit, *_a: fit.shift)
+    photo = PhotoRoads(Nothing())
+    monkeypatch.setattr(photo, "_to_walks", lambda *_a: None)
+    monkeypatch.setattr(photo, "_other_road", lambda *_a: False)
+    yes, no = np.ones(n, bool), np.zeros(n, bool)
+    fit = photo.read(s, xz, left, np.full(n, 4.0), no, no, yes, ["residential"] * n)
+    assert np.abs(fit.shift - true).max() < 0.4
+    assert reads == pytest.approx([0.0, -3.0, -4.2])
