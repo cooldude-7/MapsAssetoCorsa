@@ -562,3 +562,64 @@ def test_a_bush_at_the_corner_puts_no_kink_in_its_curb():
     assert inner == []
     notched = now.difference(shapely.box(3.0, 11.0, 9.0, 20.0))
     assert any(np.hypot(*q) < 25.0 for q in breaks(shapely.get_coordinates(notched.exterior)))
+
+
+def _forked_arm():
+    """A street whose side road forks behind an island, with a gatehouse in the wedge: the
+    real asphalt (two lanes' width each way), the island, and the two lanes' middle lines."""
+    road = shapely.LineString([(-70, 0), (70, 0)]).buffer(5.0, cap_style="flat")
+    down = shapely.LineString([(0, 0), (1, 16), (-2, 34), (-4, 70)])
+    off = shapely.LineString([(0, 0), (3, 15), (14, 24), (34, 28), (70, 29)])
+    arm = shapely.union_all([
+        shapely.LineString([(0, 0), (1.5, 14)]).buffer(6.0, cap_style="flat"),
+        down.buffer(3.0), off.buffer(3.0)])  # fmt: skip
+    real = road.union(arm).buffer(4.0).buffer(-7.0).buffer(3.0)
+    real = road.union(arm).union(real).buffer(2.5).buffer(-2.5)
+    island = shapely.LineString([(0.6, 9), (1.4, 15)]).buffer(0.9)
+    return real, island, down, off
+
+
+def test_a_side_road_that_forks_behind_an_island_keeps_both_its_lanes():
+    """Once built as one blob with a dead end and the sidewalk across the second lane."""
+    from driftmaps.geometry import outline_photo
+    from driftmaps.mapcheck.edges import breaks
+    from driftmaps.mapcheck.photo_edge import goes_on, measure
+
+    real, island, down, off = _forked_arm()
+    wedge = shapely.Point(8.0, 36.0)
+    assert not real.buffer(1.0).contains(wedge)
+    shapely.prepare([real, island])
+
+    def ground(x, z):
+        up = ~shapely.contains_xy(real, x, z) | shapely.contains_xy(island, x, z)
+        return 0.005 * x + CURB * up
+
+    scan = curb_scan.CurbScan(Reader(ground, lambda x, z: 0 * x + DARK))
+    patch = scan.patch((0.0, 15.0), 60.0)
+    view = shapely.Point(0, 15).buffer(50.0)
+    # What the map says: lanes of one width on lines a little off, and round corners.
+    lanes = [shapely.transform(v, lambda q: q + [0.6, 0.4]).buffer(3.4) for v in (down, off)]
+    road = shapely.box(-70, -4.5, 70, 5.4)
+    first = shapely.union_all([road, *lanes]).buffer(5.0).buffer(-5.0).intersection(view)
+    read = partial(read_edges, None, centre=(0, 15), behind_m=0.52, full_m=24.0, none_m=36.0,
+                   scan=patch, first=first)  # fmt: skip
+    more, less = _until_it_fits(first, read(first), view, read, outline_photo.TIMES)
+    now = first.union(more).difference(less)
+    near = shapely.Point(0, 15).buffer(22.0)
+    gutter = real.buffer(-0.5)
+    assert now.symmetric_difference(gutter).intersection(near).area < 0.05 * real.intersection(
+        near).area  # fmt: skip
+    for lane in (down, off):  # both are roads, from the street to the end
+        assert now.buffer(0.1).covers(lane.intersection(near).buffer(1.5))
+    assert not now.intersects(wedge.buffer(2.0))  # the gatehouse's place
+    assert not [q for q in breaks(shapely.get_coordinates(now.exterior))
+                if near.contains(shapely.Point(q))]  # fmt: skip
+    assert measure(None, now, (0, 15), 0.52, True, patch).spots == []
+
+    assert goes_on(now, now, patch, (0, 15), 24.0) == []
+
+    # The blob: the second lane is a stump. The inspection has to say so.
+    blob = now.difference(off.intersection(shapely.box(9, 0, 99, 60)).buffer(4.5))
+    blob = max(shapely.get_parts(blob.buffer(-1.0).buffer(1.0)), key=lambda p: p.area)
+    (spot,) = goes_on(blob, blob, patch, (0, 15), 24.0)
+    assert np.hypot(*(spot.at - [8.0, 19.0])) < 4.0

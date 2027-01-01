@@ -15,6 +15,7 @@ KINDS: dict[str, str] = {
     "curb_kink": "The curb at an intersection has a kink or a notch in it.",
     "curb_wobble": "The curb at an intersection swings to and fro instead of running straight.",
     "curb_off_photo": "The curb at an intersection is not where the real one is.",
+    "road_ends_short": "A road goes on here in reality, and its edge was built across it.",
     "island_missing": "A real traffic island is missing here.",
     "island_not_there": "This traffic island is not there in reality.",
     "street_off_curb": "The edge of this street is not where its real curb is.",

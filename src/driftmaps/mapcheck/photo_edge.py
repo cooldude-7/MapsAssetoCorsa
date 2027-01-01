@@ -8,12 +8,14 @@ its curbs is listed as not checked: silence would look like a pass."""
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from itertools import repeat
 
 import numpy as np
 import shapely
 import shapely.ops
+from scipy.ndimage import binary_closing
 
 from driftmaps.geometry.curb_scan import standing, with_noses
 from driftmaps.geometry.median_sides import openings
@@ -41,6 +43,11 @@ STEADY_M = 0.5
 MOUTH_M, MOUTH_BESIDE_M = 14.0, 4.0  # a driveway's first metres, and its corners
 ISLAND_SHARE = 0.75  # of a real island has to be built
 ISLAND_M2, ISLAND_MOST_M2 = 4.0, 900.0
+# A road goes on where the ground past its edge is as level and as dark as the road itself.
+ON_M, ON_BARE_M, ON_LONG_M = 5.0, 2.6, 4.0
+ON_STEP_M, ON_STEEP, ON_LIGHT = 0.05, 0.05, 0.15
+# What of a finished map a car drives on (a sidewalk across a road is no road).
+DRIVEN = r"^1ROAD_(c|net|dw|places|ground|apron|ap_net)|^1GRAVEL|^places_|^ground_"
 KINDS = ("signal", "all_way", "stop", "yield")
 
 
@@ -127,6 +134,56 @@ def measure(
     return Measured(np.concatenate(points), np.concatenate(off), spots)
 
 
+def goes_on(whole, paved, scan, centre, reach_m: float, pixels=None) -> list[Stretch]:
+    """Where the road's edge was built across a road that goes on: no curb there, and the ground
+    past it is asphalt as well, with nothing `paved` built on it. `at` lies on that ground."""
+    out, centre = [], np.asarray(centre, float)
+    shapely.prepare([whole, paved])
+    far = np.arange(-1.5, ON_M + 0.01, 0.25)
+    out_of, inside = far > 0.9, far < -0.7  # (between them lies the curb as built)
+    for p in shapely.get_parts(whole):
+        if p.geom_type != "Polygon" or p.length < 4 * ON_LONG_M:
+            continue
+        n = max(int(p.length / ALONG_M), 8)
+        ring = shapely.get_coordinates(p.exterior.interpolate(np.arange(n) / n, normalized=True))
+        along = np.roll(ring, -2, axis=0) - np.roll(ring, 2, axis=0)
+        along /= np.maximum(np.hypot(*along.T), 1e-9)[:, None]
+        side = np.stack([along[:, 1], -along[:, 0]], axis=1)
+        if not shapely.is_ccw(p.exterior):
+            side = -side
+        near = np.hypot(*(ring - centre).T) < reach_m
+        past = ring[:, None] + side[:, None] * far[None, :, None]
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            h, light = scan.heights(past), scan.lights(past)
+            step = h[:, 2:] - h[:, :-2]  # over half a metre, beside the slope of it all
+            step -= np.clip(np.nanmedian(step, axis=1), -ON_STEEP, ON_STEEP)[:, None]
+            road = np.nanmedian(light[:, inside], axis=1)
+            dark = np.abs(light[:, out_of] - road[:, None]) < ON_LIGHT
+            on = (np.abs(step) < ON_STEP_M).mean(axis=1) > 0.95
+        on &= dark.mean(axis=1) > 0.7
+        # (a gap between two roads has the other one behind it)
+        first = past[:, out_of & (far < ON_BARE_M)]
+        on &= near & ~shapely.contains_xy(paved, *np.moveaxis(first, 2, 0)).any(axis=1)
+        if pixels is not None and on.any():
+            px = np.asarray(pixels(past[on].reshape(-1, 2)), float)
+            leaf = (px[:, 3] - px[:, 0]) / (px[:, 3] + px[:, 0] + 1.0)
+            leaf = np.where(np.tile(out_of, on.sum()), leaf, np.nan)
+            on[np.flatnonzero(on)[np.nanmedian(leaf.reshape(on.sum(), -1), axis=1) > 0.12]] = False
+        on = binary_closing(np.tile(on, 3), np.ones(5, bool))[n : 2 * n]
+        for g in runs(on):
+            if len(g) * ALONG_M >= ON_LONG_M:
+                k = g[len(g) // 2]
+                out.append(Stretch(ring[k] + 2.0 * side[k], ON_M, len(g) * ALONG_M))
+    return out
+
+
+def _driven(ctx: Ctx, at: np.ndarray) -> bool:
+    """Whether the finished map has a road or a lot there (a lot is no part of the network)."""
+    locator = getattr(ctx, "locator", None)
+    return locator is not None and bool(len(locator(DRIVEN).hits(at[None])[0]))
+
+
 def built(net, centre, reach_m: float) -> shapely.Geometry:
     """The asphalt round `centre` as it lies there: the curb over a road too wide is its edge."""
     left, right = (np.asarray(c)[:, [0, 2]] for c in net.route_columns[:2])
@@ -210,7 +267,9 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
     curbed = net.urban_bands.get("curb")
     if curbed is None or curbed.is_empty:
         return {}
-    off, unseen, metres, missing, extra = [], [], [], [], []
+    off, unseen, metres, missing, extra, short = [], [], [], [], [], []
+    paved = [net.polygons.get(k) for k in ("asphalt", "gravel", "driveways")]
+    paved = shapely.union_all([shapely.make_valid(p) for p in paved if p is not None])
     todo = [x for x in net.intersections if x.kind in KINDS and any(a.public for a in x.arms)
             and curbed.intersects(shapely.Point(x.centre).buffer(SMALL_M[0]))]  # fmt: skip
     reach = {k: (NONE_M if k == "signal" else SMALL_M[1]) + SCAN_REACH_M + 0.5 for k in KINDS}
@@ -235,6 +294,11 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
             ):  # fmt: skip
                 out += [{**ctx.where(p.centroid.coords[0]), "m2": round(p.area, 1),
                          "node": x.nodes[0]} for p in found]  # fmt: skip
+            full = FULL_M if signal else SMALL_M[0]
+            by = paved.intersection(shapely.Point(x.centre).buffer(full + 2 * ON_M))
+            short += [{**ctx.where(s.at), "length": s.length, "node": x.nodes[0]}
+                      for s in goes_on(whole, by, scan, x.centre, full, pixels)
+                      if not _driven(ctx, s.at)]  # fmt: skip
         for s in got.spots:
             off.append({**ctx.where(s.at), "metres": round(s.off, 1), "length": s.length,
                         "node": x.nodes[0]})  # fmt: skip
@@ -249,6 +313,6 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
         ctx.info["photo_edge"] = {"median_m": round(float(np.median(m)), 2) if len(m) else None,
                                   "within": round(float((m <= OFF_M).mean()), 3) if len(m) else 0,
                                   "intersections": len(metres)}  # fmt: skip
-    hits = {"curb_off_photo": off, "island_missing": missing, "island_not_there": extra,
-            "curb_not_seen": unseen}  # fmt: skip
+    hits = {"curb_off_photo": off, "road_ends_short": short, "island_missing": missing,
+            "island_not_there": extra, "curb_not_seen": unseen}  # fmt: skip
     return {k: v for k, v in hits.items() if v}
