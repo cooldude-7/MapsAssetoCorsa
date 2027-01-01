@@ -59,6 +59,7 @@ VERGE_M = (2.5, 9.0)  # from the yellow line to where bare ground begins
 VERGE_STEP = 0.03  # it is so much paler than the asphalt (luminance 0-1) ...
 VERGE_LONG_M = 40.0  # ... for at least so long
 VERGE_REACH_M = 45.0  # the yellow line is seen so near
+VERGE_LANE_M, VERGE_PAINT = 1.8, 0.045  # a white line so far beyond it, so strong: a lane
 EDGE_OUT_M = 0.8  # the ground looked at outside the edge
 
 
@@ -250,6 +251,14 @@ def _verge(lum, grey, base, off, tracks: list[Track], sign: int) -> np.ndarray:
     path = _viterbi(-10.0 * step, 1, 0.3)
     sure = _smooth(step[k, path][:, None], 20.0, 0, ROW_M)[:, 0] > VERGE_STEP
     sure &= gone * ROW_M < VERGE_REACH_M
+    lanes = np.zeros(n)  # (a paler lane is no bare ground: there are lane lines beyond it)
+    for t in tracks:
+        if t.colour == "white" and t.height > VERGE_PAINT:
+            with np.errstate(invalid="ignore"):
+                far_out = sign * t.offset - (sign * line + d[path])
+                on = (t.style > 0) & (far_out > VERGE_LANE_M) & (far_out < VERGE_M[1])
+            lanes = np.maximum(lanes, on)
+    sure &= uniform_filter1d(lanes, int(VERGE_LONG_M / ROW_M)) < 0.5
     out = np.where(sure, sign * line + d[path], np.nan)
     cut = np.flatnonzero(np.diff(sure.astype(int))) + 1  # only what goes on for long
     for a0, b0 in zip([0, *cut], [*cut, n], strict=True):

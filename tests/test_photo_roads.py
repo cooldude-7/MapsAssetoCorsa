@@ -920,3 +920,20 @@ def test_an_edge_line_is_the_edge_where_none_is_seen(edge):
     PhotoRoads(None)._lay_verges(read, s, none)
     assert read.bare_left[20:-20].all() and read.bare_right[20:-20].all()
     assert np.allclose(read.left[20:-20], 3.95, atol=0.05)
+
+
+def test_a_paler_lane_is_no_bare_ground():
+    """Six metres from the yellow line the ground gets paler. With a lane line beyond, that is
+    another lane (as worn lanes beside a fresh one are), else the bare ground beside the road."""
+    from driftmaps.geometry.photo_road import COL_M, ROW_M, Track, _verge
+
+    n = int(160.0 / ROW_M)
+    off = np.arange(-16.0, 16.0 + COL_M / 2, COL_M)
+    lum = np.where(off < -6.0, 0.47, 0.40) * np.ones((n, 1))
+    at = lambda colour, x, style: Track(  # noqa: E731
+        colour, np.full(n, x), np.ones(n, bool), np.full(n, style), 0.1)
+    args = lum, np.ones(lum.shape, bool), np.full(n, 0.40), off
+    yellow, inner = at("yellow", 0.0, 1), at("white", -3.2, 2)
+    bare = _verge(*args, [yellow, inner], -1)
+    assert np.isfinite(bare).mean() > 0.9 and abs(np.nanmedian(bare) - 6.0) < 0.3
+    assert np.isnan(_verge(*args, [yellow, inner, at("white", -9.5, 2)], -1)).all()
