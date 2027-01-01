@@ -276,11 +276,17 @@ def read_edges(
             seen, sure = np.where(there, step, np.nan), np.where(there, 1.0, sure)
             line = _on_to_the_corner(p, normal, verge, known, grass, there)
             soft = bare & np.isfinite(grass) & ~there & np.isnan(line)
-            want, seen = (np.where(soft, grass - behind_m, v) for v in (want, seen))
+            gutter = np.full(n, behind_m)
+            if verges is not None and not verges.is_empty:  # (no curb drawn: none to leave room)
+                gutter[np.isfinite(_back_home(p, normal, verges, VERGE_M))] = 0.0
+            want, seen = (np.where(soft, grass - gutter, v) for v in (want, seen))
             sure = np.where(soft, SOFT, np.where(bare & ~there, np.minimum(sure, UNSURE), sure))
             on = np.isfinite(line)
             want, seen, sure = (np.where(on, a, v) for a, v in ((line, want), (line, seen),
                                                                 (1.0, sure)))  # fmt: skip
+            verge = np.where(known, _nearer_asphalt(scan, sample, p, normal, verge), verge)
+            line = np.where(on, _nearer_asphalt(scan, sample, p, normal, line), np.nan)
+            want, seen = (np.where(on, line, v) for v in (want, seen))
         want, seen = np.where(known, 0.0, want), np.where(known, verge, seen)
         sure = np.where(known, 1.0, sure)
         ramp = _behind_a_ramp(np.where(soft & ~known, seen, np.nan), seen, p)
@@ -502,6 +508,16 @@ def _bare_sides(scan, sample, asphalt, p, normal, shut, there) -> tuple[np.ndarr
         grass[k] = got
         bare[k] = (share < CURBED) & (seen > BARE_SEEN)
     return grass, bare
+
+
+def _nearer_asphalt(scan, sample, p, normal, edge) -> np.ndarray:
+    """(N,) the street's `edge`, read for a whole street, or where the laser sees the asphalt end
+    right here, if that is nearer to the outline `p`."""
+    from driftmaps.geometry.edge_swings import asphalt_ends
+
+    here = asphalt_ends(scan, p, normal, None if sample is None else lambda q: _green(sample(q)))
+    with np.errstate(invalid="ignore"):
+        return np.where(np.abs(here) < np.abs(edge), here, edge)
 
 
 def _on_to_the_corner(p, normal, verge, known, grass, curb) -> np.ndarray:

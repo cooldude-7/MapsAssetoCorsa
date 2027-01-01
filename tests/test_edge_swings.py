@@ -6,7 +6,8 @@ import numpy as np
 import shapely
 
 from driftmaps.geometry import edge_swings as es
-from driftmaps.geometry import network
+from driftmaps.geometry import network, outline_photo
+from driftmaps.mapcheck import street_edge
 
 ROAD = shapely.box(-60.0, -4.0, 60.0, 4.0)
 ENDS = np.array([[-60.0, 0.0], [60.0, 0.0]])
@@ -96,3 +97,46 @@ def test_the_build_takes_out_what_no_curb_has():
     assert len(asked) == 1 and cut.is_empty
     now = carriage[0].union(join.fillets)
     assert ROAD.difference(now).area < 1.0 and now.difference(ROAD).area < 1.0
+
+
+def light_scan(real):
+    """A laser scan of flat ground without curbs: what is not `real` road shines brighter."""
+    def lights(at):
+        rng = np.random.default_rng(5)
+        on = shapely.contains_xy(real, at[..., 0], at[..., 1])
+        return np.where(on, 0.5, 0.8) + rng.normal(0.0, 0.03, on.shape)
+
+    patch = SimpleNamespace(heights=lambda at: np.full(at.shape[:-1], 100.0), lights=lights)
+    return SimpleNamespace(patches=lambda places: (patch for _ in places)), patch
+
+
+def test_without_a_curb_the_asphalt_ends_where_it_gets_brighter():
+    _, patch = light_scan(shapely.box(-60.0, -4.0, 60.0, 5.0))
+    x = np.arange(-20.0, 20.0, 0.5)
+    up = np.broadcast_to([0.0, 1.0], (len(x), 2))
+    at = np.stack([x, np.full(len(x), 4.3)], axis=1)
+    assert np.nanmax(np.abs(es.asphalt_ends(patch, at, up) - 0.7)) < 0.25
+    far = np.stack([x, np.full(len(x), 1.0)], axis=1)
+    assert np.isnan(es.asphalt_ends(patch, far, up)).mean() > 0.9  # (nothing but asphalt there)
+    # A street's line read a metre too far out gives way to it, one that is right does not.
+    near = outline_photo._nearer_asphalt(patch, None, at, up, np.full(len(x), 1.6))
+    assert np.nanmax(np.abs(near - 0.7)) < 0.25
+    same = outline_photo._nearer_asphalt(patch, None, at, up, np.full(len(x), 0.1))
+    assert np.allclose(same, 0.1)
+
+
+def test_a_street_without_curbs_is_narrow_where_its_asphalt_is():
+    x = np.linspace(-12.0, 12.0, 97)
+    dent = shapely.Polygon([*np.stack([x, 4.0 - 1.2 * np.cos(np.pi * x / 24.0) ** 2], axis=1),
+                            (12.0, 5.0), (-12.0, 5.0)])  # fmt: skip
+    narrow = ROAD.difference(dent)
+
+    def agrees(real):
+        scan, _ = light_scan(real)
+        net = SimpleNamespace(curbs=scan, photo_pixels=None, polygons={"asphalt": narrow},
+                              route_columns=(np.zeros((2, 3)), np.zeros((2, 3))),
+                              masks=SimpleNamespace(hidden=np.ones(1, bool)),
+                              route_cut=shapely.Polygon())  # fmt: skip
+        return street_edge.asphalt_agrees(net, np.zeros(2), 10.0)
+
+    assert agrees(narrow) and not agrees(ROAD)

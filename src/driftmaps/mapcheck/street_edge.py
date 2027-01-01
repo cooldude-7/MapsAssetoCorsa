@@ -254,14 +254,16 @@ def asphalt_agrees(net, at: np.ndarray, reach_m: float) -> bool:
                 normal = -normal
             for a, b in _runs(near):
                 off.append(edge_swings.asphalt_ends(patch, p[a:b], normal[a:b], green))
-    off = np.concatenate(off) if off else np.zeros(0)
-    seen = off[np.isfinite(off)]
-    if len(seen) < ENDS_SEEN * max(len(off), 1):
+    everywhere = np.concatenate(off) if off else np.zeros(0)
+    seen = everywhere[np.isfinite(everywhere)]
+    if len(seen) < ENDS_SEEN * max(len(everywhere), 1):
         return False
-    # (all along a little farther in: worn edges; the swings are what counts)
+    # (all along a little farther in: worn edges; the swings are what counts, on either side)
     middle = float(np.median(seen))
-    fits = np.abs(seen - middle) < ENDS_M
-    return ENDS_OFF_M[0] < middle < ENDS_OFF_M[1] and float(np.mean(fits)) > ENDS_AGREE
+    if not ENDS_OFF_M[0] < middle < ENDS_OFF_M[1]:
+        return False
+    fits = [np.abs(v[np.isfinite(v)] - middle) < ENDS_M for v in off]
+    return all(v.mean() > ENDS_AGREE for v in fits if len(v) * ROW_M > RUN_M)
 
 
 def _runs(on: np.ndarray) -> list[tuple[int, int]]:
