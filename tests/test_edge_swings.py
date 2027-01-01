@@ -140,3 +140,28 @@ def test_a_street_without_curbs_is_narrow_where_its_asphalt_is():
         return street_edge.asphalt_agrees(net, np.zeros(2), 10.0)
 
     assert agrees(narrow) and not agrees(ROAD)
+
+
+CROSSING = (
+    ROAD.union(shapely.box(-4.0, -60.0, 4.0, 60.0)).buffer(7.0).buffer(-7.0)
+    .intersection(shapely.box(-60, -60, 60, 60))
+)  # fmt: skip
+CROSSING_ENDS = np.array([[-60.0, 0.0], [60.0, 0.0], [0.0, -60.0], [0.0, 60.0]])
+
+
+def test_a_bulge_beside_a_corner_is_no_corner():
+    """Right behind its curve the edge swings out to the foot of a bank and back again."""
+    near = shapely.Point(0.0, 0.0).buffer(30.0)
+    wrong = lambda g: g.symmetric_difference(CROSSING).intersection(near).area  # noqa: E731
+    for x, wide in ((11.0, 1.6), (12.0, 2.0)):
+        for way in (1.0, -1.0):  # (the bulge before the corner or after it, round the ring)
+            bank = shapely.LineString([(way * x, 4.2), (way * (x + 2.0), 4.2)]).buffer(wide)
+            built = CROSSING.union(bank).buffer(2.5).buffer(-5.0).buffer(2.5)
+            (one,) = es.find(built, light_scan(CROSSING)[0], ends=CROSSING_ENDS)
+            assert one.line is not None and 1.0 < one.deep < 2.5
+            here = one.piece
+            now = built.union(here.difference(built)).difference(here.intersection(built))
+            assert wrong(built) > 8.0 and wrong(now) < 0.3 * wrong(built)
+            # Where the asphalt does go out there, it stays.
+            assert es.find(built, light_scan(built)[0], ends=CROSSING_ENDS) == []
+    assert es.find(CROSSING, light_scan(CROSSING)[0], ends=CROSSING_ENDS) == []

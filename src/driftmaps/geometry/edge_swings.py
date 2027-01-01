@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
-from scipy.ndimage import uniform_filter1d
+from scipy.ndimage import gaussian_filter1d, uniform_filter1d
 from scipy.spatial import cKDTree
 
 from driftmaps.geometry.curb_scan import steps
@@ -43,6 +43,12 @@ JOG_M, JOG_LONG_M, JOG_RUN_M = (1.0, 3.0), (2.0, 3.0, 4.5, 6.0, 8.0), 7.0
 JOG_STRAIGHT_M, JOG_ALONG, JOG_SEEN_M = 0.3, 0.985, 0.6
 END_LOOK_M, END_SURE = 1.8, 0.6
 HAIR_WIDE_M, HAIR_LONG_M = 0.5, 1.0
+# A bend to and fro: degrees per half metre that are none, apart by so much they are two, the
+# least of each of the three, the straight between the first and the last of them, and how far
+# into these the edge is laid anew.
+BEND_SMOOTH_M, BEND_FLAT, BEND_GAP_M, BEND_TURNS = 1.0, 0.6, 3.0, 20.0
+BEND_LONG_M, BEND_BESIDE_M = 14.0, 5.0
+BEND_M = (0.5, 3.0)  # so deep; what is deeper is a place to turn or a bay of its own
 # A kink: the edge turns by so many degrees within a metre. It becomes a curve of one of these
 # radii, if that changes so little.
 KINK_TURN, KINK_M, KINK_STEP_M = 28.0, 1.0, 0.25
@@ -117,6 +123,53 @@ def jogs(ring: np.ndarray) -> list[tuple[int, int, float]]:
     return out
 
 
+def bends(ring: np.ndarray) -> list[tuple[int, np.ndarray, float]]:
+    """Where a closed outline `ring` (N, 2) turns one way, back and the first way again within
+    a few metres, as no corner of a road does: (first point, the line (M, 2) that turns but one
+    way instead of these points, metres between the two)."""
+    n = len(ring)
+    q = gaussian_filter1d(ring, BEND_SMOOTH_M / ALONG_M, axis=0, mode="wrap")
+    a = np.roll(q, -1, axis=0) - q
+    b = np.roll(a, -1, axis=0)
+    turn = np.degrees(np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(axis=1)))
+    runs: list[list[float]] = []  # sign, first and last point, degrees
+    for k in np.flatnonzero(np.abs(turn) > BEND_FLAT):
+        sign = float(np.sign(turn[k]))
+        if runs and runs[-1][0] == sign and k - runs[-1][2] <= BEND_GAP_M / ALONG_M:
+            runs[-1][2] = k
+            runs[-1][3] += abs(turn[k])
+        else:
+            runs.append([sign, k, k, abs(turn[k])])
+    runs = [r for r in runs if r[3] >= BEND_TURNS]
+    runs += [[r[0], r[1] + n, r[2] + n, r[3]] for r in runs[:2]]  # (round the ring's start)
+    out = []
+    for x, y, z in zip(runs, runs[1:], runs[2:], strict=False):
+        if not x[0] == -y[0] == z[0] or (z[1] - x[2]) * ALONG_M > BEND_LONG_M or x[1] >= n:
+            continue
+        ends = []
+        for r, other, back in ((x, z, True), (z, x, False)):
+            # (in the middle of the corner's own curve; where the bulge's foot runs out)
+            k = np.arange(r[1], r[2] + 1)
+            done = np.cumsum(np.abs(turn[k % n]))
+            at = int(k[np.searchsorted(done, 0.5 * done[-1])])
+            if r[3] < other[3]:
+                at = int(r[1] if back else r[2])
+            most = int(BEND_BESIDE_M / ALONG_M)
+            ends.append(max(at, int(y[1]) - most) if back else min(at, int(y[2]) + most))
+        first, last = ends
+        here = np.arange(first, last + 1)
+        p = ring[here % n]
+        t0, t1 = (q[(k + 1) % n] - q[(k - 1) % n] for k in (first, last))
+        long = float(np.hypot(*(p[-1] - p[0])))
+        t0, t1 = (long * t / max(float(np.hypot(*t)), 1e-9) for t in (t0, t1))
+        u = np.linspace(0.0, 1.0, len(here))[:, None]
+        line = ((1 + 2 * u) * (1 - u) ** 2 * p[0] + u * (1 - u) ** 2 * t0
+                + u**2 * (3 - 2 * u) * p[-1] + u**2 * (u - 1) * t1)  # fmt: skip
+        deep = float(shapely.distance(shapely.points(p), shapely.LineString(line)).max())
+        out.append((first % n, line, deep))
+    return out
+
+
 def real_jog(patch, p: np.ndarray, normal: np.ndarray, green=None) -> bool:
     """Whether the edge `p` that steps aside does so with a real curb, or with the asphalt."""
     run = int(JOG_RUN_M / ALONG_M)
@@ -131,6 +184,27 @@ def real_jog(patch, p: np.ndarray, normal: np.ndarray, green=None) -> bool:
     off = asphalt_ends(patch, p, normal, green)[step]
     seen = off[np.isfinite(off)]
     return len(seen) >= 0.5 * len(off) and bool(np.mean(np.abs(seen - 0.1) < JOG_SEEN_M) > 0.7)
+
+
+def real_bend(patch, p: np.ndarray, normal: np.ndarray, line: np.ndarray, green=None) -> bool:
+    """Whether the edge `p` that bends to and fro does so with the real one, which might as well
+    run along `line` (N, 2)."""
+    off = shapely.distance(shapely.points(p), shapely.LineString(line))
+    far = off > 0.4 * off.max()
+    t = np.gradient(line, axis=0)
+    out = np.stack([t[:, 1], -t[:, 0]], axis=1) / np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+    out *= np.where((out * normal).sum(axis=1) < 0.0, -1.0, 1.0)[:, None]
+    here, there = (_ends_at(asphalt_ends(patch, q, n, green)[far])
+                   for q, n in ((p, normal), (line, out)))  # fmt: skip
+    if there and not here:
+        return False
+    return bool(here or _curbed(patch, p, normal)[far].mean() >= REAL)
+
+
+def _ends_at(off: np.ndarray) -> bool:
+    """Whether the asphalt ends right at a line, from how far past it (`asphalt_ends`)."""
+    seen = off[np.isfinite(off)]
+    return len(seen) >= 0.3 * len(off) and bool(abs(np.median(seen)) < 0.5)
 
 
 def _curbed(patch, p: np.ndarray, normal: np.ndarray) -> np.ndarray:
@@ -216,6 +290,7 @@ class Swing:
     deep: float
     middle: np.ndarray  # its deepest point
     jog: bool = False  # does not come back: a step aside (`jogs`)
+    line: np.ndarray | None = None  # (N, 2) where the edge would run without a bend to and fro
 
     @property
     def half_m(self) -> float:
@@ -224,6 +299,8 @@ class Swing:
     @property
     def piece(self) -> shapely.Geometry:
         """What lies between the edge and the straight line."""
+        if self.line is not None:
+            return shapely.make_valid(shapely.Polygon(np.concatenate([self.p, self.line[::-1]])))
         return shapely.make_valid(shapely.Polygon(self.p)).buffer(0)
 
     @property
@@ -267,11 +344,33 @@ def find(
                 one = Swing(q, out, deep, middle, jog)
                 if tree is None or tree.query(one.middle)[0] > CUT_M:
                     looks.append(one)
+            for k, line, deep in bends(p):
+                here = (k + np.arange(len(line))) % n
+                if not BEND_M[0] < deep < BEND_M[1]:
+                    continue
+                q, out = p[here], normal[here]
+                if shapely.contains_xy(poly, *(q + 0.4 * out).T).mean() > 0.5:
+                    out = -out
+                middle = q[len(q) // 2]
+                if tree is None or tree.query(middle)[0] > CUT_M:
+                    looks.append(Swing(q, out, deep, middle, True, line))
     patches = scan.patches([(f.middle, 2.0 * f.half_m + f.deep + REACH_M + 2.0) for f in looks])
-    return [f for f, patch in zip(looks, patches, strict=True)
-            if patch is not None and not (
-                real_jog(patch, f.p, f.out, green) if f.jog
-                else real_swing(patch, f.p, f.out, f.deep, green))]  # fmt: skip
+    wrong: list[Swing] = []
+    for f, patch in zip(looks, patches, strict=True):
+        if patch is None:
+            continue
+        if f.line is not None:
+            real = real_bend(patch, f.p, f.out, f.line, green)
+        elif f.jog:
+            real = real_jog(patch, f.p, f.out, green)
+        else:
+            real = real_swing(patch, f.p, f.out, f.deep, green)
+        if not real:
+            wrong.append(f)
+    # (one place is put right in one way)
+    others = [f.middle for f in wrong if f.line is None]
+    return [f for f in wrong if f.line is None
+            or not any(np.hypot(*(m - f.p).T).min() < 1.0 for m in others)]  # fmt: skip
 
 
 def hairs(road: shapely.Geometry) -> list[shapely.Polygon]:
