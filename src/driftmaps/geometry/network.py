@@ -3028,6 +3028,9 @@ def _photo_outline(
     for n, (centre, arms, mine, full, none), scan in zip(roads, todo, scans, strict=False):
         disc = shapely.Point(centre).buffer(none + 14.0)
         whole, at, quads, fills = _roads_in(disc, sides, carriage, route_quads, corners)
+        slit = _clean(whole.buffer(CLEFT_M, quad_segs=2).buffer(-CLEFT_M, quad_segs=2)
+                      .difference(whole).buffer(0.02))  # fmt: skip
+        whole = _clean(whole.union(slit))
         lanes = op.middles([(sides[k].xz, sides[k].model.half_width) for k in at
                             if sides[k].highway != "service"], disc)  # fmt: skip
         small = [sides[k] for k in at if sides[k].highway == "service" and sides[k].paved]
@@ -3041,6 +3044,7 @@ def _photo_outline(
                         verges=verges, lanes=lanes, ends=ends, open_=small)  # fmt: skip
         times = op.TIMES if scan is not None else 1
         more, less = _until_it_fits(whole, edges, disc, again, times, medians)
+        more = _union([more, slit.difference(less)])
         if scan is not None and not between:
             road = _road_and_islands(whole.union(more).difference(less), medians, disc)
             found, land = curb_scan.standing(scan, road, disc)
@@ -3151,6 +3155,7 @@ def _no_swings(
 SWING_BESIDE_M = 4.0
 
 
+CLEFT_M = 0.45  # two streets' ends that leave half of it or less between them are one road
 CHANGED_M2 = 0.2  # so much moved at an intersection since: its curbs are fitted once more
 
 

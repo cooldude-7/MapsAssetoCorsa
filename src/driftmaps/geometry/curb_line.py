@@ -17,6 +17,7 @@ STIFF_STREET = 4.0  # ... along a street, whose edges hardly bend
 SHARP = 8.0  # and more, for a sudden one: a corner has a radius
 ROUNDS, LEAST, NOISE_M = 25, 1e-3, 0.12
 PULL, OFF_M, OFF_LONG_M = 1.6, 0.35, 2.5
+SOFT_LONG_M = 7.0  # ... and for so long where it is no curb, but where the grass begins
 STREET_STEP_M = 1.0
 END_HOLD = 1e4
 UNSEEN = 0.02  # what the map says of a street nobody has seen, against what was seen
@@ -78,13 +79,16 @@ def as_laid(
         few = 1.0 / np.maximum(np.abs(a @ move + b), LEAST) + SHARP
         trust = 1.0 / np.maximum(np.abs(move - y) / NOISE_M, 1.0)
         if k >= ROUNDS - 1:  # what is off for metres on end is the curb, not noise
-            w = w * np.where(_long(np.abs(move - y) * (w > 0.5 * step), step, closed), PULL, 1.0)
+            off = np.abs(move - y)
+            far = _long(off * (w > 0.5 * step), step, closed)
+            far |= _long(off * (w > 0.4 * step), step, closed, SOFT_LONG_M)
+            w = w * np.where(far, PULL, 1.0)
     return move
 
 
-def _long(off: np.ndarray, step: float, closed: bool) -> np.ndarray:
-    """(N,) where the line stays further than `OFF_M` from what was seen for `OFF_LONG_M`."""
-    size = max(int(OFF_LONG_M / step), 2)
+def _long(off: np.ndarray, step: float, closed: bool, long_m: float = OFF_LONG_M) -> np.ndarray:
+    """(N,) where the line stays further than `OFF_M` from what was seen for `long_m`."""
+    size = max(int(long_m / step), 2)
     return binary_opening(np.concatenate([off] * 3 if closed else [off]) > OFF_M, np.ones(size))[
         len(off) * closed : len(off) * (1 + closed)]  # fmt: skip
 

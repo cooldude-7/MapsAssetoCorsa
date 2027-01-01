@@ -85,6 +85,13 @@ FIRM_ROAD_M, FIRM_LIGHT = (2.0, 3.0), 1.15
 GRASS_LEAST = 1.05  # a lawn is that much brighter than most of the road, wherever it lies
 LOST_M, GRASS_AHEAD_M = 3.0, 0.9
 WALK_LIGHT, WALK_SEEN, WALK_WIDE_M = 1.3, 1.2, 0.75
+# A wall, looked at from so far before its foot to so far behind: it is that tall, and the ground
+# rises that much over the metre and more before it.
+WALL_FROM_M, WALL_STEP_M, WALL_RISE_M = -2.0, (-0.3, 0.6), 1.5
+WALL_TALL_M, WALL_RISES_M = 0.16, 0.015
+# A line along the road: its distance from the edge, how far beside it the ground is darker again,
+# by how much, and over what length.
+LINE_WITHIN_M, LINE_SIDE_M, LINE_LIGHT, LINE_LONG_M, LINE_STEP_M = 2.5, 0.45, 1.1, 4.0, 0.15
 LANE_HALF_M, LANE_IN_M, LANE_LONG_M = (4.0, 5.0), (1.3, 3.5), 12.0
 OPEN_LANE_M = 1.5
 OPEN_M = 9.0  # an edge with more road this close behind it is a median's
@@ -267,8 +274,10 @@ def read_edges(
             past = across[None, :] > np.nan_to_num(edge)[:, None] + behind_m + VERGE_PAST_M
             outside = past & beside[:, None]
             score -= PASSED * outside
-        if scan is not None and steep > STEEP[0]:
-            score -= PASSED * _over_the_walk(scan, sample, p, normal, across)
+        if scan is not None:
+            over, wall = _over_the_walk(scan, sample, p, normal, across)
+            score -= PASSED * (over | wall if steep > STEEP[0] else wall)
+            over |= wall
         path = best_path(score - HOME_COST * np.abs(across), 1 if scan is None else steep,
                          STEEP_COST if steep > STEEP[0] else SHIFT_COST)  # fmt: skip
         want = across[path] + 0.5 * ACROSS_M - behind_m
@@ -276,7 +285,6 @@ def read_edges(
         if scan is not None:
             near = (np.arange(n)[:, None],
                     np.clip(path[:, None] + [-1, 0, 1], 0, len(across) - 1))  # fmt: skip
-            over = _over_the_walk(scan, sample, p, normal, across)
             clear = np.where(over | outside, 0.0, np.maximum(curb, PALE * pale) - PASSED * passed)
             missed = np.where(clear.max(axis=1) > MISSED,
                               across[clear.argmax(axis=1)] - (behind_m - CURB_TOP_M), np.nan)
@@ -532,10 +540,31 @@ def _bare_sides(scan, sample, asphalt, p, normal, shut, there) -> tuple[np.ndarr
             if road.any():
                 now = np.where(road, read_lawn(scan, at, normal[k], leaf, light) - deep, np.nan)
                 got = np.where(np.isfinite(got), got, now)
+        got[_before_a_line(scan, p[k], normal[k], got)] = np.nan
         seen = uniform_filter1d(np.isfinite(got).astype(float), size, mode="reflect")
         grass[k] = got
         bare[k] = (share < CURBED) & (seen > BARE_SEEN)
     return grass, bare
+
+
+def _before_a_line(scan, p, normal, edge) -> np.ndarray:
+    """(N,) where a painted line runs along beyond the `edge` of the asphalt (metres out from `p`):
+    it is on the road, so that is a dusty shoulder's edge, and no lawn's."""
+    off = np.arange(-0.9, LINE_WITHIN_M + 0.9, LINE_STEP_M)
+    k = int(round(LINE_SIDE_M / LINE_STEP_M))
+    at = p[:, None] + normal[:, None] * (np.nan_to_num(edge)[:, None] + off[None])[..., None]
+    light = scan.lights(at)
+    know = np.isfinite(light)
+    size = int(LINE_LONG_M / ALONG_M)
+    mean = lambda v: uniform_filter1d(v, size, axis=0, mode="nearest")  # noqa: E731
+    many = mean(know.astype(float))
+    light = np.where(many > 0.5, mean(np.where(know, light, 0.0)) / np.maximum(many, 1e-6), np.nan)
+    with np.errstate(invalid="ignore"):
+        beside = np.maximum(light[:, : -2 * k], light[:, 2 * k :])
+        line = light[:, k:-k] > LINE_LIGHT * beside
+    beyond = (off[k:-k] > 0.3) & (off[k:-k] < LINE_WITHIN_M)
+    long = binary_opening((line & beyond).any(axis=1), np.ones(size, bool))
+    return np.isfinite(edge) & long
 
 
 def _nearer_asphalt(scan, sample, p, normal, edge) -> np.ndarray:
@@ -676,9 +705,11 @@ def _pale_edge(scan, sample, p, normal, across) -> np.ndarray:
     return v * ok * ((rise >= side[:, :-2]) & (rise > side[:, 2:]))
 
 
-def _over_the_walk(scan, sample, p, normal, across) -> np.ndarray:
+def _over_the_walk(scan, sample, p, normal, across) -> tuple[np.ndarray, np.ndarray]:
     """(N, K) the places beyond `p` with a strip of concrete or grass before them: a garden's
-    wall behind the sidewalk is no curb. (The stripes of a crosswalk are not that bright.)"""
+    wall behind the sidewalk is no curb. (The stripes of a crosswalk are not that bright.)
+    And those at such a wall by its height (`_walls`), also if the outline was drawn on to the
+    sidewalk. (Not by the strip alone: a gutter's dust and the line beside it are pale too.)"""
     inside = p[:, None] - normal[:, None] * np.linspace(*ROAD_IN_M, 6)[None, :, None]
     at = p[:, None] + normal[:, None] * across[None, :, None]
 
@@ -690,12 +721,32 @@ def _over_the_walk(scan, sample, p, normal, across) -> np.ndarray:
         light = _along(np.where(know, light, 0.0)) / np.maximum(_along(know.astype(float)), 1e-6)
         return light > least * max(float(np.nanmedian(road)), 1e-3)
 
+    def behind(strip: np.ndarray, start: float) -> np.ndarray:
+        return np.cumsum(strip & (across > start), axis=1) * ACROSS_M > WALK_WIDE_M
+
     out = pale(scan.lights, WALK_LIGHT)
     if sample is not None:  # (below a tree the laser is dim)
         seen = lambda q: np.asarray(  # noqa: E731
             sample(q.reshape(-1, 2)), float)[:, :3].mean(axis=1).reshape(q.shape[:2])
         out |= pale(seen, WALK_SEEN)
-    return np.cumsum(out & (across > 0.0), axis=1) * ACROSS_M > WALK_WIDE_M
+    return behind(out, 0.0), behind(out, WALL_FROM_M) & _walls(scan, p, normal, across)
+
+
+def _walls(scan, p, normal, across) -> np.ndarray:
+    """(N, K) the places at the foot of a wall and beyond it: a tall step, with ground that rises
+    towards it. To a curb the road falls, and the curb is low."""
+
+    def height(off: float) -> np.ndarray:
+        return scan.heights(p[:, None] + normal[:, None] * (across + off)[None, :, None])
+
+    def mean(v: np.ndarray) -> np.ndarray:
+        know = np.isfinite(v)
+        many = _along(know.astype(float))
+        return np.where(many > 0.4, _along(np.where(know, v, 0.0)) / np.maximum(many, 1e-6), 0.0)
+
+    top, foot, before = height(WALL_STEP_M[1]), height(WALL_STEP_M[0]), height(-WALL_RISE_M)
+    wall = (mean(top - foot) > WALL_TALL_M) & (mean(foot - before) > WALL_RISES_M)
+    return np.cumsum(wall & (across > WALL_FROM_M), axis=1) > 0
 
 
 def _alike_grid(sample, asphalt, centre, full_m: float, none_m: float) -> np.ndarray | None:

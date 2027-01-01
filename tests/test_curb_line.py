@@ -120,3 +120,14 @@ def test_a_corner_tighter_than_the_smooth_curve_is_followed():
     bay = (s > 38.5) & (s < 41.5)
     assert np.abs(drawn - want)[bay].mean() < 0.25 < np.abs(plain - want)[bay].mean()
     assert np.abs(drawn[(s < 30) | (s > 50)]).max() < 0.12  # and is as calm as before elsewhere
+
+
+def test_where_grass_begins_moves_the_edge_all_the_way_too():
+    """Half as sure as a curb, but 32 m of it: the corner goes there, not halfway."""
+    p, normal, step = corner(9.0)
+    seen, weight = np.zeros(len(p)), np.ones(len(p))
+    off = np.hypot(*(p - p[40]).T) < 16.0
+    seen[off], weight[off] = 2.0, 0.5
+    move = as_laid(seen, weight, p, normal, step, home=np.zeros(len(p)),
+                   hold=np.full(len(p), 0.02), pulls=8)  # fmt: skip
+    assert move[np.hypot(*(p - p[40]).T) < 8.0].min() > 1.6

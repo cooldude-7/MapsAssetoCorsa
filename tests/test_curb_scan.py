@@ -458,6 +458,69 @@ def test_a_wall_behind_the_sidewalk_is_no_missed_curb():
     assert photo_edge.measure(None, real.buffer(-0.3), (0, 0), 0.52, True, patch).spots == []
 
 
+def _crossing_with(ground, light, drawn):
+    """The outline `drawn` of a crossing of two streets, fitted to a survey."""
+    patch = curb_scan.CurbScan(Reader(ground, light)).patch((0.0, 0.0), 45.0)
+    view = shapely.Point(0, 0).buffer(50.0)
+    read = partial(read_edges, None, centre=(0, 0), behind_m=0.52, scan=patch, first=drawn)
+    more, less = _until_it_fits(drawn, read(drawn), view, read, 6)
+    return drawn.union(more).difference(less)
+
+
+def _crossing():
+    cross = shapely.box(-60, -4, 60, 4).union(shapely.box(-4, -60, 4, 60))
+    return cross.buffer(6.0).buffer(-6.0).intersection(shapely.box(-50, -50, 50, 50))
+
+
+@pytest.mark.parametrize("drawn_too_wide", [0.5, 1.0, 1.5])
+def test_an_outline_on_the_sidewalk_goes_back_to_the_road_not_on_to_the_wall(drawn_too_wide):
+    """The sidewalk is level with the road, 1.6 m wide, and a garden's wall stands behind it."""
+    real = _crossing()
+    garden = shapely.box(-50, -50, 50, 50).difference(real.buffer(1.6))
+    shapely.prepare([real, garden])
+    now = _crossing_with(
+        lambda x, z: 0.01 * x + 0.5 * shapely.contains_xy(garden, x, z),
+        lambda x, z: np.where(shapely.contains_xy(real, x, z), DARK, 1.5 * DARK),
+        real.buffer(drawn_too_wide))  # fmt: skip
+    near = shapely.Point(0, 0).buffer(20.0)
+    assert now.intersection(near).difference(real.buffer(0.5)).area < 2.0
+
+
+def test_a_real_curb_behind_a_pale_gutter_keeps_the_road_up_to_it():
+    """Dust in the gutter shines like a sidewalk; the road falls to it, and the curb is low."""
+    real = _crossing()
+    shapely.prepare(real)
+    clean = real.buffer(-1.4)
+    shapely.prepare(clean)
+    edge = real.exterior
+
+    def ground(x, z):
+        far = shapely.distance(edge, shapely.points(x, z))
+        inside = shapely.contains_xy(real, x, z)
+        return np.where(inside, -0.05 * np.clip(1.5 - far, 0.0, 1.5) / 1.5, 0.08)
+
+    light = lambda x, z: np.where(shapely.contains_xy(clean, x, z), DARK, 1.5 * DARK)  # noqa: E731
+    now = _crossing_with(ground, light, real.buffer(-0.3))
+    near = shapely.Point(0, 0).buffer(20.0)
+    assert real.buffer(-0.5).intersection(near).difference(now).area < 2.0
+
+
+def test_no_lawn_begins_before_a_painted_line():
+    """East: a dusty shoulder, brighter than the lane, with the edge line on it."""
+    from driftmaps.geometry.outline_photo import _before_a_line
+
+    def light(x, z):
+        line = np.abs(x - 1.0) < 0.1
+        return np.where(x > 3.0, 1.8 * DARK, np.where(line, 2.2 * DARK, 1.35 * DARK))
+
+    patch = curb_scan.CurbScan(Reader(lambda x, z: 0.0 * x, light)).patch((0.0, 10.0), 25.0)
+    z = np.arange(0.0, 20.0, 0.5)
+    p, normal = np.stack([np.zeros(40), z], axis=1), np.tile([1.0, 0.0], (40, 1))
+    assert _before_a_line(patch, p, normal, np.zeros(40)).all()
+    assert not _before_a_line(patch, p, normal, np.full(40, 3.0)).any()
+    assert not _before_a_line(patch, p, normal, np.full(40, np.nan)).any()
+
+
 def test_a_road_laid_over_the_grass_is_drawn_back_to_where_it_ends():
     """A side street drawn 4 m too wide on one side, over a lawn without any curb or step."""
     from driftmaps.mapcheck import photo_edge
@@ -643,7 +706,7 @@ def test_a_side_road_that_forks_behind_an_island_keeps_both_its_lanes():
     read = partial(read_edges, None, centre=(0, 15), behind_m=0.52, full_m=24.0, none_m=36.0,
                    scan=patch, first=first)  # fmt: skip
     more, less = _until_it_fits(first, read(first), view, read, outline_photo.TIMES)
-    now = first.union(more).difference(less)
+    now = max(shapely.get_parts(first.union(more).difference(less)), key=lambda g: g.area)
     near = shapely.Point(0, 15).buffer(22.0)
     gutter = real.buffer(-0.5)
     assert now.symmetric_difference(gutter).intersection(near).area < 0.055 * real.intersection(
