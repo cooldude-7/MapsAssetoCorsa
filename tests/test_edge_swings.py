@@ -84,7 +84,8 @@ def test_a_hair_beside_the_curb_is_no_road():
 
 def test_the_build_takes_out_what_no_curb_has():
     """A dent in a street's own pavement: read once more without success, it runs straight on."""
-    street = SimpleNamespace(xz=np.array([[-60.0, 0.0], [60.0, 0.0]]), paved=True)
+    street = SimpleNamespace(xz=np.array([[-60.0, 0.0], [60.0, 0.0]]), paved=True,
+                             start=("cut", 1), end=("cut", 2))
     far = np.array([[500.0, 0.0, 0.0], [520.0, 0.0, 0.0]])
     join = SimpleNamespace(xz=np.array([0.0, 0.0]), fillets=shapely.Polygon())
     carriage, asked = [ROAD.difference(bump(2.5))], []
@@ -165,3 +166,11 @@ def test_a_bulge_beside_a_corner_is_no_corner():
             # Where the asphalt does go out there, it stays.
             assert es.find(built, light_scan(built)[0], ends=CROSSING_ENDS) == []
     assert es.find(CROSSING, light_scan(CROSSING)[0], ends=CROSSING_ENDS) == []
+
+
+def test_a_lane_that_begins_at_a_streets_edge_has_no_end_there():
+    lane = SimpleNamespace(xz=np.array([[20.0, 5.0], [20.0, 40.0], [20.0, 90.0]]),
+                           start=("route", 7), end=("end", 8))  # fmt: skip
+    route = np.array([[-300.0, 0.0], [300.0, 0.0]])
+    ends = es.road_ends(route, [lane], [np.array([0.0, 0.0])])
+    assert ends.tolist() == [[-300.0, 0.0], [300.0, 0.0], [20.0, 90.0]]

@@ -37,7 +37,8 @@ def ctx(outline, middle=0.0):
                             bridge=np.zeros(len(z), bool))  # fmt: skip
     line = np.stack([0 * z + middle, z], axis=1)
     half = SimpleNamespace(half_width=np.full(len(z), HALF - GUTTER))
-    side = SimpleNamespace(xz=line, highway="residential", paved=True, length=180.0, model=half)
+    side = SimpleNamespace(xz=line, highway="residential", paved=True, start=("cut", 1),
+                           end=("cut", 2), length=180.0, model=half)
     asphalt = outline.buffer(-GUTTER)
     columns = [centre + (0, 0, w * (HALF - GUTTER)) for w in (-1, 1)]
     net = SimpleNamespace(
@@ -396,8 +397,8 @@ def test_an_intersection_without_curbs_is_laid_on_its_real_edge_and_inspected():
     assert len(hits(square, "none")) == 4  # (a plaza's entrance has no sign, but curbs)
 
     line = np.stack([np.zeros(61), np.linspace(-90.0, 90.0, 61)], axis=1)
-    side = SimpleNamespace(xz=line, highway="residential", paved=True,
-                           model=SimpleNamespace(half_width=np.full(61, HALF)))  # fmt: skip
+    side = SimpleNamespace(xz=line, highway="residential", paved=True, start=("cut", 1),
+                           end=("cut", 2), model=SimpleNamespace(half_width=np.full(61, HALF)))  # fmt: skip
     join = SimpleNamespace(node=1, xz=np.zeros(2), fillets=square.difference(ROADS))
     route = np.array([shapely.box(a, -HALF, a + 6, HALF) for a in range(-90, 90, 6)], object)
     for kind in ("stop", "none"):

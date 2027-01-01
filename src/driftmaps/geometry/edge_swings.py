@@ -428,8 +428,11 @@ def without_kinks(road: shapely.Geometry, at: np.ndarray) -> tuple[list, list]:
 
 def road_ends(route: np.ndarray, sides, joints) -> np.ndarray:
     """(N, 2) where the map's roads stop (the `route`'s middle line, the side roads): cut there,
-    not built. `joints`: the middles of its intersections and junctions."""
-    ends = np.array([route[0], route[-1], *(r.xz[k] for r in sides for k in (0, -1))], float)
+    not built. `joints`: the middles of its intersections and junctions. (A lane that begins at
+    the edge of a street, far from any of them, has no end there.)"""
+    loose = [r.xz[k] for r in sides for k, to in ((0, r.start), (-1, r.end))
+             if to[0] in ("end", "cut")]  # fmt: skip
+    ends = np.array([route[0], route[-1], *loose], float)
     if not len(joints):
         return ends
     return ends[cKDTree(np.asarray(joints, float)).query(ends)[0] > 2.0]
