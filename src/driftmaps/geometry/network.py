@@ -3025,13 +3025,16 @@ def _photo_outline(
     if between:
         todo = [(at, (), corners, m, m + BETWEEN_EASE_M, CURB_BACK_M)
                 for at, m in between if corners]  # fmt: skip
-    roads = []
+    roads, theirs = [], {}
     for n, (centre, _, _, full, none, _) in enumerate(todo):
         if again_only:
             disc = shapely.Point(centre).buffer(none + 14.0)
             now = _roads_in(disc, sides, carriage, route_quads, corners)[0]
-            inner = shapely.Point(centre).buffer(full)
-            if n not in left or _unlike(now.intersection(inner), left[n]) < CHANGED_M2:
+            theirs[n] = _nearer_to_others(n, [(at, m) for at, _, _, m, _, _ in todo])
+            inner = shapely.Point(centre).buffer(full).difference(theirs[n])
+            if n not in left or (
+                _unlike(now.intersection(inner), left[n].intersection(inner)) < CHANGED_M2
+            ):
                 continue
         roads.append(n)
     todo = [todo[n] for n in roads]
@@ -3047,13 +3050,15 @@ def _photo_outline(
                             if sides[k].highway != "service"], disc)  # fmt: skip
         small = [sides[k] for k in at if sides[k].highway == "service" and sides[k].paved]
         small = op.open_lanes([(r.xz, r.model.half_width) for r in small], disc)
-        edges = op.read_edges(pixels, whole, centre, behind, full, none, scan,
-                              verges=verges, lanes=lanes, ends=ends, open_=small)
+        theirs_ = theirs.get(n)
+        edges = op.read_edges(pixels, whole, centre, behind, full, none, scan, verges=verges,
+                              lanes=lanes, ends=ends, open_=small, theirs=theirs_)  # fmt: skip
         if not edges and scan is None:
             continue
         again = partial(op.read_edges, pixels, centre=centre, behind_m=behind,
                         full_m=full, none_m=none, scan=scan, first=whole,
-                        verges=verges, lanes=lanes, ends=ends, open_=small)  # fmt: skip
+                        verges=verges, lanes=lanes, ends=ends, open_=small,
+                        theirs=theirs_)  # fmt: skip
         times = op.TIMES if scan is not None else 1
         more, less = _until_it_fits(whole, edges, disc, again, times, medians)
         more = _union([more, slit.difference(less)]) if slit else more
@@ -3084,6 +3089,26 @@ def _photo_outline(
     _close_gaps(sides, before, carriage, [*(j.fillets for j in corners), *route_quads],
                 list(zip(corners, rounded, strict=True)))  # fmt: skip
     return _union(over), stand
+
+
+def _nearer_to_others(n: int, places: Sequence[tuple[np.ndarray, float]]) -> shapely.Geometry:
+    """What lies within reach of other `places` (middle, metres round it) than the `n`th and
+    nearer to them: read from there the corner of a plaza's entrance fits, and from a traffic
+    light 30 m off it does so hardly better than it did before."""
+    here, reach = np.asarray(places[n][0], float), places[n][1]
+    out = []
+    for k, (at, far) in enumerate(places):
+        to = np.asarray(at, float) - here
+        d = float(np.hypot(*to))
+        if k == n or d < 1e-6 or d > reach + far:
+            continue
+        to, half = to / d, 2.0 * far
+        side = np.array([to[1], -to[0]])
+        mid = here + 0.5 * d * to
+        beyond = shapely.Polygon([mid + half * side, mid + half * side + 2 * half * to,
+                                  mid - half * side + 2 * half * to, mid - half * side])
+        out.append(shapely.Point(at).buffer(far).intersection(beyond))
+    return _union(out)
 
 
 def _lay(more, less, at, carriage, quads, fills, mine, arms=()) -> list[shapely.Polygon]:

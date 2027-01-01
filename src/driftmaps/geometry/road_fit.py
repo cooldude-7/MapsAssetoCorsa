@@ -118,7 +118,8 @@ CURB_SHARE = 0.25
 CURB_BACK_M = 0.55  # gutter and curb, seen from the air, between the asphalt and the grass
 NODE_CLEAR_M = 20.0  # the corners' curves widen the road this near a junction
 EDGE_WINDOW_M = 24.0
-DECK_SIDE_M = 60.0
+KEEP_OUT_M, DECK_SIDE_M = 5.0, 60.0
+DECK_SEEN, DECK_EVEN_M = 0.6, 0.8  # share of a bridge, metres its width varies
 EDGE_DIP_M = 1.5  # an edge that comes in for less than this and goes out again soon does not
 EDGE_SHARE = 0.4  # both edges seen along at least this share of the window
 FADE_M = 25.0
@@ -2315,7 +2316,8 @@ class PhotoRoads:
 
     def fit_route(self, geo, urban, tags, highway, oneway, keep_out) -> None:
         """The route's model (`geo.model`) with the photo's width and place; `keep_out` (N,)
-        distance to what may not move (bridge decks, roundabouts), metres."""
+        distance to what may not move (bridge decks, roundabouts), metres. (A deck whose curbs
+        the laser scan has goes where they are: that is no photo of a bridge, which leans.)"""
         m = geo.model
         s, xz, left = m.s, m.centre[:, [0, 2]], m.left[:, [0, 2]]
         ok = np.array([h in FIT_CLASSES and _paved(t) for h, t in zip(highway, tags, strict=True)])
@@ -2323,8 +2325,8 @@ class PhotoRoads:
         small = np.array([h in SMALL_CLASSES and _paved(t)
                           for h, t in zip(highway, tags, strict=True)])  # fmt: skip
         small &= self.scan is not None
-        ok = (ok | small) & (keep_out > 5.0)
-        free = np.clip((np.asarray(keep_out, float) - 5.0) / 30.0, 0.0, 1.0)
+        ok = (ok | small) & (keep_out > KEEP_OUT_M)
+        free = np.clip((np.asarray(keep_out, float) - KEEP_OUT_M) / 30.0, 0.0, 1.0)
         level = free * straighten(xz, left)
         xz = xz + left * level[:, None]
         near = np.full(len(s), np.inf)
@@ -2349,6 +2351,12 @@ class PhotoRoads:
             geo.model = dataclasses.replace(m, centre=m.centre + m.left * level[:, None])
             return
         fit = _joined_fit(fits, m.half_width)
+        deck = np.asarray(m.bridge, bool)
+        if self.scan is not None:
+            deck, read = _unread_decks(deck, fit)
+            if read.any():  # (with what lies right beside it)
+                read = np.abs(s[:, None] - s[read][None, :]).min(axis=1) <= KEEP_OUT_M
+                ok |= read & lined & ~deck
         gone = s[~ok]
         w = np.ones(len(s))
         if len(gone):
@@ -2357,7 +2365,7 @@ class PhotoRoads:
             u = np.clip(d / (30.0 if self.scan is None else SURE_EASE_M), 0.0, 1.0)
             w = u * u * (3 - 2 * u)
         half = m.half_width + w * (fit.half - m.half_width)
-        half = _over_bridges(half, s, np.asarray(m.bridge, bool), w > 0.99)
+        half = _over_bridges(half, s, deck, w > 0.99)
         shift = fit.shift * w
         step = float(np.median(np.diff(s)))
         for c in cuts[1:-1]:  # two stretches read on their own meet without a step
@@ -2372,7 +2380,7 @@ class PhotoRoads:
         shift = shift + free * straighten(m.centre[:, [0, 2]] + left * shift[:, None], left)
         far = np.minimum(s - s[0], s[-1] - s) < SIDES_END_M
         fit.half, fit.shift = half, shift
-        fit.pin = np.asarray(m.bridge, bool) | (keep_out <= 5.0)
+        fit.pin = ~ok & (deck | (keep_out <= KEEP_OUT_M))
         fit.edge_left = np.where(ok, fit.edge_left + level, np.nan)
         fit.edge_right = np.where(ok, fit.edge_right - level, np.nan)
         width, sure = _seen_width(fit)
@@ -2856,6 +2864,21 @@ def _streets(fits, geo, ends, split, ok) -> list[list[tuple[int, bool]]]:
             k, e = nxt
         out.append(chain)
     return out
+
+
+def _unread_decks(deck: np.ndarray, fit: RoadFit) -> tuple[np.ndarray, np.ndarray]:
+    """(the bridges of `deck` whose curbs are not seen, those whose curbs are): (N,) each. Both
+    have to be seen on most of a bridge, steadily: a railing seen here and there is no curb."""
+    seen = np.zeros(len(deck), bool)
+    if fit.edge_left is not None:
+        width = fit.edge_left + fit.edge_right
+        runs, n = label(deck)
+        for q in range(1, n + 1):
+            w = width[runs == q]
+            have = np.isfinite(w)
+            if have.mean() >= DECK_SEEN and np.ptp(np.percentile(w[have], (10, 90))) < DECK_EVEN_M:
+                seen |= runs == q
+    return deck & ~seen, seen
 
 
 def _over_bridges(half: np.ndarray, s: np.ndarray, deck: np.ndarray, sure: np.ndarray):

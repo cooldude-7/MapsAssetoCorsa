@@ -210,7 +210,7 @@ def read_edges(
     behind_m: float, full_m: float = FULL_M, none_m: float = NONE_M, scan: Patch | None = None,
     first: shapely.Geometry | None = None, verges: shapely.Geometry | None = None,
     steep: int = 2, lanes: shapely.Geometry | None = None, ends: np.ndarray | None = None,
-    open_: shapely.Geometry | None = None,
+    open_: shapely.Geometry | None = None, theirs: shapely.Geometry | None = None,
 ) -> list[Edge]:  # fmt: skip
     """The outer edges of the `asphalt` round `centre` and how far each has to move.
     `behind_m`: gutter and curb, which the photo's edge includes and the asphalt does not.
@@ -222,7 +222,8 @@ def read_edges(
     `lanes`: the middle of the streets (`middles`), which no curb crosses for a few metres.
     `ends`: of the painted crosswalks (`walk_ends`): the curb is right behind them.
     `open_`: the middle of small lanes (`open_lanes`): however bright their concrete and the
-    leaves on it are, no edge moves on to it, which would shut the lane."""
+    leaves on it are, no edge moves on to it, which would shut the lane.
+    `theirs`: what is read from another intersection, and does not move here."""
     centre = np.asarray(centre, float)
     alike = _alike_grid(sample, asphalt, centre, full_m, none_m) if sample is not None else None
     if alike is None and scan is None:
@@ -362,6 +363,8 @@ def read_edges(
             seen[behind] = np.nan
             sure = np.where(on, 1.0, np.where(behind, 0.0, sure))
         near = np.clip((none_m - far) / (none_m - full_m), 0.0, 1.0)
+        if theirs is not None and not theirs.is_empty:
+            near[shapely.contains_xy(theirs, *p.T)] = 0.0
         # A curb seen for long needs no hold; a bush at a corner is one for a metre or two.
         plain = np.isfinite(seen) & (sure > SOFT)
         free = lost | binary_opening(plain, np.ones(int(FREE_LONG_M / ALONG_M), bool))

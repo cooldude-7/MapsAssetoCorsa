@@ -266,3 +266,14 @@ def test_a_sidewalk_level_with_the_road_is_not_part_of_it():
         sample = lambda q, f=bright: 130.0 * np.repeat(f(q)[:, None], 4, axis=1)  # noqa: E731
         got = _behind_a_walk(scan, sample, p, normal, grass)
         assert not got[90:].any() and (got[10:80] == want).all()
+
+
+def test_a_corner_nearer_to_another_intersection_stays_as_that_one_left_it():
+    from driftmaps.geometry.network import _nearer_to_others
+
+    light, entrance = (np.zeros(2), 30.0), (np.array([24.0, 0.0]), 16.0)
+    theirs = _nearer_to_others(0, [light, entrance])
+    assert shapely.contains_xy(theirs, [14.0, 24.0, 30.0], [0.0, 10.0, -5.0]).all()
+    assert not shapely.contains_xy(theirs, [10.0, 0.0, -24.0], [0.0, 20.0, 0.0]).any()
+    assert _nearer_to_others(1, [light, entrance]).contains(shapely.Point(5.0, 0.0))
+    assert _nearer_to_others(0, [light, (np.array([90.0, 0.0]), 30.0)]).is_empty
