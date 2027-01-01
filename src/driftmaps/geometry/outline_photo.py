@@ -17,6 +17,7 @@ import numpy as np
 import shapely
 from scipy.ndimage import binary_opening, maximum_filter1d, median_filter, uniform_filter1d
 
+from driftmaps.geometry import walk_ends
 from driftmaps.geometry.clip import only_areas
 from driftmaps.geometry.corner_photo import like_road_here
 from driftmaps.geometry.curb_line import as_laid
@@ -168,7 +169,7 @@ def read_edges(
     sample: Callable[[np.ndarray], np.ndarray] | None, asphalt: shapely.Geometry, centre,
     behind_m: float, full_m: float = FULL_M, none_m: float = NONE_M, scan: Patch | None = None,
     first: shapely.Geometry | None = None, verges: shapely.Geometry | None = None,
-    steep: int = 2, lanes: shapely.Geometry | None = None,
+    steep: int = 2, lanes: shapely.Geometry | None = None, ends: np.ndarray | None = None,
 ) -> list[Edge]:  # fmt: skip
     """The outer edges of the `asphalt` round `centre` and how far each has to move.
     `behind_m`: gutter and curb, which the photo's edge includes and the asphalt does not.
@@ -177,7 +178,8 @@ def read_edges(
     `scan`: the laser's ground there; its curbs count, the photo helps where it has none.
     `verges`: where edges without a curb were seen along the road; built from that, they stay.
     `steep`: how fast the real edge may leave the built one (`best_path`), with a `scan`.
-    `lanes`: the middle of the streets (`middles`), which no curb crosses for a few metres."""
+    `lanes`: the middle of the streets (`middles`), which no curb crosses for a few metres.
+    `ends`: of the painted crosswalks (`walk_ends`): the curb is right behind them."""
     centre = np.asarray(centre, float)
     alike = _alike_grid(sample, asphalt, centre, full_m, none_m) if sample is not None else None
     if alike is None and scan is None:
@@ -280,6 +282,12 @@ def read_edges(
             sure = np.where(on, np.isfinite(home).astype(float), sure)
             if missed is not None:
                 missed[on] = np.nan
+        if ends is not None and len(ends):
+            line, behind = walk_ends.short_of(ends, p, normal, want, ring.length / n, reach)
+            on = np.isfinite(line) & ~shut
+            want, seen = (np.where(on, line, v) for v in (want, seen))
+            seen[behind] = np.nan
+            sure = np.where(on, 1.0, np.where(behind, 0.0, sure))
         near = np.clip((none_m - far) / (none_m - full_m), 0.0, 1.0)
         # A curb seen for long needs no hold; a bush at a corner is one for a metre or two.
         plain = np.isfinite(seen) & (sure > SOFT)

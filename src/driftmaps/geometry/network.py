@@ -70,7 +70,7 @@ from driftmaps.geo.attributes import (
     parse_width,
     surface_class,
 )
-from driftmaps.geometry import curb_scan, lane_walks, median_photo, median_sides
+from driftmaps.geometry import curb_scan, lane_walks, median_photo, median_sides, walk_ends
 from driftmaps.geometry import intersections as ix
 from driftmaps.geometry.barriers import ScenePiece
 from driftmaps.geometry.clip import only_areas
@@ -939,6 +939,7 @@ class RoadNetwork:
     turn_lines: list[shapely.Geometry] = field(default_factory=list, repr=False)
     turn_paint: list[shapely.Geometry] = field(default_factory=list, repr=False)
     # The left-turn arrows the photo shows beside medians: (tail, driven way), XZ.
+    walk_ends: np.ndarray | None = field(default=None, repr=False)  # `geometry.walk_ends.of`
     open_lots: list[shapely.Geometry] = field(default_factory=list)  # `geometry.open_lots`
     lot_mouths: list[shapely.Geometry] = field(default_factory=list)  # (the curb drops there)
     lot_edge: shapely.Geometry = field(default_factory=shapely.Polygon)  # (was sidewalk)
@@ -1777,6 +1778,9 @@ def build_network(
         _photo_corners(net.intersections, junctions, sides, carriage, asphalt_q[~hidden_seg],
                        photo_roads.pixels)  # fmt: skip
     _even_sides(net.intersections, junctions, sides, carriage, asphalt_q[~hidden_seg])
+    if photo_roads is not None:
+        net.walk_ends = walk_ends.of([a for x in net.intersections for a in x.arms],
+                                     photo_roads.pixels)  # fmt: skip
     route_cut, stand = shapely.Polygon(), []
     net.photo_pixels = photo_roads.pixels if photo_roads is not None else None
     net.curbs = curbs
@@ -1785,6 +1789,7 @@ def build_network(
         route_cut, stand = _photo_outline(
             net.intersections, junctions, {j.node for j in curbed_corners}, sides, carriage,
             asphalt_q[~hidden_seg], net.photo_pixels, curbs, [p for p, _ in medians], net.verges,
+            ends=net.walk_ends,
         )  # fmt: skip
         seen = getattr(photo_roads, "curb_points", ())
         if curbs is not None and seen:
@@ -2913,6 +2918,7 @@ def _photo_outline(
     sides: Sequence[SideRoad], carriage: list[shapely.Geometry], route_quads: np.ndarray, pixels,
     curbs: CurbScan | None = None, medians: Sequence[shapely.Geometry] = (),
     verges: shapely.Geometry | None = None, between: Sequence[tuple[np.ndarray, float]] = (),
+    ends: np.ndarray | None = None,
 ) -> tuple[shapely.Geometry, list[tuple[shapely.Geometry, list[shapely.Polygon]]]]:  # fmt: skip
     """The curbs of the intersections moved to where the laser scan has them (`curbs`), or
     else onto the edge the photo shows (`outline_photo`).
@@ -2920,7 +2926,8 @@ def _photo_outline(
     Changes `carriage`, the corner fills and the arms' own polygons. Returns what the route has
     too much: its surface is one strip and stays, the curb and the grass lie over it. And per
     intersection with a scan the disc it was read in and the islands that stand there.
-    `between`: instead of the intersections' the curbs at these places (middle, metres round it)."""
+    `between`: instead of the intersections' the curbs at these places (middle, metres round it).
+    `ends`: of the painted crosswalks (`walk_ends.of`)."""
     from driftmaps.geometry import outline_photo as op
 
     by_node = {j.node: j for j in junctions}
@@ -2945,12 +2952,12 @@ def _photo_outline(
         lanes = op.middles([(sides[k].xz, sides[k].model.half_width) for k in at
                             if sides[k].highway != "service"], disc)  # fmt: skip
         edges = op.read_edges(pixels, whole, centre, CURB_BACK_M, full, none, scan,
-                              verges=verges, lanes=lanes)
+                              verges=verges, lanes=lanes, ends=ends)
         if not edges and scan is None:
             continue
         again = partial(op.read_edges, pixels, centre=centre, behind_m=CURB_BACK_M,
                         full_m=full, none_m=none, scan=scan, first=whole,
-                        verges=verges, lanes=lanes)  # fmt: skip
+                        verges=verges, lanes=lanes, ends=ends)  # fmt: skip
         times = op.TIMES if scan is not None else 1
         more, less = _until_it_fits(whole, edges, disc, again, times, medians)
         if scan is not None and not between:

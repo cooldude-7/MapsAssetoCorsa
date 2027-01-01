@@ -109,17 +109,18 @@ def _spots(e: Edge, near: np.ndarray) -> list[Stretch]:
 
 def measure(
     pixels, whole: shapely.Geometry, centre, behind_m: float, signal: bool, scan=None,
-    verges=None, driveways: shapely.Geometry | None = None, lanes=None,
+    verges=None, driveways: shapely.Geometry | None = None, lanes=None, ends=None,
 ) -> Measured:
     """The outline of the pavement `whole` round an intersection against the photo and the
     laser's ground (`scan`, a `curb_scan.Patch`). `verges`: seen edges without a curb.
     `driveways`: their mouths, open as built, with the real street's dropped curb across.
-    `lanes`: the middle of the streets, where no curb is (`outline_photo.middles`)."""
+    `lanes`: the middle of the streets, where no curb is (`outline_photo.middles`).
+    `ends`: of the painted crosswalks (`walk_ends.of`)."""
     full, none = (FULL_M, NONE_M) if signal else SMALL_M
     centre = np.asarray(centre, float)
     points, off, spots = [np.zeros((0, 2))], [np.zeros(0)], []
     for e in read_edges(pixels, whole, centre, behind_m, full, none, scan, verges=verges,
-                        lanes=lanes):  # fmt: skip
+                        lanes=lanes, ends=ends):  # fmt: skip
         near = np.hypot(*(e.ring - centre).T) < full
         if driveways is not None:
             at = shapely.contains_xy(driveways, *e.ring.T)
@@ -298,7 +299,8 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
         whole = built(net, x.centre, NONE_M + 14.0)
         got = measure(pixels, whole, x.centre, CURB_BACK_M, signal, scan,
                       getattr(net, "verges", None), driveways,
-                      middles(streets, shapely.Point(x.centre).buffer(NONE_M)))  # fmt: skip
+                      middles(streets, shapely.Point(x.centre).buffer(NONE_M)),
+                      getattr(net, "walk_ends", None))  # fmt: skip
         metres.append(got.off[np.isfinite(got.off)])
         if signal and got.seen < SEEN_LEAST:
             unseen.append({**ctx.where(x.centre), "seen": round(got.seen, 2), "node": x.nodes[0]})
