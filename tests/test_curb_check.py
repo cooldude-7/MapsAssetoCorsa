@@ -410,3 +410,29 @@ def test_an_intersection_without_curbs_is_laid_on_its_real_edge_and_inspected():
                                 curb_scan.CurbScan(NoCurbs()))  # fmt: skip
         built = shapely.union_all([*carriage, join.fillets, *route]).difference(cut)
         assert hits(built.buffer(0.05).buffer(-0.05), kind) == []
+
+
+def test_a_curb_that_runs_on_across_a_lanes_mouth_is_no_wrong_corner():
+    """The street's curb goes straight on, lowered, where the corner into a lane turns off it."""
+    from driftmaps.geometry.outline_photo import ALONG_M, Edge
+    from driftmaps.mapcheck.photo_edge import _spots
+
+    x = np.arange(0.0, 30.0, ALONG_M)
+    n, no = len(x), np.zeros(len(x), bool)
+    turn = np.clip(x - 15.0, 0.0, None) ** 2 / 40.0  # (the built corner leaves the street)
+    ring = np.stack([x, turn], axis=1)
+    normal = np.tile([0.0, 1.0], (n, 1))
+
+    lane = shapely.box(10, -5, 30, 20)
+
+    def spots(seen, mouths=lane, grassy=no):
+        e = Edge(ring, normal, seen, np.zeros(n), no, grassy, None, np.ones(n))
+        return _spots(e, np.ones(n, bool), mouths)
+
+    runs_on = np.where(turn < 1.6, -turn, np.nan)
+    assert spots(runs_on) == []
+    assert len(spots(runs_on, mouths=None)) == len(spots(runs_on, shapely.box(0, 0, 5, 5))) == 1
+    assert len(spots(runs_on, grassy=turn > 0.5)) == 1  # the lawn was paved
+    # A real corner further in comes back to the built one.
+    back = -np.clip(1.6 - np.abs(x - 20.0) / 4.0, 0.0, None)
+    assert len(spots(back)) == 1

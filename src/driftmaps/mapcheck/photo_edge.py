@@ -48,6 +48,7 @@ GAP_M = 12.0
 STEADY_M = 0.5
 AGREED_M = 2.0
 MOUTH_M, MOUTH_BESIDE_M = 14.0, 4.0  # a driveway's first metres, and its corners
+MOUTH_CORNER_M, MOUTH_EVEN_M, MOUTH_LEAVES_M = 4.0, 0.12, 0.5
 ISLAND_SHARE = 0.75  # of a real island has to be built
 ISLAND_M2, ISLAND_MOST_M2 = 4.0, 900.0
 # A road goes on where the ground past its edge is as level and as dark as the road itself.
@@ -86,7 +87,23 @@ def runs(mask: np.ndarray) -> list[np.ndarray]:
     return [part for part in np.split(roll, cut) if mask[part[0]]]
 
 
-def _spots(e: Edge, near: np.ndarray) -> list[Stretch]:
+def _across_a_mouth(e: Edge, g: np.ndarray) -> bool:
+    """Whether the curb seen inside the road at the points `g` is a street's own one that runs
+    straight on as its corner begins to turn into a lane, and ends there: dropped, across the
+    lane's mouth. (Round a real corner it comes back to the built edge.)"""
+    q = e.ring[g] + e.normal[g] * e.seen[g][:, None]
+    q = q - q.mean(axis=0)
+    if e.grassy[g].any() or np.linalg.svd(q, compute_uv=False)[1] > MOUTH_EVEN_M * len(g) ** 0.5:
+        return False
+    for deep, other, beyond in ((g[0], g[-1], g[0] - 1), (g[-1], g[0], (g[-1] + 1) % len(e.seen))):
+        then = e.seen[beyond]
+        if e.seen[deep] < e.seen[other] - MOUTH_LEAVES_M and not then < e.seen[deep] + OFF_M:
+            return True
+    return False
+
+
+def _spots(e: Edge, near: np.ndarray, mouths: shapely.Geometry | None = None) -> list[Stretch]:
+    """`mouths`: where a lane's corners may be."""
     out = []
     for sign in (1.0, -1.0):
         with np.errstate(invalid="ignore"):
@@ -101,7 +118,11 @@ def _spots(e: Edge, near: np.ndarray) -> list[Stretch]:
             off = float(np.nanmedian(e.seen[g]))
             if length < RUN_M or (sign < 0 and length < CAR_M and off < -1.2):
                 continue
-            out.append(Stretch(e.ring[g[len(g) // 2]], off, length))
+            mid = e.ring[g[len(g) // 2]]
+            if sign < 0 and mouths is not None and shapely.contains_xy(mouths, *mid):
+                if np.isfinite(e.seen[g]).all() and _across_a_mouth(e, g):
+                    continue
+            out.append(Stretch(mid, off, length))
     # A clear edge that the reading could not follow so far off is no corner "not seen".
     if e.missed is not None:
         with np.errstate(invalid="ignore"):
@@ -128,6 +149,7 @@ def measure(
     full, none = (FULL_M, NONE_M) if signal else SMALL_M
     centre = np.asarray(centre, float)
     points, off, spots = [np.zeros((0, 2))], [np.zeros(0)], []
+    mouths = None if driveways is None else driveways.buffer(MOUTH_CORNER_M)
     for e in read_edges(pixels, whole, centre, behind_m, full, none, scan, verges=verges,
                         lanes=lanes, ends=ends, steep=steep, open_=open_):  # fmt: skip
         near = np.hypot(*(e.ring - centre).T) < full
@@ -141,7 +163,7 @@ def measure(
         e.seen = np.where(e.grassy & np.isnan(e.seen), GRASSY_M, e.seen)
         points.append(e.ring[near])
         off.append(e.seen[near])
-        spots += _spots(e, near)
+        spots += _spots(e, near, mouths)
     return Measured(np.concatenate(points), np.concatenate(off), spots)
 
 
