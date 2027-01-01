@@ -44,8 +44,9 @@ MOUTH_M, MOUTH_BESIDE_M = 14.0, 4.0  # a driveway's first metres, and its corner
 ISLAND_SHARE = 0.75  # of a real island has to be built
 ISLAND_M2, ISLAND_MOST_M2 = 4.0, 900.0
 # A road goes on where the ground past its edge is as level and as dark as the road itself.
-ON_M, ON_BARE_M, ON_LONG_M = 5.0, 2.6, 4.0
-ON_STEP_M, ON_STEEP, ON_LIGHT = 0.05, 0.05, 0.15
+ON_M, ON_BARE_M, ON_LONG_M = 5.0, 2.6, 6.0
+ON_STEP_M, ON_STEEP, ON_LIGHT, ON_PALE = 0.05, 0.05, 0.09, 1.2
+EDGE_M = 12.0  # of a free roam's box
 # What of a finished map a car drives on (a sidewalk across a road is no road).
 DRIVEN = r"^1ROAD_(c|net|dw|places|ground|apron|ap_net)|^1GRAVEL|^places_|^ground_"
 KINDS = ("signal", "all_way", "stop", "yield")
@@ -159,17 +160,20 @@ def goes_on(whole, paved, scan, centre, reach_m: float, pixels=None) -> list[Str
             step = h[:, 2:] - h[:, :-2]  # over half a metre, beside the slope of it all
             step -= np.clip(np.nanmedian(step, axis=1), -ON_STEEP, ON_STEEP)[:, None]
             road = np.nanmedian(light[:, inside], axis=1)
-            dark = np.abs(light[:, out_of] - road[:, None]) < ON_LIGHT
-            on = (np.abs(step) < ON_STEP_M).mean(axis=1) > 0.95
-        on &= dark.mean(axis=1) > 0.7
+            paler = light[:, out_of & (far < ON_BARE_M + 1.0)].mean(axis=1) - road
+            on = (np.abs(step) < ON_STEP_M).all(axis=1) & (np.abs(paler) < ON_LIGHT)
         # (a gap between two roads has the other one behind it)
         first = past[:, out_of & (far < ON_BARE_M)]
         on &= near & ~shapely.contains_xy(paved, *np.moveaxis(first, 2, 0)).any(axis=1)
         if pixels is not None and on.any():
-            px = np.asarray(pixels(past[on].reshape(-1, 2)), float)
-            leaf = (px[:, 3] - px[:, 0]) / (px[:, 3] + px[:, 0] + 1.0)
-            leaf = np.where(np.tile(out_of, on.sum()), leaf, np.nan)
-            on[np.flatnonzero(on)[np.nanmedian(leaf.reshape(on.sum(), -1), axis=1) > 0.12]] = False
+            px = np.asarray(pixels(past[on].reshape(-1, 2)), float).reshape(on.sum(), len(far), -1)
+            leaf = (px[..., 3] - px[..., 0]) / (px[..., 3] + px[..., 0] + 1.0)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                shine = [np.nanmedian(px[:, k, :3].mean(axis=2), axis=1)
+                         for k in (out_of & (far < ON_BARE_M + 1.0), inside)]  # fmt: skip
+                other = np.nanmedian(leaf[:, out_of], axis=1) > 0.12
+            on[np.flatnonzero(on)[other | (shine[0] > ON_PALE * shine[1])]] = False
         on = binary_closing(np.tile(on, 3), np.ones(5, bool))[n : 2 * n]
         for g in runs(on):
             if len(g) * ALONG_M >= ON_LONG_M:
@@ -182,6 +186,12 @@ def _driven(ctx: Ctx, at: np.ndarray) -> bool:
     """Whether the finished map has a road or a lot there (a lot is no part of the network)."""
     locator = getattr(ctx, "locator", None)
     return locator is not None and bool(len(locator(DRIVEN).hits(at[None])[0]))
+
+
+def _maps_end(ctx: Ctx, at: np.ndarray) -> bool:
+    """Whether a free roam's box ends there: every street is cut off at it."""
+    box = getattr(getattr(ctx.geo, "area", None), "network", None)
+    return box is not None and not box.contains(at[None], -EDGE_M)[0]
 
 
 def built(net, centre, reach_m: float) -> shapely.Geometry:
@@ -298,7 +308,7 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
             by = paved.intersection(shapely.Point(x.centre).buffer(full + 2 * ON_M))
             short += [{**ctx.where(s.at), "length": s.length, "node": x.nodes[0]}
                       for s in goes_on(whole, by, scan, x.centre, full, pixels)
-                      if not _driven(ctx, s.at)]  # fmt: skip
+                      if not _driven(ctx, s.at) and not _maps_end(ctx, s.at)]  # fmt: skip
         for s in got.spots:
             off.append({**ctx.where(s.at), "metres": round(s.off, 1), "length": s.length,
                         "node": x.nodes[0]})  # fmt: skip
