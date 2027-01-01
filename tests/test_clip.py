@@ -52,8 +52,9 @@ def test_an_outline_that_crosses_itself_does_not_stop_a_build():
               for n in ("intersection", "difference", "union", "union_all") if hasattr(o, n)]
     bow = shapely.Polygon([(0, 0), (10, 10), (10, 0), (0, 10)])  # (two triangles, 50 m2)
     box = shapely.box(-1, 2, 11, 8)
-    with pytest.raises(GEOSException):
-        bow.intersection(box)
+    if not hasattr(BaseGeometry.intersection, "sturdy"):  # (a build before this test does that)
+        with pytest.raises(GEOSException):
+            bow.intersection(box)
     try:
         sturdy_overlays()
         sturdy_overlays()  # (a second map)

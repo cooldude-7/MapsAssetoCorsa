@@ -358,6 +358,7 @@ def read_edges(
         move[far > none_m] = 0.0
         if missed is not None:
             missed[np.isfinite(seen)] = np.nan
+            missed[_behind_a_ramp(missed, seen, p)] = np.nan  # (a bank behind a lowered curb)
         out.append(Edge(p, normal, seen, np.clip(move, -reach, reach), soft & ~known, grassy,
                         missed, np.minimum(2.0 * near, 1.0)))  # fmt: skip
     return out
