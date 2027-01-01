@@ -78,6 +78,11 @@ MISSED = 0.4
 FREE_LONG_M = 5.0
 # A lowered curb, how far behind it the grass is, and the degrees a smooth curb turns in 1 m.
 RAMP_LONG_M, RAMP_FROM_M, RAMP_TURN = 8.0, 0.8, 30.0
+# A curb this clear right at the outline, for so long and with no other so far inside it; the road
+# that far inside is no brighter than elsewhere.
+FIRM, FIRM_LONG_M, FIRM_ALONE_M = 0.75, 4.0, 0.7
+FIRM_ROAD_M, FIRM_LIGHT = (2.0, 3.0), 1.15
+GRASS_LEAST = 1.05  # a lawn is that much brighter than most of the road, wherever it lies
 LOST_M, GRASS_AHEAD_M = 3.0, 0.9
 WALK_LIGHT, WALK_SEEN, WALK_WIDE_M = 1.3, 1.2, 0.75
 LANE_HALF_M, LANE_IN_M, LANE_LONG_M = (4.0, 5.0), (1.3, 3.5), 12.0
@@ -260,8 +265,9 @@ def read_edges(
             if there.sum() * ALONG_M < 8.0 and (sure > 0.0).sum() * ALONG_M < 8.0:
                 continue
             step = across[path] - (behind_m - CURB_TOP_M)
-            there &= ~_grass_before(scan, sample, asphalt, p, normal, step, wide=True)
-            grassy = _grassy(scan, sample, asphalt, p, normal)
+            firm = _firm(scan, asphalt, p, normal, curb, across, step, curb[near].max(axis=1))
+            there &= firm | ~_grass_before(scan, sample, asphalt, p, normal, step, wide=True)
+            grassy = _grassy(scan, sample, asphalt, p, normal) & ~firm
             grass, bare = _bare_sides(scan, sample, asphalt, p, normal, shut, there)
             with np.errstate(invalid="ignore"):  # (a wall behind the sidewalk is no curb)
                 there &= ~bare | (step - _between(grass) < SAME_M)
@@ -322,6 +328,23 @@ def read_edges(
         out.append(Edge(p, normal, seen, np.clip(move, -reach, reach), soft & ~known, grassy,
                         missed, np.minimum(2.0 * near, 1.0)))  # fmt: skip
     return out
+
+
+def _firm(scan, asphalt, p, normal, curb, across, step, here) -> np.ndarray:
+    """(N,) where a clear curb (`here`: how clear) stands right at the outline for a while and no
+    other one before it: dirt and leaves in the gutter, as bright and green as a lawn, do not
+    make it a garden's wall. The road begins again past them."""
+    other = curb[:, across < -FIRM_ALONE_M].max(axis=1)
+    road = p[:, None] - normal[:, None] * np.linspace(*FIRM_ROAD_M, 4)[None, :, None]
+    light = np.where(shapely.contains_xy(asphalt, road[..., 0], road[..., 1]),
+                     scan.lights(road), np.nan)  # fmt: skip
+    with np.errstate(invalid="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        light = _along(np.nan_to_num(np.nanmean(light, axis=1), nan=np.nanmedian(light)))
+        lawn = light > FIRM_LIGHT * np.nanmedian(light)
+        firm = (here > FIRM) & (np.abs(step) < SAME_M) & (other < CURB_SURE) & ~lawn
+    return binary_opening(np.tile(firm, 3), np.ones(int(FIRM_LONG_M / ALONG_M), bool))[
+        len(p) : 2 * len(p)]  # fmt: skip
 
 
 def _behind_a_ramp(grass: np.ndarray, seen: np.ndarray, p: np.ndarray) -> np.ndarray:
@@ -423,14 +446,17 @@ def _grass_before(scan, sample, asphalt, p, normal, step, wide=False) -> np.ndar
 
     with np.errstate(invalid="ignore"):
         ratio = level(scan.lights(at), int(AVERAGE_M / ALONG_M))
-        ratio /= level(np.where(on, scan.lights(road), np.nan), size)
-        out = ratio > GRASS_ALONE
+        beside = np.where(on, scan.lights(road), np.nan)
+        # (under a tree the road beside it is darker than it is, and its gutter looks bright)
+        bright = ratio > GRASS_LEAST * (np.nanmedian(beside) if np.isfinite(beside).any() else 0)
+        ratio /= level(beside, size)
+        out = (ratio > GRASS_ALONE) & bright
         if sample is not None:
             leaf = level(_green(sample(at.reshape(-1, 2))).reshape(at.shape[:2]),
                          int(AVERAGE_M / ALONG_M))  # fmt: skip
             # (a parking lane of new asphalt or a bus stop's concrete shines as bright, and has
             # its curb; the sidewalk behind a verge has the verge before and after it)
-            grass = (ratio > GRASS) & (leaf > GRASS_GREEN)
+            grass = (ratio > GRASS) & (leaf > GRASS_GREEN) & bright
             many = uniform_filter1d(grass.astype(float), int(BARE_LONG_M / ALONG_M), mode="wrap")
             out = grass | (out & (many > GRASS_NEAR))
         if wide:

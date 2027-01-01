@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from driftmaps.mapcheck import (
+    edge_swing,
     edges,
     intersections,
     lines,
@@ -57,6 +58,7 @@ CHECKS: dict[str, Check] = {
     "curbs": photo_edge.photo_edge,
     "streets": street_edge.street_edge,
     "widths": street_edge.street_width,
+    "swings": edge_swing.edge_swing,
     "gaps": street_edge.street_gap,
     "lines": lines.lines,
     "in_buildings": placement.in_buildings,
