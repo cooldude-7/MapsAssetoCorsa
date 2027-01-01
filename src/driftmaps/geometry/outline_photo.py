@@ -105,10 +105,11 @@ class Edge:
 
     @property
     def wrong(self) -> float:
-        """Metres off, over the length of the ring (m2), beyond what is noise."""
-        off = np.nan_to_num(self.seen)
+        """Metres off, over the length of the ring (m2), beyond what is noise. Where nothing is
+        seen, as far as it would have to move between its neighbours: not seeing it is no fit."""
+        off = np.where(np.isfinite(self.seen), self.seen, self.move)
         if self.missed is not None:
-            off = np.where(np.isfinite(self.seen), off, np.nan_to_num(self.missed))
+            off = np.where(np.isfinite(self.seen) | np.isnan(self.missed), off, self.missed)
         off = np.clip(np.abs(off) - WRONG_M[0], 0.0, WRONG_M[1])
         return float((off * self.near).sum()) * ALONG_M
 
