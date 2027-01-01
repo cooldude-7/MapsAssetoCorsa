@@ -138,6 +138,24 @@ def test_a_street_between_ditches_ends_at_the_grass():
     assert np.array_equal(a.left, b.left, equal_nan=True)
 
 
+def test_a_street_ends_before_a_ditch_lined_with_stone():
+    """The stones are as grey as the asphalt, and the grass begins only behind the ditch."""
+    ground = lambda x, z: -0.35 * np.exp(-(((np.abs(x) - 5.0) / 0.8) ** 2))  # noqa: E731
+    lawn = lambda x, z: np.abs(x) > 6.0  # noqa: E731
+    light = lambda x, z: np.where(lawn(x, z), 1.6 * DARK, DARK)  # noqa: E731
+    green = lambda q: np.where(lawn(*q.T), 0.3, 0.05)  # noqa: E731
+    p, left, want = along()
+    scan = curb_scan.CurbScan(Reader(ground, light))
+    got = street_curbs.read_curbs(scan, p, left, want + 2.0, want + 2.0, green, lawns=True)
+    for side in (got.left, got.right):
+        assert np.isfinite(side).mean() > 0.7
+        assert 3.2 < np.nanmedian(side) - street_curbs.FACE_M < 4.4
+    # Without the ditch the same grey ground is a wide street's asphalt.
+    flat = curb_scan.CurbScan(Reader(lambda x, z: 0.0 * x, light))
+    got = street_curbs.read_curbs(flat, p, left, want + 2.0, want + 2.0, green, lawns=True)
+    assert abs(np.nanmedian(got.left) - street_curbs.FACE_M - 6.0) < 0.2
+
+
 def test_the_islands_that_stand_and_no_other():
     def height(x, z):
         median = (np.abs(x) < 0.9) & (z > 5) & (z < 25)

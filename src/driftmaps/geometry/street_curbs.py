@@ -57,6 +57,7 @@ LAWN_ALONE = (1.15, 1.35)  # ... without the photo saying the same: new asphalt 
 LAWN_LUSH, GRASS_LUSH = (0.08, 0.2), 0.24
 LAWN_ROAD_M = 12.0
 LAWN_M = (2.2, 7.0)  # a street's edge is this far from its line
+DITCH_FALL_M, DITCH_BEFORE_M = 0.10, 0.6  # no road falls so much over half a metre
 LAWN_BESIDE_M = 0.9  # looked at on either side of the edge
 LAWN_SURE = 0.42
 STRIPE_M = 0.6
@@ -179,6 +180,23 @@ def read_lawn(
     path = best_path(np.concatenate([edge, edge[::-1]]))[:n]
     seen = binary_opening(edge[np.arange(n), path] > LAWN_SURE, np.ones(int(RUN_M / ROW_M), bool))
     return np.where(seen, off[path], np.nan)
+
+
+def before_a_ditch(patch: Patch, p: np.ndarray, normal: np.ndarray, lawn: np.ndarray) -> np.ndarray:
+    """`lawn` (N,), a road's edge along `normal` from `p`, no farther out than where the ground
+    falls into a ditch: the stones in it are as grey as asphalt, and the grass begins behind."""
+    off = np.arange(LEAST_M, LAWN_M[1] + 0.01, ACROSS_M)
+    fall = -steps(patch.heights, p, normal, off, _average)
+    with np.errstate(invalid="ignore"):
+        before = np.where(off[None] < (lawn - DITCH_BEFORE_M)[:, None], fall, 0.0)
+    deep = before.max(axis=1) > DITCH_FALL_M
+    deep = binary_opening(deep, np.ones(int(RUN_M / ROW_M), bool))
+    half = before >= 0.5 * before.max(axis=1, keepdims=True)
+    # (from its steepest place back towards the road, as long as it falls half as steeply)
+    upto = np.arange(len(off))[None] <= before.argmax(axis=1)[:, None]
+    flat = np.where(upto & ~half, np.arange(len(off))[None], -1).max(axis=1)
+    edge = off[np.minimum(flat + 1, len(off) - 1)]
+    return np.where(deep, np.minimum(edge, lawn), lawn)
 
 
 def read_pale(patch: Patch, p: np.ndarray, normal: np.ndarray) -> np.ndarray:
@@ -420,8 +438,9 @@ def read_curbs(scan: CurbScan, p: np.ndarray, left: np.ndarray, want_l: np.ndarr
             out.left[a:b] = read_side(patch, p[c], left[c], want_l[c], green)[keep]
             out.right[a:b] = read_side(patch, p[c], -left[c], want_r[c], green)[keep]
             if lawns:
-                lawn.left[a:b] = read_lawn(patch, p[c], left[c], green)[keep]
-                lawn.right[a:b] = read_lawn(patch, p[c], -left[c], green)[keep]
+                for side, way in ((lawn.left, left[c]), (lawn.right, -left[c])):
+                    got = read_lawn(patch, p[c], way, green)
+                    side[a:b] = before_a_ditch(patch, p[c], way, got)[keep]
                 pale.left[a:b] = read_pale(patch, p[c], left[c])[keep]
                 pale.right[a:b] = read_pale(patch, p[c], -left[c])[keep]
         if b == n:
