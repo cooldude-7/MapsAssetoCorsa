@@ -47,7 +47,7 @@ from scipy.spatial import cKDTree
 
 from driftmaps.geo.aerial import AerialError
 from driftmaps.geometry import lanes as lanes_mod
-from driftmaps.geometry import median_photo, street_curbs
+from driftmaps.geometry import median_photo, small_lines, street_curbs
 from driftmaps.geometry.curb_line import (
     STREET_STEP_M,
     UNSEEN,
@@ -91,6 +91,7 @@ AGAIN_M = 0.8  # the road swings beside the map's line by more: its lines are re
 SIDES_END_M = 3.0  # a street's ends stay where the next one goes on
 SURE_EASE_M = 16.0  # from what stays as it is (a bridge) to the curbs of the laser scan
 # By the laser scan's curbs alone:
+SEEN_ROLE = "seen centre"  # a small street's centre line, whatever else the photo says of it
 SMALL_CLASSES = frozenset({"residential", "living_street", "service"})
 SMALL_SEEN_M = 6.0
 BAY_M = 16.0  # a street that is wider for less than this has an entrance there
@@ -1560,7 +1561,13 @@ def merge_lines(rule: Sequence[PaintLine], fit: RoadFit | None) -> list[PaintLin
     seg = fit.use[:-1] & fit.use[1:]
     rule = _eased(rule, fit)
     out = [PaintLine(p.colour, p.offset, p.width, p.keep & ~seg, p.role) for p in rule]
-    out += [PaintLine(p.colour, p.offset, p.width, p.keep & seg, p.role) for p in fit.lines]
+    out += [PaintLine(p.colour, p.offset, p.width, p.keep & seg, p.role) for p in fit.lines
+            if p.role != SEEN_ROLE]  # fmt: skip
+    for p in fit.lines:  # a small street's own line: seen by itself, instead of the rule's
+        if p.role == SEEN_ROLE and p.keep.any():
+            out = [PaintLine(q.colour, q.offset, q.width, q.keep & (~p.keep | (
+                q.colour != "yellow")), q.role) for q in out]  # fmt: skip
+            out.append(PaintLine(p.colour, p.offset, p.width, p.keep.copy(), "centre"))
     for p in out:
         p.keep = np.asarray(p.keep, bool)
     out += _edge_lines(out, fit)
@@ -2143,8 +2150,27 @@ class PhotoRoads:
         self._lay_curbs(read, s, xz, left, half, yes, lawns=True)
         if min(read.curb_left.sum(), read.curb_right.sum()) * 0.5 < SMALL_SEEN_M:
             return None
-        return fit_road(read, s, half, curbed=yes, oneway=no, clear=yes,
-                        highway=["residential"] * len(s))  # fmt: skip
+        fit = fit_road(read, s, half, curbed=yes, oneway=no, clear=yes,
+                       highway=["residential"] * len(s))  # fmt: skip
+        if fit is not None:
+            self._small_centre(fit, s, xz, left)
+        return fit
+
+    def _small_centre(self, fit: RoadFit, s, xz, left) -> None:
+        """Its yellow centre line where one is seen; else it has none (`small_lines`)."""
+        rows = np.arange(s[0], s[-1] + 1e-6, small_lines.ROW_M)
+        mid = xz + left * fit.shift[:, None]
+        p, n = (np.stack([np.interp(rows, s, v[:, k]) for k in (0, 1)], axis=1)
+                for v in (mid, left))  # fmt: skip
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+        at = (p[:, None] + n[:, None] * small_lines.ACROSS[None, :, None]).reshape(-1, 2)
+        light = street_curbs.lights_along(self.scan, p, at.reshape(len(p), -1, 2))
+        rgb = self.pixels(at)[:, :3].reshape(len(p), -1, 3)
+        off, on = small_lines.centre_line(light, rgb)
+        if on.any():
+            keep = np.interp(0.5 * (s[:-1] + s[1:]), rows, on) > 0.5
+            fit.lines.append(PaintLine("yellow", np.interp(s, rows, off), 0.12, keep, SEEN_ROLE))
+            self.stats["small_lines_km"] += float(on.sum()) * small_lines.ROW_M / 1000.0
 
     def _other_road(self, xz, left, move, here) -> bool:
         """Whether another mapped road runs where this one's line would move to."""

@@ -200,6 +200,28 @@ def beside(line: np.ndarray) -> shapely.Geometry:
     return shapely.LineString(line).simplify(0.5).buffer(SIDE_M, quad_segs=2)
 
 
+def lights_along(scan: CurbScan, p: np.ndarray, at: np.ndarray) -> np.ndarray:
+    """(N, K) the laser's light at the places `at` (N, K, 2) across a street's line `p` (N, 2);
+    NaN where nothing was scanned. In pieces: a square round a whole route fills the memory."""
+    out = np.full(at.shape[:2], np.nan)
+    if not len(p):
+        return out
+    way = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))])
+    piece = (way // PIECE_M).astype(int)
+    reach = float(np.hypot(*(at - p[:, None]).reshape(-1, 2).T).max()) + 1.0
+    for k in np.unique(piece):
+        rows = np.flatnonzero(piece == k)
+        a, size = rows[0], len(rows)
+        q = at[a : a + size].reshape(-1, 2)
+        lo, hi = q.min(axis=0), q.max(axis=0)
+        near = shapely.LineString(p[rows]) if size > 1 else shapely.Point(p[a])
+        patch = scan.patch(0.5 * (lo + hi), 0.5 * float((hi - lo).max()) + 1.0,
+                           near.buffer(reach, quad_segs=2))  # fmt: skip
+        if patch is not None:
+            out[a : a + size] = patch.lights(q).reshape(-1, at.shape[1])
+    return out
+
+
 def on_asphalt(scan: CurbScan, p: np.ndarray, left: np.ndarray, half: np.ndarray,
                off: np.ndarray, green: Green | None = None) -> np.ndarray:  # fmt: skip
     """The share (N, K) of a street's width 2 * `half` that is no lawn, were it `off[k]` metres
@@ -207,12 +229,7 @@ def on_asphalt(scan: CurbScan, p: np.ndarray, left: np.ndarray, half: np.ndarray
     reach = float(np.abs(off).max() + half.max())
     fine = np.arange(-reach, reach + 0.25, 0.5)
     at = p[:, None] + left[:, None] * fine[None, :, None]
-    line = shapely.LineString(p).buffer(reach + 1.0)
-    lo, hi = p.min(axis=0), p.max(axis=0)
-    patch = scan.patch(0.5 * (lo + hi), 0.5 * float((hi - lo).max()) + reach + 1.0, line)
-    if patch is None:
-        return np.full((len(p), len(off)), np.nan)
-    light = patch.lights(at)
+    light = lights_along(scan, p, at)
     know = np.isfinite(light)
     leaf = np.zeros(light.shape)
     if green is not None:

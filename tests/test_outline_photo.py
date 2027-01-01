@@ -183,11 +183,15 @@ def test_grass_behind_a_lowered_curb_is_not_the_edge_of_the_road():
     from driftmaps.geometry.outline_photo import ALONG_M, _behind_a_ramp
 
     n = int(100 / ALONG_M)
+    a = np.arange(n) * 2 * np.pi / n
+    p = 100.0 / (2 * np.pi) * np.stack([np.cos(a), np.sin(a)], axis=1)
     for long, ramp in ((4.0, True), (12.0, False)):
         here = np.arange(n) * ALONG_M < long  # (it wraps round the ring's start)
         here = np.roll(here, -4)
         seen = np.where(here, 2.0, 0.05)
         seen[np.roll(here, 6) & ~here] = np.nan
-        assert (_behind_a_ramp(np.where(here, seen, np.nan), seen) == (here & ramp)).all()
+        assert (_behind_a_ramp(np.where(here, seen, np.nan), seen, p) == (here & ramp)).all()
+        bent = p * np.where(here, 0.88, 1.0)[:, None]  # a dent of 2 m: the grass is right
+        assert not _behind_a_ramp(np.where(here, seen, np.nan), seen, bent).any()
     off = np.where(here, 2.0, 1.4)  # the curb beside it is off as well
-    assert not _behind_a_ramp(np.where(here, off, np.nan), off).any()
+    assert not _behind_a_ramp(np.where(here, off, np.nan), off, p).any()
