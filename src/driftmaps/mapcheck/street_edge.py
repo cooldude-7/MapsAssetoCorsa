@@ -307,6 +307,8 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
 def street_gap(ctx: Ctx) -> dict[str, list[dict]]:
     """Streets and lanes that are not paved in their own middle for a few metres."""
     net = ctx.net
+    if net is None or not net.side_roads:
+        return {}
     parts = [*_road(net), *(shapely.get_parts(net.polygons["islands"])
                             if net.polygons.get("islands") is not None else ())]  # fmt: skip
     parts = np.array([p for p in parts if not p.is_empty], object)

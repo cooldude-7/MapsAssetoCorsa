@@ -634,7 +634,8 @@ def test_a_sign_on_a_driveway_moves_beside_it():
     from driftmaps.build import _off_driveways
     from driftmaps.geometry.network import PlannedItem
 
-    net = SimpleNamespace(driveways=[SimpleNamespace(polygon=shapely.box(0, 4, 3, 15))],
+    net = SimpleNamespace(driveways=[SimpleNamespace(polygon=shapely.box(0, 4, 3, 15),
+                                                     source="osm")],
                           urban_base=shapely.box(-50, -4, 50, 4), polygons={})  # fmt: skip
     signs = [PlannedItem("sign:stop", (2.5, 5.5), (1.0, 0.0)),
              PlannedItem("sign:stop", (9.0, 5.5), (1.0, 0.0))]  # fmt: skip
@@ -651,7 +652,8 @@ def test_the_street_names_stay_on_the_post_of_a_stop_sign_that_moves():
     from driftmaps.geometry.network import PlannedItem
 
     # Driveways side by side: no free place along the road, so a little away from it.
-    net = SimpleNamespace(driveways=[SimpleNamespace(polygon=shapely.box(-20, 4, 20, 6))],
+    net = SimpleNamespace(driveways=[SimpleNamespace(polygon=shapely.box(-20, 4, 20, 6),
+                                                     source="osm")],
                           urban_base=shapely.box(-50, -4, 50, 4), polygons={})  # fmt: skip
     signs = [PlannedItem("sign:street_name", (2.5, 5.5), (0.0, 1.0)),
              PlannedItem("sign:stop", (2.5, 5.5), (1.0, 0.0))]  # fmt: skip
