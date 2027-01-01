@@ -92,6 +92,7 @@ WALL_TALL_M, WALL_RISES_M = 0.16, 0.015
 # A line along the road: its distance from the edge, how far beside it the ground is darker again,
 # by how much, and over what length.
 LINE_WITHIN_M, LINE_SIDE_M, LINE_LIGHT, LINE_LONG_M, LINE_STEP_M = 2.5, 0.45, 1.1, 4.0, 0.15
+LINE_JUMP_M, LINE_ON_M = 0.4, 8.0
 LANE_HALF_M, LANE_IN_M, LANE_LONG_M = (4.0, 5.0), (1.3, 3.5), 12.0
 OPEN_LANE_M = 1.5
 OPEN_M = 9.0  # an edge with more road this close behind it is a median's
@@ -563,8 +564,20 @@ def _before_a_line(scan, p, normal, edge) -> np.ndarray:
         beside = np.maximum(light[:, : -2 * k], light[:, 2 * k :])
         line = light[:, k:-k] > LINE_LIGHT * beside
     beyond = (off[k:-k] > 0.3) & (off[k:-k] < LINE_WITHIN_M)
-    long = binary_opening((line & beyond).any(axis=1), np.ones(size, bool))
-    return np.isfinite(edge) & long
+    long = np.isfinite(edge) & binary_opening((line & beyond).any(axis=1), np.ones(size, bool))
+    # (the same edge goes on a little past where the line can be told from what lies beside it)
+    with np.errstate(invalid="ignore"):
+        same = np.abs(np.diff(edge)) < LINE_JUMP_M
+    for way in (1, -1):
+        left = np.zeros(len(edge), int)
+        for k in range(len(edge))[::way]:
+            back = k - way
+            if long[k]:
+                left[k] = int(LINE_ON_M / ALONG_M)
+            elif 0 <= back < len(edge) and left[back] > 0 and same[min(k, back)]:
+                left[k] = left[back] - 1
+        long = long | (left > 0)
+    return long
 
 
 def _nearer_asphalt(scan, sample, p, normal, edge) -> np.ndarray:

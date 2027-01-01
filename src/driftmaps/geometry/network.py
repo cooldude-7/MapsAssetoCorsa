@@ -71,6 +71,7 @@ from driftmaps.geo.attributes import (
     surface_class,
 )
 from driftmaps.geometry import (
+    corner_fix,
     curb_scan,
     edge_swings,
     elbow,
@@ -3339,6 +3340,10 @@ def _until_it_fits(
         if best[0] < op.BETTER_M2:
             break
     _, now, more, less, moves = best
+    if times > 1:  # (with a scan)
+        right = corner_fix.put_right(now, read)
+        if right is not now:
+            now, moves = _clean(right), 2
     core = disc.buffer(-3.0)  # (at the disc's rim the roads are cut off)
     spurs, dents = op.notches(_road_and_islands(now, medians, disc))
     spurs, dents = ([p.buffer(0.02) for p in g if core.contains(p)] for g in (spurs, dents))
