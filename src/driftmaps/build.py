@@ -2818,12 +2818,14 @@ def _house_drives(sc: _Scenery, geo: TrackGeometry, aerial, canopy: CanopyFn | N
         streets += [(np.asarray(sr.xz, np.float64), float(np.median(sr.model.half_width)))
                     for sr in sc.network.side_roads if len(sr.xz) >= 2]  # fmt: skip
 
+    scan = sc.network.curbs if sc.network is not None else None
+
     def drives(buildings: Sequence[Building]) -> dict:
         fronts = [b.front_normal if b.town and b.category in ("house", "townhouse") else None
                   for b in buildings]  # fmt: skip
         try:
             return dict(find_drives([b.ring for b in buildings], fronts, streets, aerial.sample,
-                                    canopy=canopy))  # fmt: skip
+                                    canopy=canopy, scan=scan))  # fmt: skip
         except _DATA_ERRORS as e:
             warnings.warn(f"no driveways from the aerial photo ({_short(e)})", stacklevel=2)
             return {}
@@ -3664,7 +3666,7 @@ def _open_ground(geo, terrain, ground, aerial, corridor, options, sc) -> OpenGro
         walks=walk_area(bands, route_walks(m, geo.section, masks)),
         fronts=shapely.union_all(fronts) if fronts else None, corridor=corridor,
         buildings=[h for h in houses if h is not None and not h.is_empty], taken=taken,
-        aerial=aerial,
+        aerial=aerial, lawn_walks=net.lawn_walks if net is not None else (),
     ))  # fmt: skip
 
 

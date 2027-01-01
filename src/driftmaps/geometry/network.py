@@ -988,6 +988,8 @@ class RoadNetwork:
     # cuts once the driveways are known; the build adds them to the KN5 last).
     urban_bands: dict[str, shapely.Geometry] = field(default_factory=dict, repr=False)
     urban_base: shapely.Geometry = field(default_factory=shapely.Polygon, repr=False)
+    # The surveyed sidewalks along the streets without curbs (AC XZ; `_lawn_walks`).
+    lawn_walks: list[np.ndarray] = field(default_factory=list, repr=False)
     route_cut: shapely.Geometry = field(default_factory=shapely.Polygon)  # curb and grass over it
     # What the map check measures the curbs with: the photo and the laser scan of the build.
     photo_pixels: Callable | None = field(default=None, repr=False)
@@ -2026,6 +2028,7 @@ def build_network(
         fill = [p for p in fill if p.distance(curbed) > 1.0]
     shoulder_all = _union([shoulder_all, *fill])
 
+    net.lawn_walks = _lawn_walks(sides, walks)
     # ---- The urban section around curbed roads (geometry.streetscape) ---------------------
     bands, urban_base = _urban_section(
         sides, carriage, junctions, model, route_useg, near, hidden_seg, asphalt_q,
@@ -3564,6 +3567,26 @@ def _beside_strip(sr, sign: float, a: int, b: int, reach: np.ndarray) -> shapely
     inner = sr.xz[a : b + 1]
     outer = inner + sr.model.left[a : b + 1][:, [0, 2]] * sign * reach[a : b + 1, None]
     return shapely.make_valid(shapely.Polygon(np.concatenate([inner, outer[::-1]])))
+
+
+LAWN_WALK_M = 10.0  # a street's sidewalk lies at most this far from its asphalt
+
+
+def _lawn_walks(sides: Sequence[SideRoad], walks) -> list[np.ndarray]:
+    """The surveyed sidewalks (AC XZ) along the streets without curbs: these have no urban
+    section, so their sidewalk lies on the ground like any path (`geometry.open_ground`)."""
+    beside = _union([
+        shapely.LineString(sr.xz).buffer(float(sr.model.half_width.max()) + LAWN_WALK_M)
+        for sr in sides if sr.fit is not None and sr.fit.no_curb and len(sr.xz) > 1
+    ])  # fmt: skip
+    if not walks or beside.is_empty:
+        return []
+    out = []
+    for ln in walks.concrete.lines:
+        part = shapely.LineString(ln).intersection(beside)
+        out += [shapely.get_coordinates(p) for p in shapely.get_parts(part)
+                if p.geom_type == "LineString" and p.length > 3.0]  # fmt: skip
+    return out
 
 
 NO_WALK_LEAST_M = 40.0

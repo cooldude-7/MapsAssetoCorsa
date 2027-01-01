@@ -30,6 +30,10 @@ SIDE_M = 1.2  # a driveway may lie this far beside the house
 STREET_M = 32.0  # wall to the street's edge, at most
 NEAR_M = 2.5  # and at least
 PAVED = 0.10  # `greenness` below this: asphalt, concrete, pavers, cars
+# The laser scan's light: a lawn 0.8 to 0.95, concrete 0.65 to 0.8, asphalt 0.2 to 0.6.
+LAWN_LIGHT, ASPHALT_LIGHT = 0.79, 0.62
+PALE = 0.06  # as bright but less green than this: new concrete
+SOME_GREEN = 0.25  # greener is grass or a hedge, however dark
 STRIP = 0.72  # share of a column that is paved, for a driveway
 CLEAR = 0.78  # so much of the best `MIN_W_M`: a driveway, though cars or shadows cut it up
 ROW_M = 16.0  # a longer front is a row of homes, each with its own driveway or none
@@ -166,6 +170,37 @@ def _strips(look: _Look, green: np.ndarray
     return out, float(mean[i]), spot
 
 
+def _lit(looks: Sequence[_Look], scan) -> np.ndarray:
+    """(N,) how brightly the laser scan shows the points of `looks`; NaN where a car stands,
+    -1 where there is no scan."""
+    of: dict[int, list[int]] = {}
+    for i, q in enumerate(looks):
+        of.setdefault(q.house, []).append(i)
+    out = [np.full(q.pts.shape[:2], -1.0) for q in looks]
+    places = []
+    for mine in of.values():
+        xy = np.concatenate([looks[i].pts.reshape(-1, 2) for i in mine])
+        lo, hi = xy.min(axis=0), xy.max(axis=0)
+        places.append((0.5 * (lo + hi), 0.5 * float((hi - lo).max()) + 1.0))
+    for mine, patch in zip(of.values(), scan.patches(places), strict=True):
+        if patch is None:
+            continue
+        for i in mine:
+            pts = looks[i].pts
+            out[i] = np.asarray(patch.lights(pts.reshape(-1, 2)), float).reshape(pts.shape[:2])
+    return np.concatenate([q.ravel() for q in out])
+
+
+def _by_the_light(green: np.ndarray, light: np.ndarray) -> np.ndarray:
+    """`greenness` (N,) put right by the scan's `light`: dark asphalt is often a little green in
+    the photo, and a worn lawn in early spring hardly is. What stands on it is not known."""
+    with np.errstate(invalid="ignore"):
+        some = green < SOME_GREEN
+        out = np.where((light >= 0.0) & (light < ASPHALT_LIGHT) & some, 0.0, green)
+        out = np.where((light > LAWN_LIGHT) & (green > PALE), np.maximum(out, 2.0 * PAVED), out)
+        return np.where(np.isnan(light) & (green >= PAVED) & some, np.nan, out)
+
+
 def find_drives(
     rings: Sequence[np.ndarray],
     fronts: Sequence[np.ndarray | None],
@@ -173,11 +208,13 @@ def find_drives(
     photo: PhotoFn,
     walls: Sequence[np.ndarray] | None = None,
     canopy: Callable[[np.ndarray], np.ndarray] | None = None,
+    scan=None,
 ) -> Mapping[int, Drives]:
     """The driveways of the houses `rings` (outlines in XZ) by index. `fronts`: the way each
     faces by the map (None: leave it out); `streets`: (centre line XZ, half width) of every
     built one; `walls`: outlines of all buildings, the houses first, in the same order;
-    `canopy`: the lidar's height above the ground at XZ points, for the trees over them."""
+    `canopy`: the lidar's height above the ground at XZ points, for the trees over them;
+    `scan`: a `curb_scan.CurbScan`, whose light tells asphalt from worn lawn."""
     streets = [q for q in streets if len(q[0]) > 1]
     if not streets:
         return {}
@@ -199,6 +236,8 @@ def find_drives(
         return {}
     at = np.concatenate([q.pts.reshape(-1, 2) for q in looks])
     green = greenness(photo(at))
+    if scan is not None:
+        green = _by_the_light(green, _lit(looks, scan))
     clear = green
     if canopy is not None:
         away = np.concatenate([

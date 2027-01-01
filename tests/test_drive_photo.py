@@ -64,6 +64,32 @@ def test_a_corner_house_may_have_its_driveway_on_the_other_street():
     assert _find(photo, streets=(STREET, side), walls=walls)[0].strips == ()
 
 
+def test_the_laser_tells_a_driveway_from_a_worn_lawn():
+    drive = shapely.box(2.0, -9.0, 5.0, 1.0)
+    car = shapely.box(2.5, -6.0, 4.5, -3.2)
+
+    def spring(xz):  # the lawn is hardly green, the old asphalt not quite grey
+        on = shapely.contains_xy(drive, xz[:, 0], xz[:, 1])
+        return np.where(on[:, None], [100.0, 100, 100, 125], [100.0, 98, 90, 120])
+
+    def lights(xz):
+        on = shapely.contains_xy(drive, xz[:, 0], xz[:, 1])
+        under = shapely.contains_xy(car, xz[:, 0], xz[:, 1])
+        return np.where(under, np.nan, np.where(on, 0.4, 0.9))
+
+    def found(scan):
+        return find_drives([_ring(HOUSE)], [SOUTH], (STREET,), spring, scan=scan).get(0)
+
+    scan = SimpleNamespace(patches=lambda places: [SimpleNamespace(lights=lights)] * len(places))
+    mid, width = found(scan).spot(np.zeros(2), np.array([1.0, 0.0]), -6.0, 6.0)
+    assert mid == pytest.approx(3.5, abs=0.4) and width == pytest.approx(3.0, abs=0.9)
+    wrong = found(None).strips  # the photo alone takes the whole lawn for it
+    assert sum(b - a for a, b in wrong) > 8.0
+    # Without a scan there the photo decides, as before.
+    none = SimpleNamespace(patches=lambda places: [None] * len(places))
+    assert found(none).strips == wrong
+
+
 def test_without_a_photo_or_a_street_nothing_is_said():
     assert not _find(lambda xz: np.full((len(xz), 4), np.nan))
     assert not _find(_photo(), streets=())

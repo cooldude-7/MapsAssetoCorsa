@@ -64,6 +64,7 @@ FRONT_M = 11.0  # a shop front's pavement reaches at most this far behind the wa
 END_REACH_M = 5.0  # a path's end this near a sidewalk reaches it
 TWIN_M = 2.2  # a path this close beside a built pavement ...
 WALK_TWIN_M = 7.0  # ... or a mapped sidewalk this close to a built one is the same one
+SAME_WALK_M = 4.0  # a surveyed sidewalk this close to a mapped one is the same one
 TWIN_RUN_M = 9.0
 SHIFT_MAX_M = 3.0  # a path moves at most this far onto the photo's
 LOD_M = 380.0
@@ -99,6 +100,7 @@ class GroundContext:
     route_xz: np.ndarray
     paved: shapely.Geometry  # roads with their curbs, boulevards and sidewalks
     walks: shapely.Geometry | None = None  # the built sidewalks and paths beside the roads
+    lawn_walks: Sequence[np.ndarray] = ()  # surveyed, along streets without curbs (AC XZ)
     fronts: shapely.Geometry | None = None  # paved boulevards (`paved_front`)
     corridor: shapely.Geometry | None = None  # where a car can get
     buildings: Sequence[shapely.Geometry] = ()
@@ -306,8 +308,11 @@ def without_twins(ln: np.ndarray, built, near_m: float, run_m: float = TWIN_RUN_
             for a, b in _runs(keep) if s[b - 1] - s[a] > 3.0]  # fmt: skip
 
 
-def reach_ends(ln: np.ndarray, built, reach_m: float = END_REACH_M) -> np.ndarray:
-    """The line with its ends led onto `built` where they stop just short of it."""
+def reach_ends(
+    ln: np.ndarray, built, reach_m: float = END_REACH_M, ahead: bool = False
+) -> np.ndarray:
+    """The line with its ends led onto `built` where they stop just short of it (`ahead`: only
+    where the line heads there, not sideways from a sidewalk beside the road)."""
     if built is None or built.is_empty:
         return ln
     out = [np.asarray(ln, float)]
@@ -316,6 +321,12 @@ def reach_ends(ln: np.ndarray, built, reach_m: float = END_REACH_M) -> np.ndarra
         d = built.distance(p)
         if 0.0 < d <= reach_m:
             q = np.asarray(shapely.ops.nearest_points(built, p)[0].coords[0])
+            if ahead:
+                line = shapely.LineString(ln if e else ln[::-1])
+                back = line.interpolate(max(line.length - 2.0, 0.0))
+                on = np.asarray(ln[e]) - np.asarray(back.coords[0])
+                if (q - ln[e]) @ on < 0.5 * d * float(np.hypot(*on)):
+                    continue
             q = q + (q - ln[e]) / max(d, 1e-9) * 0.3
             out.insert(0, q[None]) if e == 0 else out.append(q[None])
     return np.concatenate(out)
@@ -473,6 +484,13 @@ class _Planner:
             if line.length < 1.0 or not self.near.intersects(line):
                 continue
             near.append((p, xz))
+        # Along streets without curbs the surveyed sidewalks, not the map's rougher ones.
+        lawn = [np.asarray(xz, float) for xz in self.ctx.lawn_walks if len(xz) > 1]
+        beside = _union([shapely.LineString(xz) for xz in lawn])
+        near = [(p, q) for p, xz in near for q in (
+            without_twins(xz, beside, SAME_WALK_M) if p.kind == "walk" else [xz])]  # fmt: skip
+        near += [(OpenPath(0, "walk", np.zeros((0, 2)), {}), xz) for xz in lawn
+                 if self.near.intersects(shapely.LineString(xz))]  # fmt: skip
         if not near:
             return
         lines = _Lines([p for p, _ in near], [x for _, x in near])
@@ -510,12 +528,13 @@ class _Planner:
                 parts = [q for a in parts for q in without_twins(a, walks, WALK_TWIN_M)]
             elif p.tags.get("highway") == "footway":  # most likely the sidewalk, untagged
                 parts = [q for a in parts for q in without_twins(a, walks, 5.0, 14.0)]
-            parts = [q for a in parts for q in without_twins(a, self.built, TWIN_M)]
+            if p.id:  # (a surveyed sidewalk does lie this close to its road)
+                parts = [q for a in parts for q in without_twins(a, self.built, TWIN_M)]
             if not parts:
                 self.out.skipped[f"{p.kind}:beside_a_road"] += 1
                 continue
             for q in parts:
-                q = reach_ends(q, self.built)
+                q = reach_ends(q, self.built, ahead=p.kind == "walk")
                 ln = shapely.LineString(q)
                 body = ln.buffer(w / 2, cap_style="flat", quad_segs=4)
                 body = body.union(shapely.Point(q[0]).buffer(w / 2, quad_segs=4)).union(

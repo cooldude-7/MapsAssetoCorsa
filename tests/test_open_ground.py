@@ -170,6 +170,21 @@ def test_a_sidewalk_the_road_already_has_is_not_built_twice():
     assert b.skipped["walk:beside_a_road"] == 1 and b.skipped["path:beside_a_road"] == 1
 
 
+def test_a_street_without_curbs_keeps_its_sidewalk():
+    walk = np.array([[-60.0, 8.0], [60.0, 8.0]])
+    b = og.plan_open_ground(_data(), _ctx(lawn_walks=[walk]))
+    assert _area(b, "concrete").area == pytest.approx(120 * 1.6, rel=0.05)
+    near = np.array([[-60.0, 6.0], [60.0, 6.0]])  # right beside the road
+    b = og.plan_open_ground(_data(), _ctx(lawn_walks=[near]))
+    assert _area(b, "concrete").area == pytest.approx(120 * 1.6, rel=0.05)
+    # ... once: not beside the one the map has, nor beside one that is built already
+    mapped = _way(1, [(-60, 9), (60, 9)], highway="footway", footway="sidewalk")
+    b = og.plan_open_ground(_data(mapped), _ctx(lawn_walks=[walk]))
+    assert _area(b, "concrete").area == pytest.approx(120 * 1.6, rel=0.05)
+    b = og.plan_open_ground(_data(), _ctx(lawn_walks=[walk], walks=shapely.box(-110, 3.4, 110, 5)))
+    assert not b.meshes
+
+
 def test_a_path_moves_onto_the_photos():
     def paint(p):  # the real path is 1.5 m further out than the mapped one
         on = np.abs(p[:, 1] - 31.5) < 1.2
