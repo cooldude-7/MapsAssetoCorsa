@@ -3093,9 +3093,11 @@ def _lay(more, less, at, carriage, quads, fills, mine, arms=()) -> list[shapely.
         thin = 0.5 * ROUTE_CUT_LEAST_M
         wide = _clean(_union(list(quads))).intersection(less).buffer(-thin).buffer(thin)
         over = [p for p in _polygons(wide, 0.0) if p.area > 0.3]
+    new: dict[int, list] = defaultdict(list)
     for p in _polygons(more, 0.05):
-        j = min(mine, key=lambda j: p.distance(shapely.Point(j.xz)))
-        j.fillets = _clean(_union([j.fillets, p]).buffer(0.02).buffer(-0.02))
+        new[min(range(len(mine)), key=lambda k: p.distance(shapely.Point(mine[k].xz)))].append(p)
+    for k, ps in new.items():
+        mine[k].fillets = _clean(_union([mine[k].fillets, *ps]).buffer(0.02).buffer(-0.02))
     return over
 
 
@@ -3113,10 +3115,18 @@ def _no_swings(
     ends = edge_swings.road_ends(model.centre[:, [0, 2]], sides, joints)
     stands, green = _union([p for p, _ in medians]), edge_swings.ndvi(net.photo_pixels)
 
-    def road() -> shapely.Geometry:
-        paved = [g for g, r in zip(carriage, sides, strict=True) if r.paved]
-        whole = _union([*paved, *route_quads, *(j.fillets for j in corners)]).difference(cut)
-        return _union([whole, stands]).buffer(0.1).buffer(-0.1)
+    def road(near: shapely.Geometry | None = None) -> shapely.Geometry:
+        """All of it, or what lies round one place: that is asked for again and again."""
+        parts = [g for g, r in zip(carriage, sides, strict=True) if r.paved]
+        parts += [j.fillets for j in corners]
+        quads, off, on = route_quads, cut, stands
+        if near is not None:
+            box = shapely.box(*near.bounds).buffer(ROAD_NEAR_M, join_style="mitre")
+            parts = [g.intersection(box) for g in parts if g.intersects(box)]
+            quads = quads[shapely.intersects(quads, box)]
+            off, on = off.intersection(box), on.intersection(box)
+        whole = _union([*parts, *quads]).difference(off)
+        return _union([whole, on]).buffer(0.1).buffer(-0.1)
 
     def lay(more, less) -> None:
         nonlocal cut
@@ -3134,7 +3144,7 @@ def _no_swings(
         for f in edge_swings.find(road(), net.curbs, green, ends):
             here = f.piece.buffer(0.02)
             if f.jog:  # (two readings that disagree: a long taper between them)
-                now = road()
+                now = road(here)
                 lay(here.difference(now), here.intersection(now).difference(stands))
             elif f.into:
                 lay(here, none)
@@ -3152,7 +3162,7 @@ def _no_swings(
     return cut
 
 
-SWING_BESIDE_M = 4.0
+SWING_BESIDE_M, ROAD_NEAR_M = 4.0, 5.0
 
 
 CLEFT_M = 0.45  # two streets' ends that leave twice that or less between them are one road

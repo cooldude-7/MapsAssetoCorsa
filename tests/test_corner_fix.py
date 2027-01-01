@@ -49,6 +49,7 @@ def test_a_corner_drawn_too_far_in_is_laid_on_the_real_curb():
     drawn = REAL.difference(dent.difference(shapely.box(-50, -50, 5.0, 50))).buffer(-1).buffer(1)
     assert wrong(drawn, REAL) > 5.0
     now = corner_fix.put_right(drawn, reading(REAL))
+    assert now.geom_type in ("Polygon", "MultiPolygon")
     assert wrong(now, REAL) < 0.35 * wrong(drawn, REAL)
     assert corner_fix._how_wrong(corner_fix.inspected(now, reading(REAL))) == 0.0
 

@@ -8,6 +8,7 @@ from collections.abc import Callable
 import numpy as np
 import shapely
 
+from driftmaps.geometry.clip import only_areas
 from driftmaps.geometry.outline_photo import ALONG_M, STEEP, Edge
 
 ROUNDS = 3
@@ -88,9 +89,8 @@ def _moved(road: shapely.Geometry, e: Edge, spot) -> shapely.Geometry:
         return road
     between = shapely.make_valid(shapely.Polygon(np.concatenate([p, q[::-1]])))
     hair = 0.01
-    if spot.off > 0.0:
-        return shapely.union(road, between.buffer(hair))
-    return shapely.difference(road, between.buffer(hair))
+    change = shapely.union if spot.off > 0.0 else shapely.difference
+    return only_areas(change(road, between.buffer(hair)))
 
 
 def _turns(q: np.ndarray) -> float:
