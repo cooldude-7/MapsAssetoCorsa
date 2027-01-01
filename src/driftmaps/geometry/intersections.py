@@ -296,6 +296,7 @@ class Arm:
     crosswalk_t: float | None = None  # ... the crosswalk's middle, the stop line's middle
     stop_t: float | None = None
     stop_seen: bool = False  # the photo shows the stop line there
+    stop_colour: str = "white"  # or "yellow", as owners of parking lots paint it
     unlined: bool = False  # a private road whose stop line the photo does not have
     span: tuple[float, float] = (0.0, 0.0)  # across, + to the right of `axis`
     # Paint that is not square to the axis: metres farther out per metre to the right, and how
@@ -636,7 +637,12 @@ def _only_the_stop_line(read):
     crosswalks are rare and only mapped ones are laid: its stop line, or that it has none."""
     if read is None:
         return None
-    return dataclasses.replace(read, kind=None, at=None, lean=0.0, brick=None)
+    line = read.line
+    return dataclasses.replace(
+        read, kind=None, at=None, lean=0.0, brick=None, stop=line.at if line else None,
+        stop_lean=line.lean if line else 0.0, likely_clear=line is not None,
+        scores=(*read.scores[:3], line.strength if line else 0.0),
+    )  # fmt: skip
 
 
 def lay_out(
@@ -684,6 +690,8 @@ def lay_out(
             photo = seen(arm)
         elif seen is not None and arm.ctrl is not None and arm.approach and not arm.link:
             photo = _only_the_stop_line(seen(arm))
+            line = photo.line if photo is not None else None
+            arm.stop_colour = "white" if line is None else line.colour
         placed.append((arm, ds, o, axis, side, photo))
     reads = [p[-1] for p in placed]
     _brick_walks(placed)

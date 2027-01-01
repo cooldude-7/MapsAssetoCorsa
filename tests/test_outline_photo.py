@@ -13,7 +13,7 @@ from driftmaps.geometry import intersections as ix
 from driftmaps.geometry import lane_walks
 from driftmaps.geometry import outline_photo as op
 from driftmaps.geometry.network import _photo_outline
-from driftmaps.geometry.photo_road import read_brick, read_mouth
+from driftmaps.geometry.photo_road import read_brick, read_mouth, read_stop_line
 
 GREY, OLD, LAWN = (112.0, 111.0, 108.0), (150.0, 147.0, 140.0), (92.0, 104.0, 70.0)
 WALK, RED = (178.0, 172.0, 160.0), (152.0, 118.0, 104.0)
@@ -117,6 +117,33 @@ def test_a_white_crosswalk_and_its_angle(kind, lean):
     got = read_mouth(strip(paint, 320))
     assert got.kind == kind and got.at == pytest.approx(9.0, abs=0.35)
     assert got.lean == pytest.approx(lean, abs=0.03)
+
+
+STOP_WHITE, STOP_YELLOW = (222, 221, 216), (212, 178, 122)
+
+
+@pytest.mark.parametrize("colour, name", [(STOP_WHITE, "white"), (STOP_YELLOW, "yellow")])
+@pytest.mark.parametrize("lean", [0.0, 0.1])
+def test_a_stop_line_crosses_the_arriving_half_alone(colour, name, lean):
+    def paint(px, r, c):
+        px[np.abs(r - 60) < 1.5, :3] = STOP_WHITE  # the line along the crossed road
+        px[(np.abs(r - 110 - lean * c) < 2.5) & (c < -2), :3] = colour
+
+    got = read_stop_line(strip(paint, 320), 20)
+    assert got.colour == name and got.lean == pytest.approx(lean, abs=0.051)
+    assert got.at == pytest.approx(11.0 - lean * 3.6, abs=0.3)
+
+
+def test_where_no_stop_line_is_seen_there_is_none_or_it_is_hidden():
+    def edge(px, r, c):
+        px[np.abs(r - 60) < 1.5, :3] = STOP_WHITE
+
+    def shade(px, r, c):
+        edge(px, r, c)
+        px[(r > 90) & (c < -30), :3] = (52, 56, 66)
+
+    assert read_stop_line(strip(edge, 320), 20).at is None
+    assert read_stop_line(strip(shade, 320), 20) is None
 
 
 def test_faint_brick_counts_next_to_two_sure_ones():

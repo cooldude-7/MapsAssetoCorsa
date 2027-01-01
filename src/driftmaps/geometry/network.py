@@ -2088,6 +2088,7 @@ def build_network(
     # ---- Junction control, stop bars, lines -------------------------------------------------
     items: list[PlannedItem] = []
     stop_paint: list[shapely.Geometry] = []
+    stop_yellow: list[shapely.Geometry] = []
     paved_walks: list[tuple] = []  # (material key, polygon, start, along, across, wide)
     side_cut: dict[tuple[int, str], float] = {}  # centre line ends at the stop bar
     centre_off: list[tuple[float, float]] = []
@@ -2121,7 +2122,8 @@ def build_network(
                 other = [g for a, g in walks if a is not arm]
                 corners = [j.fillets for j in junctions if j.node in x.nodes]
                 pave = _union([*(lg.poly for lg in arm.legs), nose_fill, *corners])
-                stop_paint += _beside(ix.stop_line_polygons(arm, right_hand, pave, painted), other)
+                bar = _beside(ix.stop_line_polygons(arm, right_hand, pave, painted), other)
+                (stop_yellow if arm.stop_colour == "yellow" else stop_paint).extend(bar)
         for arm in x.lane_walks:
             lane = shapely.Point(arm.origin).buffer(15.0)
             pave = paved_raw.intersection(lane).difference(islands_all)
@@ -2131,8 +2133,9 @@ def build_network(
             else:
                 stop_paint += walk
         if photo_roads is not None:
-            stop_paint += _seen_arrows(x, photo_roads.brightness, net.photo_arrows, sides,
-                                       right_hand)  # fmt: skip
+            arrows = _seen_arrows(x, photo_roads.brightness, net.photo_arrows, sides, right_hand)
+            stop_paint += arrows
+            net.turn_paint += arrows
         stop_paint += _side_arrows(x, net.photo_arrows)
     if options.stop_bars:
         stop_paint += bay_paint
@@ -2174,6 +2177,9 @@ def build_network(
     raised_all = _union([p for p, _ in raised])
     stop_paint = _union(stop_paint).difference(raised_all)  # nothing under a curbed median
     add("paint_white", stop_paint, lift=PAINT_LIFT_M + 0.004, tile=1.0)
+    stop_yellow = _union(stop_yellow).difference(raised_all)
+    add("paint_yellow", stop_yellow, lift=PAINT_LIFT_M + 0.004, tile=1.0)
+    stop_paint = _union([stop_paint, stop_yellow])
     for key, walk, *lie in paved_walks:
         for poly in _polygons(walk.difference(raised_all), MIN_PIECE_M2):
             mesh = mesh_polygon(poly, height, cell_m=options.cell_m, lift=PAINT_LIFT_M + 0.004)

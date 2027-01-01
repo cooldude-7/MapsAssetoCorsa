@@ -719,6 +719,17 @@ def read_brick(px: np.ndarray) -> Brick | None:
                  float((np.array(part) > BRICK_PART * score).mean()))  # fmt: skip
 
 
+@dataclass(frozen=True)
+class StopLine:
+    """A stop line at a stop sign: metres down the strip at `STOP_AT` across it, metres farther
+    per metre to the right, white or yellow (as on private roads); `at` None: surely none."""
+
+    at: float | None = None
+    lean: float = 0.0
+    colour: str = "white"
+    strength: float = 0.0
+
+
 @dataclass
 class Mouth:
     """What the photo shows across a street's mouth (rows of `px`, metres down the strip).
@@ -734,6 +745,61 @@ class Mouth:
     lean: float = 0.0  # metres down the strip per metre across it: the crosswalk ...
     stop_lean: float = 0.0  # ... and the stop line do not lie square to the road
     brick: Brick | None = None  # red paving across the road, also a faint one
+    line: StopLine | None = None  # what stop signs go by: a line of the arriving lanes alone
+
+
+STOP_AT = 0.22  # of the road's width, from the arriving side's curb
+LINE_MIN, LINE_NONE = 0.07, 0.02  # how far a stop line stands out; nothing there does
+LINE_ACROSS = 0.5  # as strong as this on the leaving half too: the edge of the crossed road
+YELLOW_SHARE = 0.35
+SHADE_MOST = 0.15  # of the arriving half in the shade: a line may be hidden there
+
+
+def read_stop_line(px: np.ndarray, first: int, whole: bool = False) -> StopLine | None:
+    """The stop line in a strip as for `read_mouth`, from the row `first` on; it crosses the
+    arriving half only (`whole`: a one-way street's lanes all arrive). None: cannot tell."""
+    t, w = px.shape[:2]
+    if t < first + 40 or w < 32 or np.isfinite(px[..., 0]).mean() < 0.9:
+        return None
+    f = np.nan_to_num(px[..., :3]) / 255.0
+    c = np.arange(w)
+    mine = np.s_[:, 2 : w - 2] if whole else np.s_[:, 2 : max(25, int(w * 0.42))]
+    other = np.s_[:, int(w * 0.62) : w - 2]
+    best = StopLine()
+    for tilt in MOUTH_TILTS:
+        i = np.clip(np.arange(t)[:, None] + np.round(tilt * (c - w / 2)).astype(int), 0, t - 1)
+        g = f[i, c[None, :]]
+        # (yellow paint is hardly brighter than old asphalt, but it is yellow)
+        looks = g @ np.array([0.30, 0.59, 0.11]), 0.5 * (g[..., 0] + g[..., 1]) - g[..., 2]
+        bright, yellow = (np.maximum(_bar_rows(v[mine], 35), 0.0) for v in looks)
+        row = bright + yellow
+        if not whole:
+            past = sum(np.maximum(_bar_rows(v[other], 50), 0.0) for v in looks)
+            # (within a metre: read at a wrong tilt, one line lies at two places)
+            row = np.where(maximum_filter1d(past, 27) > LINE_ACROSS * row, 0.0, row)
+        row[:first] = 0.0
+        k = int(row.argmax())
+        if row[k] > best.strength:
+            at = (k + tilt * (STOP_AT * w - w / 2)) * COL_M
+            colour = "yellow" if yellow[k] > YELLOW_SHARE * row[k] else "white"
+            best = StopLine(float(at), float(tilt), colour, float(row[k]))
+    if best.strength > LINE_MIN:
+        return best
+    lum = f[first:] @ np.array([0.30, 0.59, 0.11])
+    shade = (lum[mine] < 0.7 * np.median(lum)).mean()
+    return StopLine(strength=best.strength) if (
+        best.strength < LINE_NONE and shade < SHADE_MOST) else None  # fmt: skip
+
+
+def _bar_rows(v: np.ndarray, share: float) -> np.ndarray:
+    """Per row how far a bar about half a metre wide stands out there; `share` per cent of the
+    columns may show less of it."""
+    part = uniform_filter1d(v, 4, axis=0)
+    side = np.maximum(np.roll(part, 8, axis=0), np.roll(part, -8, axis=0))
+    row = np.percentile(
+        uniform_filter1d(np.clip(part - side, -0.05, 0.25), 7, axis=1), share, axis=1)  # fmt: skip
+    row[:12], row[-12:] = 0.0, 0.0
+    return row
 
 
 def read_mouth(px: np.ndarray, rows: int = 210) -> Mouth:

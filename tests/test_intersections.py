@@ -12,7 +12,7 @@ import shapely
 from driftmaps.geometry import intersections as ix
 from driftmaps.geometry.junction_rules import ArmRules, arm_rules, junction_type
 from driftmaps.geometry.network import NetNode, NetWay, NetworkOptions, _beside, build_network
-from driftmaps.geometry.photo_road import Mouth
+from driftmaps.geometry.photo_road import Mouth, StopLine
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.street_items import SIGN_ALL_WAY, SIGN_STOP
 
@@ -88,10 +88,12 @@ def test_the_photo_places_the_stop_line_at_a_stop_sign_or_shows_that_there_is_no
         return ix.stop_line_polygons(x.arms[k])
 
     far = 3.5 + ix.STOP_BAR_SETBACK_M + 1.6
-    (line,) = laid(stop=far, clear=True, likely_clear=True)
+    (line,) = laid(line=StopLine(far, strength=0.15))
     assert line.centroid.y == pytest.approx(far, abs=0.1)
-    assert laid(clear=True, likely_clear=True) == []
+    assert laid(line=StopLine()) == []
     assert len(laid()) == 1  # under a tree or a car: as the rules have it
+    laid(line=StopLine(far, colour="yellow", strength=0.15))
+    assert x.arms[k].stop_colour == "yellow"
     # A crosswalk is not painted at a stop sign because something there looks like one.
     laid(kind="lines", at=6.0)
     assert x.arms[k].crosswalk is None

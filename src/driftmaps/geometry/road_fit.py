@@ -24,7 +24,7 @@ from __future__ import annotations
 import dataclasses
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import shapely
@@ -66,6 +66,7 @@ from driftmaps.geometry.photo_road import (
     read_brick,
     read_mouth,
     read_road,
+    read_stop_line,
 )
 from driftmaps.geometry.photo_road import offsets as read_offsets
 from driftmaps.geometry.steady import steady_edge
@@ -2283,7 +2284,13 @@ class PhotoRoads:
         read.brick = read_brick(px)
         if read.brick is not None:
             read.brick.row = float(t0 + read.brick.row * COL_M)
+        read.line = read_stop_line(
+            px[skip:], first=int(round((MOUTH_BEFORE_M + 0.2) / COL_M)),
+            whole=all(lg.oneway for lg in arm.legs),
+        )  # fmt: skip
         t0 += skip * COL_M
+        if read.line is not None and read.line.at is not None:
+            read.line = replace(read.line, at=float(t0 + read.line.at))
         # Where the photo may be older than the road, only what it shows counts.
         beyond = arm.origin + arm.axis * (arm.clear_t + 10.0)
         if read.kind is None and self._unbuilt_at(beyond).any():
