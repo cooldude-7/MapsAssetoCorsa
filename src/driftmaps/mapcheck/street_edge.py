@@ -38,6 +38,7 @@ ON_GRASS, ON_GRASS_M = 0.4, 10.0  # less asphalt than that under a street for so
 ON_ROAD = 0.85  # ... and so much a few metres beside it
 BESIDE_M = 6.0  # another street this near the edge is open to this one
 CURVE_MOST_M, CURVE_LEAST = 15.0, 0.01  # (metres narrower from row to row)
+MOUTH_DEEP = 1.5
 MOUTH_M = 14.0  # from a junction beyond the street's edge: its corners widen the asphalt
 CLEAR_M = 30.0  # from an intersection: `photo_edge` looks there
 AGREE_BESIDE_M, AGREE_SEEN, AGREE_M = 6.0, 0.55, 0.4
@@ -74,9 +75,10 @@ def stretches(off: np.ndarray, free: np.ndarray) -> list[tuple[int, float, float
         count = np.cumsum(good)
         cut = np.flatnonzero((np.diff(count[rows]) > 2) | (np.diff(rows) > 24)) + 1
         for part in np.split(rows, cut):
-            if len(part) * ROW_M >= RUN_M:
-                out.append((int(part[len(part) // 2]), float(np.median(off[part])),
-                            len(part) * ROW_M))  # fmt: skip
+            deep = float(np.median(off[part]))
+            # (deeper than it is long: a driveway's mouth, between the lawns beside it)
+            if len(part) * ROW_M >= max(RUN_M, MOUTH_DEEP * deep):
+                out.append((int(part[len(part) // 2]), deep, len(part) * ROW_M))
     return out
 
 

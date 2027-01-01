@@ -12,10 +12,18 @@ from scipy.ndimage import gaussian_filter
 
 from driftmaps.geo.attributes import bike_lanes, road_width
 from driftmaps.geometry.lanes import PaintLine, RoadLanes, road_lanes, way_lanes
-from driftmaps.geometry.photo_road import ROW_M, Track, offsets, read_crosswalk, read_strip
+from driftmaps.geometry.photo_road import (
+    ROW_M,
+    RoadRead,
+    Track,
+    offsets,
+    read_crosswalk,
+    read_strip,
+)
 from driftmaps.geometry.road_fit import (
     PhotoRoads,
     RoadFit,
+    _along_yellow,
     _apart,
     _beside_green,
     _calm,
@@ -31,6 +39,7 @@ from driftmaps.geometry.road_fit import (
     _open_out,
     _painted,
     _steady_beyond,
+    _to_curb,
     _together,
     _travelled,
     _turn_lane,
@@ -844,3 +853,50 @@ def test_a_long_crack_does_not_replace_the_clear_line_beside_it():
     assert all(t.rows[-1] < 380 for t in got if t.height == 0.049)
     weak = track(380, 463, -1.2, 0.055, 2)  # no clearer than the long one: a second reading
     assert [len(t.rows) for t in _apart([crack, weak])] == [290]
+
+
+def test_an_edge_goes_straight_from_one_seen_curb_to_the_next():
+    """In between, under trees, the photo's guess swings out by 2 m."""
+    r = np.arange(ROWS) * 0.5
+    guess = 4.0 + 2.0 * np.exp(-(((r - 100.0) / 12.0) ** 2))
+    seen = (r < 75.0) | (r > 125.0)
+    curb = np.where(r < 100.0, 4.0, 5.0)
+    edge = guess + _to_curb(guess, seen, curb, r)
+    assert np.abs(edge - np.interp(r, [75.0, 125.0], [4.0, 5.0])).max() < 0.25
+
+
+def test_a_bare_edge_counts_where_no_curb_is_near():
+    """The street has curbs along half of its edge line, not along the other half."""
+    s = np.arange(2 * ROWS) * 0.5
+    bare = np.ones(len(s), bool)
+    gap = np.where(s < 250.0, 3.0, np.nan)
+    beyond = _steady_beyond(gap, bare, s)
+    assert beyond[s < 240.0].all() and not beyond[s > 280.0].any()
+    assert not _steady_beyond(np.where(s < 250.0, 9.0, np.nan), bare, s).any()  # a far bank
+
+
+def test_a_road_is_read_along_its_yellow_line():
+    """Its fitted middle swings by 1.5 m, the long yellow line the photo shows does not."""
+    s = np.arange(300.0)
+    swing = 1.5 * np.sin(s / 15.0)
+    yes, two = np.ones(len(s), bool), np.zeros(len(s))
+    yellow = PaintLine("yellow", 0.8 - swing, 0.12, yes[1:], "centre")
+    fit = RoadFit(np.full(len(s), 4.0), swing, yes, yes, [yellow])
+    assert np.allclose(_along_yellow(fit, s, two, swing), 0.8, atol=0.01)
+    assert np.allclose(_along_yellow(fit, s, two + 1, swing), swing)  # one-way: its edge
+    fit.lines = []
+    assert np.allclose(_along_yellow(fit, s, two, swing), swing)
+
+
+@pytest.mark.parametrize("edge", [np.nan, 10.0])
+def test_an_edge_line_is_the_edge_where_none_is_seen(edge):
+    """Bare ground beside the right lane; on the left only the white line, its edge hidden or
+    far off in a lawn: the left lane is as wide as the right one."""
+    s = np.arange(ROWS) * 0.5
+    none = np.zeros(ROWS, bool)
+    read = RoadRead(s, np.full(ROWS, edge), np.full(ROWS, 5.0), ~none,
+                    tracks=[line(0.0, colour="yellow"), line(3.6), line(-3.6)])  # fmt: skip
+    read.verge_left, read.verge_right = np.full(ROWS, np.nan), np.full(ROWS, 3.5)
+    PhotoRoads(None)._lay_verges(read, s, none)
+    assert read.bare_left[20:-20].all() and read.bare_right[20:-20].all()
+    assert np.allclose(read.left[20:-20], 3.95, atol=0.05)

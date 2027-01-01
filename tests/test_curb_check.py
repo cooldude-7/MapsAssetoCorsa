@@ -191,6 +191,11 @@ def test_corners_built_out_between_intersections_are_followed():
     ((middle, reach),) = places
     assert abs(middle[0] - 30) < 2 and abs(middle[1]) < 1 and 12 < reach < 24
     assert _off_their_curbs(points, real.buffer(-GUTTER), [crossing], shapely.Polygon()) == []
+    # A bank 2 m behind an edge that has no curb is no reason to widen the street.
+    bank = np.stack([np.arange(20.0, 50.0, 0.5), np.full(60, HALF + 2.0)], axis=1)
+    verge = shapely.LineString([(-90, HALF), (90, HALF)])
+    wide = (built, [crossing], shapely.Polygon())
+    assert _off_their_curbs(bank, *wide) and not _off_their_curbs(bank, *wide, verge)
 
     corner = SimpleNamespace(node=1, xz=np.zeros(2), fillets=shapely.Polygon())
     carriage = [built]
