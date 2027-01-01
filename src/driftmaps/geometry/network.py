@@ -3123,10 +3123,14 @@ def _no_swings(
     none = shapely.Polygon()
     found = edge_swings.find(road(), net.curbs, green, ends)
     if found:
-        cut = _union([cut, rebuilt([(f.middle, f.half_m + SWING_BESIDE_M) for f in found])])
+        again = [(f.middle, f.half_m + SWING_BESIDE_M) for f in found if not f.jog]
+        cut = _union([cut, rebuilt(again)]) if again else cut
         for f in edge_swings.find(road(), net.curbs, green, ends):
             here = f.piece.buffer(0.02)
-            if f.into:
+            if f.jog:  # (two readings that disagree: a long taper between them)
+                now = road()
+                lay(here.difference(now), here.intersection(now).difference(stands))
+            elif f.into:
                 lay(here, none)
             elif not any(shapely.LineString(r.xz).crosses(here) for r in sides):
                 lay(none, here)

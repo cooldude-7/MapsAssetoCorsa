@@ -14,7 +14,13 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
-from scipy.ndimage import binary_opening, gaussian_filter1d, label, uniform_filter1d
+from scipy.ndimage import (
+    binary_opening,
+    gaussian_filter1d,
+    grey_opening,
+    label,
+    uniform_filter1d,
+)
 
 from driftmaps.geometry.curb_scan import CurbScan, Patch, curbness, steps
 from driftmaps.geometry.outline_photo import (
@@ -53,6 +59,7 @@ LAWN_ROAD_M = 12.0
 LAWN_M = (2.2, 7.0)  # a street's edge is this far from its line
 LAWN_BESIDE_M = 0.9  # looked at on either side of the edge
 LAWN_SURE = 0.42
+STRIPE_M = 0.6
 CURBLESS, LAWN_LEAST = 0.45, 0.12  # shares of a side with a curb, with a lawn's edge
 LAWN_CURB_M = 0.45
 # What is built out into a street: so long, looked for so far inside the curb beside it, and so
@@ -143,7 +150,11 @@ def read_lawn(
             many = uniform_filter1d(np.isfinite(here).astype(float), size, mode="nearest")
             here = uniform_filter1d(np.nan_to_num(here), size, mode="nearest") / many
             road = np.where(many > 0.2, here, road[:, 0])[:, None]
-        lawn = [ramp(patch.lights(at) / road, light or LAWN_LIGHT)]
+        beside = patch.lights(at)
+        # (a painted line is as bright, but thin: there is asphalt again behind it)
+        unline = grey_opening(np.nan_to_num(beside, nan=np.inf), (1, int(STRIPE_M / ACROSS_M)))
+        beside = np.where(np.isfinite(beside), unline, np.nan)
+        lawn = [ramp(beside / road, light or LAWN_LIGHT)]
         if green is not None:
             leaf = green(at.reshape(-1, 2)).reshape(at.shape[:2])
             road = np.nanmedian(green(middle.reshape(-1, 2)))

@@ -21,6 +21,7 @@ KINDS: dict[str, str] = {
     "street_off_curb": "The edge of this street is not where its real curb is.",
     "street_pinch": "This street gets narrower or wider for a few metres, and no real curb does.",
     "edge_swing": "The edge of the road has a bulge or a dent here, and the real one has none.",
+    "edge_step": "The edge of the road steps aside here, and the real one does not.",
     "street_gap": "A street or lane is interrupted: a piece of it has no asphalt.",
     "street_on_grass": "A street lies beside the real one, on the grass.",
     "curb_not_seen": "The real curbs of this intersection are hidden, so they are a guess.",

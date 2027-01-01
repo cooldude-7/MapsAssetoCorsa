@@ -38,6 +38,10 @@ NEAR_M = 0.75
 REACH_M = 3.0
 CUT_M = 15.0  # where the map ends
 RING_M = 30.0
+# A step aside: so many metres, within so many, between straight pieces that run the same way.
+JOG_M, JOG_LONG_M, JOG_RUN_M = (1.0, 3.0), (2.0, 3.0, 4.5, 6.0, 8.0), 7.0
+JOG_STRAIGHT_M, JOG_ALONG, JOG_SEEN_M = 0.3, 0.985, 0.6
+END_LOOK_M, END_SURE = 1.8, 0.6
 HAIR_WIDE_M, HAIR_LONG_M = 0.5, 1.0
 # A kink: the edge turns by so many degrees within a metre. It becomes a curve of one of these
 # radii, if that changes so little.
@@ -81,6 +85,54 @@ def swings(ring: np.ndarray, least_m: float = DEEP_M) -> list[tuple[int, int, fl
     return out
 
 
+def jogs(ring: np.ndarray) -> list[tuple[int, int, float]]:
+    """(first point, number of steps, metres) where a closed outline `ring` runs straight, steps
+    aside and runs on straight the same way; with the `JOG_RUN_M` before and after it."""
+    n, run = len(ring), int(JOG_RUN_M / ALONG_M)
+    at = np.arange(n)
+    q = uniform_filter1d(ring, 5, axis=0, mode="wrap")
+    way = np.roll(q, -run, axis=0) - q  # of the straight piece that begins here
+    way /= np.maximum(np.hypot(*way.T), 1e-9)[:, None]
+    v = q[(at[:, None] + np.arange(run + 1)) % n] - q[:, None]
+    off = np.abs(v[..., 0] * way[:, None, 1] - v[..., 1] * way[:, None, 0]).max(axis=1)
+    straight = off < JOG_STRAIGHT_M
+    found = []
+    for w in (int(v / ALONG_M) for v in JOG_LONG_M):
+        if n < w + 4 * run:
+            break
+        last = (at + run + w) % n
+        u = way + way[last]
+        u /= np.maximum(np.hypot(*u.T), 1e-9)[:, None]
+        v = q[last] - q[(at + run) % n]
+        aside = np.abs(v[:, 0] * u[:, 1] - v[:, 1] * u[:, 0])
+        ok = straight & straight[last] & ((way * way[last]).sum(axis=1) > JOG_ALONG)
+        ok &= (aside > JOG_M[0]) & (aside < JOG_M[1]) & ((v * u).sum(axis=1) > 0.3 * aside)
+        found += [(int(k), w + 2 * run, float(aside[k])) for k in np.flatnonzero(ok)]
+    used, out = np.zeros(n, bool), []
+    for k, w, d in sorted(found, key=lambda f: (-round(f[2] / 0.3), f[1])):
+        here = (k + run + np.arange(w - 2 * run + 1)) % n
+        if not used[here].any():
+            out.append((k, w, d))
+        used[(k + np.arange(w + 1)) % n] = True
+    return out
+
+
+def real_jog(patch, p: np.ndarray, normal: np.ndarray, green=None) -> bool:
+    """Whether the edge `p` that steps aside does so with a real curb, or with the asphalt."""
+    run = int(JOG_RUN_M / ALONG_M)
+    way = p[run] - p[0] + p[-1] - p[-1 - run]
+    way /= np.hypot(*way)
+    aside = (p - p[run // 2])[:, 0] * way[1] - (p - p[run // 2])[:, 1] * way[0]
+    aside /= aside[-1 - run // 2]
+    step = (aside > 0.15) & (aside < 0.85)  # (not the straight pieces, which may well be real)
+    step[len(p) // 2] = True
+    if _curbed(patch, p, normal)[step].mean() >= REAL:
+        return True
+    off = asphalt_ends(patch, p, normal, green)[step]
+    seen = off[np.isfinite(off)]
+    return len(seen) >= 0.5 * len(off) and bool(np.mean(np.abs(seen - 0.1) < JOG_SEEN_M) > 0.7)
+
+
 def _curbed(patch, p: np.ndarray, normal: np.ndarray) -> np.ndarray:
     """(N,) whether a real curb stands at the points `p`."""
     across = np.arange(-REACH_M, REACH_M + 0.5 * ACROSS_M, ACROSS_M)
@@ -120,12 +172,41 @@ def real_swing(patch, p: np.ndarray, normal: np.ndarray, deep: float, green=None
     return bool(_lawn(patch, p, normal, green)[out].mean() > LAWN)
 
 
-def _every(ring, step_m: float) -> np.ndarray:
+def every(ring, step_m: float) -> np.ndarray:
     """Points (N, 2) of a closed line about every `step_m`."""
     at = shapely.get_coordinates(ring)
     s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(at, axis=0).T))])
     to = np.arange(int(s[-1] / step_m)) * s[-1] / int(s[-1] / step_m)
     return np.stack([np.interp(to, s, at[:, k]) for k in (0, 1)], axis=1)
+
+
+def asphalt_ends(patch, p: np.ndarray, normal: np.ndarray, green=None) -> np.ndarray:
+    """(N,) how far outside the built edge `p` the asphalt ends in the laser's light and the
+    photo's `green`; NaN where nothing else begins within `END_LOOK_M`: a driveway, a tree."""
+    across = np.arange(-END_LOOK_M, END_LOOK_M + 0.05, 0.1)
+    at = p[:, None] + normal[:, None] * across[None, :, None]
+    size = int(AVERAGE_M / ALONG_M)
+    with warnings.catch_warnings(), np.errstate(invalid="ignore"):
+        warnings.simplefilter("ignore")
+        light = patch.lights(at)
+        light = light / np.nanmedian(light[:, across < -0.5])
+        know = np.isfinite(light)
+        few = uniform_filter1d(know.astype(float), size, axis=0, mode="nearest")
+        light = uniform_filter1d(np.where(know, light, 0.0), size, axis=0, mode="nearest")
+        other = light / np.maximum(few, 1e-9) > LAWN_LIGHT
+        if green is not None:
+            leaf = green(at.reshape(-1, 2)).reshape(light.shape)
+            other |= uniform_filter1d(leaf, size, axis=0, mode="nearest") > GRASS_GREEN
+    other = np.where(few > 0.2, other, np.nan).astype(float)
+    seen = np.isfinite(other).mean(axis=1) > 0.8
+    other = np.nan_to_num(other, nan=0.5)
+    n = len(across)
+    before = np.cumsum(other, axis=1)
+    k = np.arange(4, n - 4)
+    step = (before[:, -1:] - before[:, k]) / (n - 1 - k) - before[:, k] / (k + 1)
+    best = step.argmax(axis=1)
+    sure = step[np.arange(len(p)), best] > END_SURE
+    return np.where(seen & sure, across[k[best]] + 0.05, np.nan)
 
 
 @dataclass(frozen=True)
@@ -134,6 +215,7 @@ class Swing:
     out: np.ndarray  # (N, 2) away from the road
     deep: float
     middle: np.ndarray  # its deepest point
+    jog: bool = False  # does not come back: a step aside (`jogs`)
 
     @property
     def half_m(self) -> float:
@@ -164,24 +246,32 @@ def find(
         for ring in (poly.exterior, *poly.interiors):
             if ring.length < RING_M:
                 continue
-            p = _every(ring, ALONG_M)
+            p = every(ring, ALONG_M)
             n = len(p)
             t = np.roll(p, -2, axis=0) - np.roll(p, 2, axis=0)
             t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
             normal = np.stack([t[:, 1], -t[:, 0]], axis=1)
-            for k, w, deep in swings(p, least_m):
+            aside = jogs(p)
+            rows = [(*f, True) for f in aside]
+            rows += [(*f, False) for f in swings(p, least_m)
+                     if not any((k + w // 2 - f[0]) % n <= f[1] and d > 0.7 * f[2]
+                                for k, w, d in aside)]  # fmt: skip
+            for k, w, deep, jog in rows:
                 here = (k + np.arange(w + 1)) % n
                 q, out = p[here], normal[here]
                 if shapely.contains_xy(poly, *(q + 0.4 * out).T).mean() > 0.5:
                     out = -out
                 u = q[-1] - q[0]
                 far = np.abs((q - q[0])[:, 0] * u[1] - (q - q[0])[:, 1] * u[0])
-                one = Swing(q, out, deep, q[int(np.argmax(far))])
+                middle = q[len(q) // 2 if jog else int(np.argmax(far))]
+                one = Swing(q, out, deep, middle, jog)
                 if tree is None or tree.query(one.middle)[0] > CUT_M:
                     looks.append(one)
     patches = scan.patches([(f.middle, 2.0 * f.half_m + f.deep + REACH_M + 2.0) for f in looks])
     return [f for f, patch in zip(looks, patches, strict=True)
-            if patch is not None and not real_swing(patch, f.p, f.out, f.deep, green)]  # fmt: skip
+            if patch is not None and not (
+                real_jog(patch, f.p, f.out, green) if f.jog
+                else real_swing(patch, f.p, f.out, f.deep, green))]  # fmt: skip
 
 
 def hairs(road: shapely.Geometry) -> list[shapely.Polygon]:
@@ -200,7 +290,7 @@ def kinks(road: shapely.Geometry, ends: np.ndarray | None = None) -> np.ndarray:
         for ring in (poly.exterior, *poly.interiors) if poly.geom_type == "Polygon" else ():
             if ring.length < RING_M:
                 continue
-            p = _every(ring, KINK_STEP_M)
+            p = every(ring, KINK_STEP_M)
             k = round(KINK_M / KINK_STEP_M)
             a, b = p - np.roll(p, k, axis=0), np.roll(p, -k, axis=0) - p
             turn = np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(axis=1))

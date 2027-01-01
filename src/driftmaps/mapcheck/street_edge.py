@@ -43,6 +43,7 @@ MOUTH_DEEP = 1.5
 MOUTH_M = 14.0  # from a junction beyond the street's edge: its corners widen the asphalt
 CLEAR_M = 30.0  # from an intersection: `photo_edge` looks there
 AGREE_BESIDE_M, AGREE_SEEN, AGREE_M = 6.0, 0.55, 0.4
+ENDS_SEEN, ENDS_M, ENDS_AGREE, ENDS_OFF_M = 0.4, 0.6, 0.8, (-0.57, 0.9)
 CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
                      "living_street"})  # fmt: skip
 
@@ -233,6 +234,41 @@ def curbs_agree(net, at: np.ndarray, reach_m: float) -> bool:
     return len(seen) > AGREE_SEEN * max(len(off), 1) and np.mean(np.abs(seen) < AGREE_M) > 0.9
 
 
+def asphalt_agrees(net, at: np.ndarray, reach_m: float) -> bool:
+    """The same where the street has no curbs: it was built as wide as its asphalt is."""
+    full = reach_m + AGREE_BESIDE_M
+    (patch,) = net.curbs.patches([(at, full + 2.0 * edge_swings.END_LOOK_M)])
+    if patch is None:
+        return False
+    off, green = [], _green(net)
+    for poly in shapely.get_parts(built(net, at, full + 20.0)):
+        for ring in (poly.exterior, *poly.interiors):
+            p = edge_swings.every(ring, ROW_M) if ring.length > 4.0 else np.zeros((0, 2))
+            near = np.hypot(*(p - at).T) < full
+            if near.sum() < 3:
+                continue
+            t = np.roll(p, -2, axis=0) - np.roll(p, 2, axis=0)
+            t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+            normal = np.stack([t[:, 1], -t[:, 0]], axis=1)
+            if shapely.contains_xy(poly, *(p + 0.4 * normal).T).mean() > 0.5:
+                normal = -normal
+            for a, b in _runs(near):
+                off.append(edge_swings.asphalt_ends(patch, p[a:b], normal[a:b], green))
+    off = np.concatenate(off) if off else np.zeros(0)
+    seen = off[np.isfinite(off)]
+    if len(seen) < ENDS_SEEN * max(len(off), 1):
+        return False
+    # (all along a little farther in: worn edges; the swings are what counts)
+    middle = float(np.median(seen))
+    fits = np.abs(seen - middle) < ENDS_M
+    return ENDS_OFF_M[0] < middle < ENDS_OFF_M[1] and float(np.mean(fits)) > ENDS_AGREE
+
+
+def _runs(on: np.ndarray) -> list[tuple[int, int]]:
+    edge = np.diff(np.concatenate([[0], on.astype(int), [0]]))
+    return list(zip(np.flatnonzero(edge > 0), np.flatnonzero(edge < 0), strict=True))
+
+
 def street_width(ctx: Ctx) -> dict[str, list[dict]]:
     """Streets that narrow or bulge for a few metres where the real curbs do not."""
     net = ctx.net
@@ -296,7 +332,8 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
         on_deck = np.interp(r, s, bridge.astype(float)) > 0.0
         hits += [{**ctx.where(p[i]), "metres": round(d, 1), "length": round(n, 1)}
                  for i, d, n in pinches(width, real | on_deck)
-                 if scan is None or not curbs_agree(net, p[i], 0.5 * n)]  # fmt: skip
+                 if scan is None or not (curbs_agree(net, p[i], 0.5 * n)
+                                         or asphalt_agrees(net, p[i], 0.5 * n))]  # fmt: skip
     return {"street_pinch": hits} if hits else {}
 
 
@@ -407,6 +444,8 @@ def edge_swing(ctx: Ctx) -> dict[str, list[dict]]:
     joints = [x.centre for x in net.intersections]
     joints += [j.xz for j in getattr(net, "junctions", ())]
     ends = edge_swings.road_ends(ctx.geo.model.centre[:, [0, 2]], net.side_roads, joints)
+    found = edge_swings.find(road, scan, _green(net), ends)
     hits = [{**ctx.where(f.middle), "metres": round(f.deep, 1), "length": round(2 * f.half_m, 1)}
-            for f in edge_swings.find(road, scan, _green(net), ends)]  # fmt: skip
-    return {"edge_swing": hits} if hits else {}
+            for f in found if not f.jog]  # fmt: skip
+    steps = [{**ctx.where(f.middle), "metres": round(f.deep, 1)} for f in found if f.jog]
+    return {k: v for k, v in (("edge_swing", hits), ("edge_step", steps)) if v}

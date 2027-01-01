@@ -43,6 +43,16 @@ def test_a_dent_and_a_bulge_are_told_apart():
     assert es.find(real, scan_of(real), ends=ENDS) == []
 
 
+def test_a_step_aside_is_found_and_becomes_a_taper():
+    wide = shapely.union_all([ROAD, shapely.Polygon([(0, 4), (4, 6), (60, 6), (60, 4)])])
+    (one,) = es.find(wide, scan_of(ROAD), ends=ENDS)
+    assert one.jog and abs(one.middle[0] - 2.0) < 2.5 and 1.6 < one.deep < 2.2
+    assert es.find(wide, scan_of(wide), ends=ENDS) == []  # (a real bay)
+    piece = one.piece
+    now = wide.union(piece.difference(wide)).difference(piece.intersection(wide))
+    assert es.find(now, scan_of(ROAD), ends=ENDS) == []
+
+
 def test_a_jag_becomes_a_curve():
     """Two readings that do not meet: the edge steps in by a metre."""
     road = shapely.union_all([shapely.box(-60, -4, 0, 4), shapely.box(-0.1, -4, 60, 3)])
