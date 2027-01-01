@@ -47,6 +47,16 @@ def test_a_median_drawn_too_wide_goes_back_onto_its_curbs(up):
     assert got.bounds[3] - got.bounds[1] > 157.0  # no shorter
 
 
+def test_a_whole_turn_lane_drawn_as_median_is_road_again():
+    """The real curb then lies beyond the middle of what was drawn."""
+    real = shapely.box(1.0, -200, 2.0, 200)
+    lane = shapely.Polygon([(1.0, -40), (-2.6, -20), (-2.6, 20), (1.0, 40)])
+    drawn = shapely.box(1.0, -80, 2.0, 80).union(lane)
+    got = median_sides.to_curbs(drawn, CurbScan(Reader(real)))
+    assert abs(widths(got, ALONG) - 1.2).max() < 0.35
+    assert shapely.hausdorff_distance(got.boundary, drawn.boundary) > 3.0
+
+
 def test_plants_and_a_wider_part_and_a_bend():
     line = shapely.LineString([(8.0 * (z / 80.0) ** 2, z) for z in np.arange(-200, 201, 2.0)])
     real = line.buffer(1.5, cap_style="flat")

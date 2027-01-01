@@ -24,6 +24,7 @@ REACH_M = 1.5  # a curb is so near the side as drawn
 INSIDE_M, OUTSIDE_M = (0.1, 0.4), (0.1, 0.4)
 STEP_M = 0.045
 LANE_STEP_M = 0.07  # a curb farther in than that: a lane was drawn as median
+THIN_M = 0.5  # no median is thinner
 FAR_COST = 0.012  # metres of step per metre from where the side was drawn
 FOOT_M = 0.12  # from the middle of the step to the curb's foot
 SEEN_SHARE = 0.4  # of the rows round a place
@@ -105,8 +106,11 @@ def _drawn(p: shapely.Polygon, line: np.ndarray, normal: np.ndarray, sign: int) 
     return np.minimum(shapely.length(parts), 40.0)
 
 
-def _side(h: np.ndarray, d: np.ndarray, drawn: np.ndarray, sign: int) -> np.ndarray:
-    """(N,) where the curb of one side is, NaN: not seen."""
+def _side(
+    h: np.ndarray, d: np.ndarray, drawn: np.ndarray, other: np.ndarray, sign: int
+) -> np.ndarray:
+    """(N,) where the curb of one side is, NaN: not seen. (Less than nothing where a whole turn
+    lane was drawn as median: it lies beyond the middle, before the `other` side.)"""
     k = np.arange(len(d))
 
     def mean(lo: float, hi: float) -> np.ndarray:
@@ -117,16 +121,16 @@ def _side(h: np.ndarray, d: np.ndarray, drawn: np.ndarray, sign: int) -> np.ndar
     step = mean(-INSIDE_M[1], -INSIDE_M[0]) - mean(*OUTSIDE_M)
     out = sign * d[None, :]
     far = np.abs(out - drawn[:, None])
-    step = np.where((out > 0.15) & np.isfinite(step), step, -1.0)
-    near = np.where(far <= REACH_M, step, -1.0)
+    step = np.where((out > THIN_M - other[:, None]) & np.isfinite(step), step, -1.0)
+    near = np.where((far <= REACH_M) & (out > 0.15), step, -1.0)
     j = np.argmax(near - FAR_COST * far, axis=1)
     rows = np.arange(len(h))
     got = np.where(near[rows, j] > STEP_M, out[0, j] + FOOT_M, np.nan)
     # No curb near by: a turn lane was drawn as median. Its curb is the first one in from there.
     curb = (step > LANE_STEP_M) & (out < drawn[:, None] - REACH_M)
     curb &= (step >= np.roll(step, 1, axis=1)) & (step >= np.roll(step, -1, axis=1))
-    first = np.max(np.where(curb, out, 0.0), axis=1)
-    return np.where(np.isnan(got) & (first > 0.0), first + FOOT_M, got)
+    first = np.max(np.where(curb, out, -np.inf), axis=1)
+    return np.where(np.isnan(got) & np.isfinite(first), first + FOOT_M, got)
 
 
 def _settled(got: np.ndarray, drawn: np.ndarray) -> np.ndarray:
@@ -156,9 +160,9 @@ def to_curbs(p: shapely.Polygon, scan: CurbScan) -> shapely.Polygon:
     h = _heights(scan, line, normal, d)
     ring, n = [], min(int(SMOOTH_M / ROW_M) | 1, (len(line) - 1) | 1)
     n -= 2 * (n > len(line))
-    for sign, was in zip((1, -1), drawn, strict=True):
-        v = _settled(_side(h, d, was, sign), was)
-        v = np.maximum(savgol_filter(v, n, 1), 0.1)
+    for sign, was, other in zip((1, -1), drawn, drawn[::-1], strict=True):
+        v = _settled(_side(h, d, was, other, sign), was)
+        v = np.maximum(savgol_filter(v, n, 1), np.minimum(THIN_M - other, 0.1))
         ring.append(line + sign * v[:, None] * normal)
     out = shapely.Polygon(np.concatenate([ring[0], ring[1][::-1]])).buffer(0)
     size = min(ROUND_M, 0.45 * out.area / (len(line) * ROW_M))
