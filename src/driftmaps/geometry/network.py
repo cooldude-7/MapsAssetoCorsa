@@ -1686,6 +1686,8 @@ def build_network(
             isl = ring.buffer(-float(np.max(sr.model.half_width)) - 0.3, quad_segs=8)
             if not isl.is_empty and isl.area >= MIN_LOOP_ISLAND_M2:
                 loop_islands.append(isl)
+                # (paved up to it, whatever becomes of the road's outer edge)
+                poly = _union([poly, ring])
         carriage.append(poly)
         if sr.shoulder > 0:
             lo, ro = road_columns(m, m.outer), road_columns(m, -m.outer)
@@ -1897,6 +1899,7 @@ def build_network(
     if curbs is not None:
         old_medians = _union([p for p, k in medians if k != "grass"])
     if stand:
+        loop_islands = _loops_as_scanned(loop_islands, stand)
         own = _union([*loop_islands, *(p.pavement for p in rb_parts)])
         medians = _islands_as_scanned(
             medians, stand, own, _union([*carriage, *asphalt_q[~hidden_seg]]),
@@ -3453,6 +3456,20 @@ def _without_jog(p: shapely.Polygon, disc: shapely.Geometry) -> shapely.Polygon:
     q = shapely.Polygon(ring[keep], p.interiors).buffer(0)
     fine = q.geom_type == "Polygon" and q.symmetric_difference(p).area < JOG_MOST_M2 * len(at)
     return shapely.simplify(q, 0.02) if fine else p
+
+
+def _loops_as_scanned(islands, stand) -> list[shapely.Geometry]:
+    """The turning loops' `islands` as the laser scan has them, where it shows one that fills
+    about the same place (`stand`: see `_islands_as_scanned`)."""
+    out = []
+    for isl in islands:
+        seen = [q for disc, found in stand if disc.contains(isl) for q in found
+                if q.intersection(isl).area > LOOP_ALIKE * q.union(isl).area]  # fmt: skip
+        out.append(max(seen, key=lambda q: q.intersection(isl).area) if seen else isl)
+    return out
+
+
+LOOP_ALIKE = 0.6
 
 
 def _islands_as_scanned(medians, stand, own, lanes, ground) -> list[tuple[shapely.Polygon, str]]:

@@ -1,6 +1,7 @@
-"""A bridge goes as wide as its own curbs in the laser scan are apart."""
+"""Bridges and turning loops have the curbs the laser scan shows."""
 
 import numpy as np
+import shapely
 
 from driftmaps.geometry.road_fit import RoadFit, _unread_decks
 
@@ -29,3 +30,13 @@ def test_railings_seen_here_and_there_are_no_curbs():
     assert not seen.any() and (unread == deck).all()
     unread, seen = _unread_decks(deck, _fit(np.full(200, np.nan), np.full(200, np.nan)))
     assert not seen.any() and (unread == deck).all()
+
+
+def test_a_turning_loops_island_is_as_the_laser_scan_has_it():
+    from driftmaps.geometry.network import _loops_as_scanned
+
+    drawn, far = shapely.Point(0, 0).buffer(8.0), shapely.Point(60, 0).buffer(8.0)
+    real = shapely.Point(1.0, 0.5).buffer(8.3)
+    pole, disc = shapely.Point(3, 3).buffer(0.8), shapely.Point(0, 0).buffer(30.0)
+    assert _loops_as_scanned([drawn, far], [(disc, [pole, real])]) == [real, far]
+    assert _loops_as_scanned([drawn], [(disc, [pole])]) == [drawn]
