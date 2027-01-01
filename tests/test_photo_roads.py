@@ -992,3 +992,51 @@ def test_a_road_is_read_again_until_its_line_stands_still(monkeypatch):
     fit = photo.read(s, xz, left, np.full(n, 4.0), no, no, yes, ["residential"] * n)
     assert np.abs(fit.shift - true).max() < 0.4
     assert reads == pytest.approx([0.0, -3.0, -4.2])
+
+
+def test_a_street_of_lawns_has_no_curbs_from_end_to_end(monkeypatch):
+    """Two pieces of one street, grass right beside the asphalt (the short one shows next to
+    nothing by itself): both lose their curbs, and the large one is read again without. A street
+    with curbs, and one with a sidewalk, keep them."""
+    from driftmaps.geometry import road_fit
+
+    s = np.arange(0.0, 100.0, 2.0)
+    n = len(s)
+    xz, left = np.stack([s, 0 * s], axis=1), np.tile([0.0, -1.0], (n, 1))
+
+    def fit(curb, lawn):
+        no = np.zeros(n, bool)
+        return road_fit.RoadFit(np.full(n, 4.0), np.zeros(n), ~no, no,
+                                beside=np.array([curb, lawn]))  # fmt: skip
+
+    fits = [fit(2.0, 170.0), fit(3.0, 4.0), fit(120.0, 15.0), fit(0.0, 150.0)]
+    first = list(fits)
+    large = (s, xz, left, np.full(n, 4.0), np.zeros(n, bool), np.zeros(n), np.ones(n, bool), [])
+    small = (s, xz, left)
+    photo, reads = PhotoRoads(None), []
+    monkeypatch.setattr(photo, "read", lambda *how: reads.append(how) or fit(0.0, 180.0))
+    monkeypatch.setattr(photo, "_walks_along", lambda f, *_a: float(f is first[3]))
+    photo._without_curbs(fits, [(0, "Green", large), (1, "Green", small), (2, "Grey", small),
+                                (3, None, large)])  # fmt: skip
+    assert [f.no_curb for f in fits] == [True, True, False, False]
+    assert len(reads) == 1 and not reads[0][4].any()
+    assert fits[0] is not first[0] and fits[1] is first[1]
+
+
+def test_asphalt_goes_to_the_grass_where_no_curb_is(monkeypatch):
+    """The photo ends the asphalt half a metre before the lawn, along the worn strip. Without a
+    curb the scan's edge counts, and where that is hidden the photo's, as much farther out."""
+    from driftmaps.geometry import street_curbs
+
+    s = np.arange(ROWS) * 0.5
+    xz, left = np.stack([s, 0 * s], axis=1), np.tile([0.0, -1.0], (ROWS, 1))
+    lawn = np.full(ROWS, 3.6)
+    lawn[50:80] = np.nan
+    monkeypatch.setattr(street_curbs, "read_lawns", lambda *_a: [lawn, np.full(ROWS, np.nan)])
+    photo, no = PhotoRoads(None, scan=object()), np.zeros(ROWS, bool)
+    for curbed, want in ((no, 3.6), (~no, 3.1)):
+        read = RoadRead(s, np.full(ROWS, 3.1), np.full(ROWS, 3.3), ~no)
+        photo._lay_lawns(read, s, xz, left, curbed)
+        assert read.left == pytest.approx(np.full(ROWS, want))
+        assert read.right == pytest.approx(np.full(ROWS, 3.3))
+        assert curbed.any() or (read.lawn_left[0] and not read.lawn_left[60])

@@ -94,6 +94,9 @@ BEYOND_MOST_M = 5.0  # no lane between a road's edge line and its curb is wider
 BEYOND_ALONG_M = 50.0
 LANE_LIKE_M, TURN_ROOM_M = 1.2, 4.6
 BIKE_ROOM_M = 1.9  # a curb this near the edge line: a gutter or a bike lane between them
+NO_CURB, NO_CURB_M, NO_CURB_WALK = 0.15, 30.0, 0.3  # a street of grass edges has so much
+# curb or sidewalk for each metre of them at most, and so many metres of them at least
+NARROW_SHARE = 0.35  # so much of a street with grass right beside both edges is a narrow one
 AGAIN_MOST, AGAIN_LONG_M = 3, 30.0  # times; how long it is still off for another one
 AGAIN_M = 0.8  # the road swings beside the map's line by more: its lines are read again
 SIDES_END_M = 3.0  # a street's ends stay where the next one goes on
@@ -211,6 +214,8 @@ class RoadFit:
     bare_right: np.ndarray | None = None
     lined_left: np.ndarray | None = None  # an edge line, there or beside a curb further on
     lined_right: np.ndarray | None = None
+    beside: np.ndarray | None = None  # `RoadRead.beside`
+    no_curb: bool = False  # a street whose asphalt ends at the grass
 
     def centre_at(self, i: int) -> tuple[int, float] | None:
         """(how many yellow lines, their middle's offset) the photo shows around station `i`;
@@ -761,6 +766,10 @@ def _joined(tracks: list[Track], s: np.ndarray, free: np.ndarray) -> list[Track]
     return out
 
 
+def _or_no(v: np.ndarray | None) -> np.ndarray | bool:
+    return False if v is None else v
+
+
 def fit_road(
     read: RoadRead,
     s: np.ndarray,
@@ -822,6 +831,12 @@ def fit_road(
     if read.curb_left is not None and read.curb_right is not None:  # measured, not guessed
         both = read.curb_left & read.curb_right & free & np.isfinite(w)
         bad &= ~(both & (w > 0.8 * WIDTH_M[0]) & (w < np.maximum(most, WIDTH_M[1])))
+    if read.lawn_left is not None and read.lawn_right is not None and not one.any():
+        # Photo and scan have the same edges on both sides: a street that is so narrow.
+        both = (read.lawn_left | _or_no(read.curb_left)) & (read.lawn_right | _or_no(
+            read.curb_right)) & free & np.isfinite(w)  # fmt: skip
+        both = _mean(both.astype(float), r, 3 * EDGE_WINDOW_M) > NARROW_SHARE
+        bad &= ~(both & free & (w > WIDTH_M[0]) & (w < want))
     # One edge only (the other hidden, or beyond the strip): the width goes on, it leads.
     lone = free & ~old & (np.isfinite(e_l) != np.isfinite(e_r))
     a_l, a_r = np.where(lone, e_l, np.nan), np.where(lone, e_r, np.nan)
@@ -904,6 +919,7 @@ def fit_road(
     pick = lambda v: np.interp(s, r, v)  # noqa: E731
     new_half, shift = pick((f_l + f_r) / 2), pick((f_l - f_r) / 2)
     fit = RoadFit(new_half, shift, pick(known.astype(float)) > 0.5, np.zeros(n, bool))
+    fit.beside = read.beside
     row = np.clip(np.searchsorted(r, s), 0, len(r) - 1)
     for name, m, seen, edge in (("edge_left", f_l, read.curb_left, e_l0),
                                 ("edge_right", f_r, read.curb_right, e_r0)):  # fmt: skip
@@ -2056,6 +2072,10 @@ class PhotoRoads:
             edge = at - street_curbs.FACE_M + back
             setattr(read, side, np.where(seen, edge, getattr(read, side)))
             setattr(read, f"curb_{side}", seen)
+            if read.beside is None:
+                read.beside = np.zeros(2)
+            grass = np.zeros(len(seen), bool) if found.lawns is None else found.lawns[k] & seen
+            read.beside += np.array([(seen & ~grass).sum(), grass.sum()]) * street_curbs.ROW_M
             out = getattr(read, f"outside_{side}")
             if out is not None:
                 setattr(read, f"outside_{side}", np.where(seen, 0.0, out))
@@ -2076,6 +2096,17 @@ class PhotoRoads:
             known = np.zeros(len(edge), bool) if known is None else known
             with np.errstate(invalid="ignore"):
                 here = np.isfinite(lawn) & ~known & ~(edge - back < lawn + LAWN_OVER_M)
+                near = np.abs(edge - back - lawn) < LAWN_OVER_M
+            setattr(read, f"lawn_{side}", here | near)
+            if read.beside is not None:
+                read.beside[1] += (np.isfinite(lawn) & ~known).sum() * street_curbs.ROW_M
+            bare = getattr(read, f"bare_{side}")
+            if near.any() and not np.any(back) and (bare is None or not bare.any()):
+                # A street without curbs: the scan has its edge sharper than the photo, which
+                # sees the worn strip along the grass as no asphalt.
+                off = np.clip(np.median((lawn - edge)[near]), 0.0, LAWN_OVER_M)
+                edge = np.where(near, lawn, np.where(known, edge, edge + off))
+                setattr(read, side, edge)
             if not here.any():
                 continue
             setattr(read, side, np.where(here, lawn + back, edge))
@@ -2544,7 +2575,7 @@ class PhotoRoads:
         from driftmaps.geometry.network import side_road_width
 
         fits: list[RoadFit | None] = []
-        geo = []
+        geo, again = [], []
         if self.scan is not None:  # all at once: the blocks are read side by side
             near = [street_curbs.beside(np.asarray(r["xz"], float)) for r in raw
                     if graph.ways[int(r["ways"][0])].tags.get("highway")
@@ -2584,6 +2615,9 @@ class PhotoRoads:
                 if r["end"][0] in ("ring", "route", "road"):
                     clear &= s < s[-1] - near
                 fit = self.read(s, xz, left, half, curbed, ow, clear, hw)
+                if fit is not None and curbed.mean() > 0.5 and not ow.any():
+                    again.append((len(fits), tags[len(tags) // 2].get("name"),
+                                  (s, xz, left, half, np.zeros(len(s), bool), ow, clear, hw)))
                 if fit is None:
                     no = np.zeros(len(s), bool)
                     fit = RoadFit(half.copy(), np.zeros(len(s)), no, no.copy())
@@ -2592,10 +2626,39 @@ class PhotoRoads:
             ):  # fmt: skip
                 half = 0.5 * _mean(np.array([side_road_width(x) for x in tags]), s, 15.0)
                 fit = self.read_small(s, r["xz"], left, half)
+                if fit is not None:
+                    again.append((len(fits), tags[len(tags) // 2].get("name"),
+                                  (s, r["xz"], left)))
             fits.append(fit)
+        self._without_curbs(fits, again)
         self._meet(raw, fits, geo, graph, route_tree, graph.ring_nodes)
         pts = np.concatenate([np.zeros((0, 2)), *self._used])
         self.known = cKDTree(pts) if len(pts) else None
+
+    def _without_curbs(self, fits, again) -> None:
+        """Finds the streets without curbs and reads the larger ones once more as such (`again`:
+        which of `fits`, the street's name, how it was read): all of one by its name, or it would
+        change at a side street."""
+        streets = defaultdict(lambda: np.zeros(3))
+        for k, name, how in again:
+            if fits[k].beside is not None:
+                walks = self._walks_along(fits[k], *how[:3])
+                streets[name or k] += [*fits[k].beside, walks * how[0][-1]]
+        for k, name, how in again:
+            curb, lawn, walk = streets[name or k] if (name or k) in streets else (1.0, 0.0, 0.0)
+            if lawn < NO_CURB_M or curb > NO_CURB * lawn or walk > NO_CURB_WALK * lawn:
+                continue
+            fit = self.read(*how) if len(how) > 3 else fits[k]  # (a small one ends there as read)
+            if fit is not None:
+                fits[k], fit.no_curb = fit, True
+                self.stats["no_curb_km"] += how[0][-1] / 1000.0
+
+    def _walks_along(self, fit: RoadFit, s, xz, left) -> float:
+        """Share of a street with a surveyed sidewalk beside it."""
+        if self.walks is None or self.walks.concrete.tree is None:
+            return 0.0
+        both = self.walks.concrete.sides(xz + left * fit.shift[:, None], left, fit.half, False)
+        return float(np.mean(both[0] | both[1]))
 
     def _meet(self, raw, fits, geo, graph, route_tree, ring_nodes) -> None:
         ends = defaultdict(list)

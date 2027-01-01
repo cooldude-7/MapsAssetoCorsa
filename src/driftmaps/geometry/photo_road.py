@@ -100,6 +100,10 @@ class RoadRead:
     gravel_right: np.ndarray | None = None  # line, up to the edge, that is no asphalt
     curb_left: np.ndarray | None = None  # (N,) this edge is a curb of the laser scan
     curb_right: np.ndarray | None = None
+    lawn_left: np.ndarray | None = None  # the scan has the grass begin right there too
+    lawn_right: np.ndarray | None = None
+    beside: np.ndarray | None = None  # (2,) metres of its sides with a curb of the scan, and
+    # without one right at the grass
     verge_left: np.ndarray | None = None  # (N,) where the asphalt ends at pale bare ground (dust,
     verge_right: np.ndarray | None = None  # gravel, concrete), NaN: nowhere
     bare_left: np.ndarray | None = None  # (N,) the road ends there (`road_fit`)

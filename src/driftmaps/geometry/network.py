@@ -219,6 +219,7 @@ _ROAD_CLASSES = frozenset(
     "motorway trunk primary secondary tertiary unclassified residential living_street road "
     "busway service track".split()
 )
+NO_CURB_SHOULDER_M = 0.3  # the worn strip between asphalt and lawn
 _RURAL_SHOULDER_CLASSES = frozenset(
     "motorway trunk primary secondary tertiary unclassified road".split()
 )
@@ -1523,6 +1524,9 @@ def build_network(
                     bare(m0.centre[:, [0, 2]], m0.half_width)):  # fmt: skip
                 curbed[k] = np.zeros(len(m0), bool)
                 level.add(k)
+        for k, r in enumerate(raw):  # its asphalt ends at the grass, as the laser scan shows
+            if curbed[k] is not None and getattr(r.get("fit"), "no_curb", False):
+                curbed[k] = np.zeros(len(models0[k]), bool)
     for i in order:
         r, m0 = raw[i], models0[i]
         xz = m0.centre[:, [0, 2]]
@@ -1555,6 +1559,8 @@ def build_network(
             shoulder = 0.0  # curbed: the urban section takes the shoulder's place
         if i in level:
             shoulder = 0.0
+        if getattr(r.get("fit"), "no_curb", False):
+            shoulder = NO_CURB_SHOULDER_M
         ow = is_oneway(tags)
         along = bool(r["along"][len(r["along"]) // 2])
         oneway = 0 if ow == 0 else (ow if along else -ow)
