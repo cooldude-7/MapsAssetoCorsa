@@ -88,6 +88,12 @@ def test_a_pinched_street_is_found_in_the_map():
     assert hits and all(abs(h["xz"][0]) < 1 and 40 < h["xz"][1] < 65 for h in hits)
 
 
+def test_a_street_with_a_hole_across_it_is_found():
+    assert street_edge.street_gap(ctx(REAL)) == {}
+    (hit,) = street_edge.street_gap(ctx(REAL.difference(shapely.box(-9, 50, 9, 58))))["street_gap"]
+    assert hit["length"] == pytest.approx(8.0, abs=1.0) and abs(hit["xz"][1] - 54.0) < 1.0
+
+
 def test_a_street_beside_its_curbs_is_found():
     assert street_edge.street_edge(ctx(REAL, middle=1.3)) == {}  # (only its line is off)
     aside = shapely.affinity.translate(REAL, 1.3)
@@ -188,8 +194,10 @@ def test_corners_built_out_between_intersections_are_followed():
 
     corner = SimpleNamespace(node=1, xz=np.zeros(2), fillets=shapely.Polygon())
     carriage = [built]
+    lane = SimpleNamespace(paved=True, highway="service", xz=np.array([[-90.0, 0], [90.0, 0]]),
+                           model=SimpleNamespace(half_width=np.full(2, HALF - GUTTER)))  # fmt: skip
     over, _ = _photo_outline(
-        [crossing], [corner], {1}, [SimpleNamespace(paved=True, highway="service")], carriage,
+        [crossing], [corner], {1}, [lane], carriage,
         np.zeros(0, object), None, curb_scan.CurbScan(Narrowed()), between=places,
     )  # fmt: skip
     assert over.is_empty
@@ -277,3 +285,24 @@ def test_a_scrap_beside_the_driven_road_goes_where_that_has_no_sidewalk():
         bands = {"walk": scrap}
         _no_scraps(bands, shapely.box(200, 0, 210, 5), walked)
         assert abs(bands["walk"].area - left) < 0.1
+
+
+def test_a_lane_keeps_its_asphalt_where_a_sidewalk_crosses_it():
+    from types import SimpleNamespace as NS
+
+    from driftmaps.geometry.network import _close_gaps
+
+    xz = np.stack([np.zeros(41), np.arange(41.0)], axis=1)
+    side = NS(xz=xz, paved=True, model=NS(half_width=np.full(41, 3.0)))
+    lane = shapely.box(-3, 0, 3, 40)
+    cut, notched = lane.difference(shapely.box(-9, 18, 9, 22)), lane.difference(
+        shapely.box(1.5, 18, 9, 22))  # fmt: skip
+    carriage = [cut]
+    _close_gaps([side], [lane], carriage, [])
+    assert lane.difference(carriage[0]).area < 0.5
+    carriage = [notched]
+    _close_gaps([side], [lane], carriage, [])
+    assert carriage[0] is notched  # no more than that
+    other = [cut]  # ... nor where another road lies there
+    _close_gaps([side], [lane], other, [shapely.box(-20, 17, 20, 23)])
+    assert other[0] is cut

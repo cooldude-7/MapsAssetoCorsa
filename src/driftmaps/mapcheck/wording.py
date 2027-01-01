@@ -20,6 +20,7 @@ KINDS: dict[str, str] = {
     "island_not_there": "This traffic island is not there in reality.",
     "street_off_curb": "The edge of this street is not where its real curb is.",
     "street_pinch": "This street gets narrower or wider for a few metres, and no real curb does.",
+    "street_gap": "A street or lane is interrupted: a piece of it has no asphalt.",
     "street_on_grass": "A street lies beside the real one, on the grass.",
     "curb_not_seen": "The real curbs of this intersection are hidden, so they are a guess.",
     # Things in the way

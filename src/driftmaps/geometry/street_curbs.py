@@ -38,6 +38,7 @@ ROAD_LIGHT = 1.15  # asphalt: up to so much brighter than most of it
 ASIDE_M, ASIDE_ROW_M = 12.0, 2.0  # a street this far beside its line on the map is still found ...
 ASIDE_OFF, ASIDE_LONG_M = 0.6, 15.0  # ... where the line has less asphalt under it for so long ...
 ASIDE_ON = 0.8  # ... and the place beside it so much
+ROOF_M, ROOF_IN_M = 6.5, 1.0  # no ground over such a width: a roof; no lane runs further under it
 LAWN_LIGHT, LAWN_GREEN = (1.12, 1.35), (0.05, 0.16)  # from asphalt to grass: how much brighter
 # than the street's middle in the scan, how much greener in the photo
 LAWN_ALONE = (1.15, 1.35)  # ... without the photo saying the same: new asphalt is darker too
@@ -310,6 +311,7 @@ def on_asphalt(scan: CurbScan, p: np.ndarray, left: np.ndarray, half: np.ndarray
     fine = np.arange(-reach, reach + 0.25, 0.5)
     at = p[:, None] + left[:, None] * fine[None, :, None]
     light = lights_along(scan, p, at)
+    roof = _roofs(light, 0.5)
     know = np.isfinite(light)
     leaf = np.zeros(light.shape)
     if green is not None:
@@ -320,7 +322,9 @@ def on_asphalt(scan: CurbScan, p: np.ndarray, left: np.ndarray, half: np.ndarray
     # What is not green is mostly asphalt; without a photo the darkest of it all.
     bare = light[know & (leaf < GRASS_GREEN)] if green is not None else light[know]
     dark = np.nanquantile(bare, 0.5 if green is not None else 0.12) if len(bare) else 1.0
-    road = know & (light < ROAD_LIGHT * dark) & (leaf < GRASS_GREEN)
+    with np.errstate(invalid="ignore"):
+        road = know & (light < ROAD_LIGHT * dark) & (leaf < GRASS_GREEN)
+    know |= roof
     sums, many = (np.pad(np.cumsum(v, axis=1), ((0, 0), (1, 0))) for v in (road, know))
     out = np.full((len(p), len(off)), np.nan)
     for k, o in enumerate(off):
@@ -333,10 +337,24 @@ def on_asphalt(scan: CurbScan, p: np.ndarray, left: np.ndarray, half: np.ndarray
     return out
 
 
+def _roofs(light: np.ndarray, step: float) -> np.ndarray:
+    """Which cells of `light` (N, K; every `step` metres across) lie under a building: cars and
+    trees leave smaller holes in the scan."""
+    return binary_opening(np.isnan(light), np.ones((3, int(ROOF_M / step))))
+
+
+def _under_a_roof(scan: CurbScan, p: np.ndarray, left: np.ndarray, half: np.ndarray) -> np.ndarray:
+    """(N,) where a street of this `half` width on the line `p` would run into a building."""
+    off = np.arange(-half.max() - ROOF_M, half.max() + ROOF_M + 0.25, 0.5)
+    light = lights_along(scan, p, p[:, None] + left[:, None] * off[None, :, None])
+    return (_roofs(light, 0.5) & (np.abs(off) < half[:, None] - ROOF_IN_M)).any(axis=1)
+
+
 def beside_the_map(scan: CurbScan, p: np.ndarray, left: np.ndarray, half: np.ndarray,
                    green: Green | None = None) -> np.ndarray | None:  # fmt: skip
     """How far (N,) to the `left` of its line on the map (`p`, every `ROW_M`) a street really
-    lies, where the map has it on the lawns beside; None: it lies about right, or nowhere."""
+    lies, where the map has it on the lawns beside or in a building's wall; None: it lies about
+    right, or nowhere."""
     step = int(round(ASIDE_ROW_M / ROW_M))
     if len(p) < 8 * step:
         return None
@@ -344,12 +362,18 @@ def beside_the_map(scan: CurbScan, p: np.ndarray, left: np.ndarray, half: np.nda
     off = np.arange(-ASIDE_M, ASIDE_M + 0.25, 0.5)
     share = on_asphalt(scan, p[rows], left[rows], half[rows], off, green)
     now = share[:, len(off) // 2]
-    if np.isfinite(now).mean() < 0.4 or np.nanmean(now < ASIDE_OFF) * len(p) * ROW_M < ASIDE_LONG_M:
+    roof = _under_a_roof(scan, p[rows], left[rows], half[rows])
+    bad = (now < ASIDE_OFF) | roof
+    if np.isfinite(now).mean() < 0.4 or bad.mean() * len(p) * ROW_M < ASIDE_LONG_M:
         return None
     score = np.nan_to_num(share, nan=0.5) - 0.01 * np.abs(off)
     path = best_path(np.concatenate([score, score[::-1]]), 2, 0.1)[: len(rows)]
     there = share[np.arange(len(rows)), path]
-    if np.nanmean(there) < ASIDE_ON or np.nanmean(there) < np.nanmean(now) + 0.25:
+    if roof.sum() * ASIDE_ROW_M >= ASIDE_LONG_M:  # (elsewhere it may lie right)
+        better = np.nanmean(there[roof]) > np.nanmean(now[roof]) + 0.1
+    else:
+        better = np.nanmean(there) > ASIDE_ON and np.nanmean(there) > np.nanmean(now) + 0.25
+    if not better:
         return None
     return np.interp(np.arange(len(p)), rows, gaussian_filter1d(off[path], 3.0, mode="nearest"))
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 import shapely
-from scipy.ndimage import grey_closing, grey_opening, median_filter
+from scipy.ndimage import grey_closing, grey_opening, label, median_filter
 from scipy.spatial import cKDTree
 
 from driftmaps.geometry.outline_photo import SCAN_REACH_M, read_edges
@@ -30,6 +30,7 @@ RUN_M = 5.0  # (cars at the curb are out of the scan; shorter ones are a drivewa
 PINCH_M = 0.6
 PINCH_REACH_M = 60.0  # what is wider or narrower for longer than this is a lane more or less
 PINCH_LEAST_M = 3.0
+GAP_PAVED_M = 3.0
 GAP_M = 12.0  # where a curb steps in or out the scan loses it for so long
 CUT_M = 14.0
 SIDE_REACH_M = 6.0
@@ -301,6 +302,30 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
                  for i, d, n in pinches(width, real | on_deck)
                  if scan is None or not curbs_agree(net, p[i], 0.5 * n)]  # fmt: skip
     return {"street_pinch": hits} if hits else {}
+
+
+def street_gap(ctx: Ctx) -> dict[str, list[dict]]:
+    """Streets and lanes that are not paved in their own middle for a few metres."""
+    net = ctx.net
+    parts = [*_road(net), *(shapely.get_parts(net.polygons["islands"])
+                            if net.polygons.get("islands") is not None else ())]  # fmt: skip
+    parts = np.array([p for p in parts if not p.is_empty], object)
+    tree, hits = shapely.STRtree(parts), []
+    for r in net.side_roads:
+        if not r.paved or r.length < 2 * GAP_PAVED_M:
+            continue
+        line = shapely.LineString(r.xz)
+        s = np.arange(GAP_PAVED_M, r.length - GAP_PAVED_M + 0.01, ROW_M)
+        p = shapely.line_interpolate_point(line, s)
+        on = np.zeros(len(p), bool)
+        on[tree.query(p, predicate="intersects")[0]] = True
+        where = shapely.get_coordinates(p)
+        runs, count = label(~on)
+        for k in range(1, count + 1):
+            g = np.flatnonzero(runs == k)
+            if len(g) * ROW_M >= GAP_PAVED_M:
+                hits.append({**ctx.where(where[g[len(g) // 2]]), "length": len(g) * ROW_M})
+    return {"street_gap": hits} if hits else {}
 
 
 def street_edge(ctx: Ctx) -> dict[str, list[dict]]:
