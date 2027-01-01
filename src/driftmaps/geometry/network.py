@@ -1824,7 +1824,8 @@ def build_network(
             keep = _union([*(p for p, _ in medians), *(p.pavement for p in rb_parts),
                            _union([*bridge, *(d.polygon for d in net.decks)]).buffer(8.0)])
             road = road.difference(route_cut).buffer(0.1).buffer(-0.1)
-            places = _off_their_curbs(np.concatenate(seen), road, net.intersections, keep)
+            places = _off_their_curbs(np.concatenate(seen), road, net.intersections, keep,
+                                      net.verges)  # fmt: skip
             if places:
                 more_cut, _ = _photo_outline(
                     net.intersections, junctions, {j.node for j in curbed_corners}, sides,
@@ -2825,6 +2826,7 @@ SCAN_ISLAND_LEAST_M2 = 2.0
 PHOTO_CORNER_KINDS = ("signal", "all_way", "stop", "yield")
 # Between the intersections: curbs so far off the street as built, for so long ...
 BETWEEN_OFF_M, BETWEEN_MOST_M, BETWEEN_LEAST_M = 0.5, 3.0, 4.0
+BEHIND_VERGE_M = 6.0  # no street is that narrow
 VERGE_GAP_M, VERGE_ALIKE_M = 80.0, 0.6
 SCRAP_M2, SCRAP_BESIDE_M, SCRAP_ROUTE_M = 15.0, 0.25, 4.0  # sidewalk that leads nowhere
 BETWEEN_NEXT_M, BETWEEN_BAY_M = 0.8, 7.0  # ... or, further out, one curb without a gap so long
@@ -2928,7 +2930,7 @@ def _verge_lines(model, route_fit, sides) -> shapely.MultiLineString:
                     continue
                 line = np.interp(m.s[a : b + 1], m.s[[a, b]], at[[a, b]])
                 gap = slice(a, b + 1)
-                if np.mean(np.abs(at[gap] - line) < VERGE_ALIKE_M) > 0.7:
+                if np.mean(~(np.abs(at[gap] - line) >= VERGE_ALIKE_M)) > 0.7:  # (NaN: not seen)
                     at = at.copy()
                     at[gap], on[gap] = line, True
             edge = road_columns(m, np.nan_to_num(at))[:, [0, 2]]
@@ -3141,11 +3143,12 @@ def _distance_to(line: shapely.Geometry, at: np.ndarray) -> np.ndarray:
 
 def _off_their_curbs(
     points: np.ndarray, road: shapely.Geometry, xs: Sequence[Intersection],
-    keep_out: shapely.Geometry,
+    keep_out: shapely.Geometry, verges: shapely.Geometry | None = None,
 ) -> list[tuple[np.ndarray, float]]:  # fmt: skip
     """Where between the intersections the real curbs (`points` (N, 2) of the scan) leave the
     built `road` for a while, as corners built out into the street and bus bays do: (middle,
-    metres round it). A street of one width goes straight past those."""
+    metres round it). A street of one width goes straight past those. Behind an edge without a
+    curb (`verges`) stands no curb of the road: a bank, or the sidewalk's."""
     from driftmaps.geometry import outline_photo as op
     from driftmaps.geometry.street_curbs import FACE_M
 
@@ -3160,6 +3163,8 @@ def _off_their_curbs(
     off = np.where(shapely.contains(road, at), -off, off) - FACE_M
     bad = (np.abs(off) > BETWEEN_OFF_M) & (np.abs(off) < BETWEEN_MOST_M)
     bad &= ~shapely.dwithin(at, keep_out, 1.0)
+    if verges is not None and not verges.is_empty:
+        bad &= (off < 0.0) | ~shapely.dwithin(at, verges, BEHIND_VERGE_M)
     for x in xs:
         if x.kind in PHOTO_CORNER_KINDS:
             full = op.FULL_M if x.kind == "signal" else op.SMALL_M[0]

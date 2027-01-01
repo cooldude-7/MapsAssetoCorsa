@@ -52,6 +52,7 @@ PULLS = 8  # rounds in which the curve is drawn to where it misses a curb (`as_l
 HOME_COST = 0.015  # per metre from the edge as built
 HOLD = 0.02  # against moving a curb without a reason
 HOLD_END = 30.0  # ... and where the intersection ends
+VERGE_BESIDE, VERGE_PAST_M = 0.35, 0.5
 VERGE_M, ALONGSIDE = 1.6, 0.12  # an edge this near a verge, and hardly turning from it
 BARE_LONG_M, BARE_IN_M = 30.0, (6.0, 3.5)  # a side without a curb: looked at so far along, inside
 CURBED, BARE_SEEN = 0.45, 0.3  # shares of it with a curb (at most), with the ground's edge
@@ -221,11 +222,19 @@ def read_edges(
             continue
         known, verge = np.zeros(n, bool), np.full(n, np.nan)
         soft, grassy = np.zeros(n, bool), np.zeros(n, bool)
+        outside = np.zeros(score.shape, bool)
         if verges is not None and not verges.is_empty:
             verge = _back_home(p, normal, verges, VERGE_M)
             turn = np.abs(np.roll(verge, -2) - np.roll(verge, 2)) / (4 * ALONG_M)
             known = np.nan_to_num(turn, nan=1.0) < ALONGSIDE  # (not a corner that leaves it)
             score[known] = -np.abs(across - behind_m)
+            # Farther out than such an edge a step is a bank's or the sidewalk's.
+            edge = _back_home(p, normal, verges, reach)
+            turn = np.abs(np.roll(edge, -2) - np.roll(edge, 2)) / (4 * ALONG_M)
+            beside = (np.nan_to_num(turn, nan=1.0) < VERGE_BESIDE) & (edge > -ALONG_M)
+            past = across[None, :] > np.nan_to_num(edge)[:, None] + behind_m + VERGE_PAST_M
+            outside = past & beside[:, None]
+            score -= PASSED * outside
         if scan is not None and steep > STEEP[0]:
             score -= PASSED * _over_the_walk(scan, sample, p, normal, across)
         path = best_path(score - HOME_COST * np.abs(across), 1 if scan is None else steep,
@@ -236,7 +245,7 @@ def read_edges(
             near = (np.arange(n)[:, None],
                     np.clip(path[:, None] + [-1, 0, 1], 0, len(across) - 1))  # fmt: skip
             over = _over_the_walk(scan, sample, p, normal, across)
-            clear = np.where(over, 0.0, np.maximum(curb, PALE * pale) - PASSED * passed)
+            clear = np.where(over | outside, 0.0, np.maximum(curb, PALE * pale) - PASSED * passed)
             missed = np.where(clear.max(axis=1) > MISSED,
                               across[clear.argmax(axis=1)] - (behind_m - CURB_TOP_M), np.nan)
             there = curb[near].max(axis=1) > CURB_SURE

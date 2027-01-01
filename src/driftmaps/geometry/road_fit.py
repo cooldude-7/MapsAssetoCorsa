@@ -69,7 +69,7 @@ from driftmaps.geometry.photo_road import (
     read_stop_line,
 )
 from driftmaps.geometry.photo_road import offsets as read_offsets
-from driftmaps.geometry.steady import steady_edge
+from driftmaps.geometry.steady import steady, steady_edge
 from driftmaps.geometry.streetscape import SIDEWALK_LOCAL_M, SidewalkIndex, section_offsets
 
 __all__ = ["FIT_CLASSES", "PhotoRoads", "RoadFit", "apply_layout", "fit_road", "join_fits",
@@ -87,6 +87,9 @@ LINE_ENDS = 12  # stations
 # ditch does so for shorter pieces only (0.06-0.13; curbs 0.6-0.95).
 STEADY_SHARE, STEADY_M, STEADY_WINDOW_M = 0.35, 0.35, 250.0
 CURBED_SHARE = 0.55  # a street with curbs has them at so much of its edge line
+BEYOND_MOST_M = 5.0  # no lane between a road's edge line and its curb is wider
+BEYOND_ALONG_M = 50.0
+LANE_LIKE_M, TURN_ROOM_M = 1.2, 4.6
 BIKE_ROOM_M = 1.9  # a curb this near the edge line: a gutter or a bike lane between them
 AGAIN_M = 0.8  # the road swings beside the map's line by more: its lines are read again
 SIDES_END_M = 3.0  # a street's ends stay where the next one goes on
@@ -113,6 +116,10 @@ EDGE_SHARE = 0.4  # both edges seen along at least this share of the window
 FADE_M = 25.0
 MAX_SHIFT_M = 3.5  # the map is seldom further off: another road
 OLD_PHOTO_M = 40.0
+UNSEEN_MOST_M = 70.0  # of an edge between two curbs: what the photo guesses there is dropped
+SPINE_SMOOTH_M, SPINE_EASE_M = 15.0, 24.0
+SOFT_ALONG_M, SOFT_CURBS = 40.0, 0.25  # so few real curbs near by: the edge is the photo's
+SOFT_SWING_M, SOFT_SHORT_M = 3.6, 60.0  # a swing of such an edge, over again so soon, is none
 HALF_ROAD_M = 2.0  # least room between a centre line and the asphalt's edge
 WIDTH_M = (5.0, 21.0)  # a believable asphalt width
 USE_WINDOW_M = 70.0
@@ -842,8 +849,20 @@ def fit_road(
     h0 = at(half)
     # Between two views of the edges the street goes on as it was, and small short swings are
     # the reading's.
-    m_l, m_r = (steady_edge(np.where(known, m - h0, np.nan), h0, r, one, EDGE_DIP_M)
-                for m in (m_l, m_r))  # fmt: skip
+    spine, sure = _spine(tracks, one, r)
+    steadied = []
+    for m, side, curbs in ((m_l, 1, read.curb_left), (m_r, -1, read.curb_right)):
+        m = m - side * spine
+        m = steady_edge(np.where(known, m - h0, np.nan), h0, r, one, EDGE_DIP_M)
+        # Beside a clear centre line an edge that only the photo shows (under trees, along a
+        # shoulder) does not go in and out by metres.
+        curbs = np.zeros(len(r)) if curbs is None else curbs.astype(float)
+        soft = sure & (_mean(curbs, r, SOFT_ALONG_M) < SOFT_CURBS)
+        if soft.any():
+            calm = steady(m, r, swell=SOFT_SWING_M, dip=SOFT_SWING_M, short=SOFT_SHORT_M)
+            m = np.where(soft, calm, m)
+        steadied.append(m + side * spine)
+    m_l, m_r = steadied
     f_l, f_r = m_l, m_r
     f_l, f_r = _mean(f_l, r, FADE_M), _mean(f_r, r, FADE_M)
     f_l, f_r = _mean(f_l, r, 12.0), _mean(f_r, r, 12.0)
@@ -955,6 +974,10 @@ def _to_curb(m: np.ndarray, seen: np.ndarray, edge: np.ndarray, r: np.ndarray) -
         k = np.flatnonzero(seen & (np.abs(edge - m) < CURB_FAR_M))
     if len(k) * 0.5 < SMALL_SEEN_M:
         return np.zeros(len(m))
+    was, m = m, m.copy()
+    for a, b in zip(k[:-1], k[1:], strict=True):  # from the one curb straight to the next
+        if 10.0 < (b - a) * 0.5 <= UNSEEN_MOST_M:
+            m[a : b + 1] = np.linspace(m[a], m[b], b - a + 1)
     d = median_filter((edge - m)[k], 9, mode="nearest")
     row = np.arange(len(m))
     full = np.interp(row, k, d)
@@ -969,7 +992,19 @@ def _to_curb(m: np.ndarray, seen: np.ndarray, edge: np.ndarray, r: np.ndarray) -
     j = np.clip(np.searchsorted(k, row), 0, len(k) - 1)
     far = np.minimum(np.abs(k[j] - row), np.abs(row - k[np.maximum(j - 1, 0)])) * 0.5
     full *= np.clip((2.0 * CURB_HOLD_M - far) / CURB_HOLD_M, 0.0, 1.0)
-    return gaussian_filter1d(full, CURB_SMOOTH_M / 0.5, mode="nearest")
+    return gaussian_filter1d(full + m - was, CURB_SMOOTH_M / 0.5, mode="nearest")
+
+
+def _spine(tracks: list[Track], one: np.ndarray, r: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(how the long yellow line of a two-way road swings (N,), in which rows it is there).
+    The map's line bends where the road does not; the yellow one goes with the road."""
+    middle = 0.5 * (_long_yellow(tracks, one, 1) - _long_yellow(tracks, one, -1))
+    there = np.isfinite(middle)
+    if not there.any():
+        return np.zeros(len(r)), there
+    middle = np.interp(r, r[there], middle[there] - np.median(middle[there]))
+    return _mean(middle, r, SPINE_SMOOTH_M), np.isfinite(
+        _fill(np.where(there, middle, np.nan), r, LINE_HOLD_M))  # fmt: skip
 
 
 def _lane_beside(tracks: list[Track], one: np.ndarray, side: int) -> np.ndarray:
@@ -1587,6 +1622,7 @@ def _steady_beyond(gap: np.ndarray, bare: np.ndarray, s: np.ndarray) -> np.ndarr
     near = np.lib.stride_tricks.sliding_window_view(gap[rows], n)
     with np.errstate(invalid="ignore"):
         at_it = near < BIKE_ROOM_M
+        near = np.where(near > BEYOND_MOST_M, np.nan, near)  # (a wall, the foot of a bank)
     steady = at_it.mean(axis=1) > CURBED_SHARE
     near = np.where(at_it, np.nan, near)
     some = np.isfinite(near).any(axis=1)
@@ -1597,7 +1633,8 @@ def _steady_beyond(gap: np.ndarray, bare: np.ndarray, s: np.ndarray) -> np.ndarr
         steady[some] |= like.mean(axis=1) > STEADY_SHARE
     # (at the ends of the stretch: the last whole window)
     out[rows] = steady[np.clip(np.arange(len(rows)) - n // 2, 0, len(steady) - 1)]
-    return out
+    with np.errstate(invalid="ignore"):  # (none near by: the edge line is all there is)
+        return out & (_mean((gap < BEYOND_MOST_M).astype(float), s, BEYOND_ALONG_M) > 0.1)
 
 
 def _edge_lines(lines: list[PaintLine], fit: RoadFit) -> list[PaintLine]:
@@ -1936,7 +1973,11 @@ class PhotoRoads:
                 self.stats["beside_km"] += float(here.mean()) * (s[-1] - s[0]) / 1000.0
         # Along the map's line, which wanders beside the road, straight paint looks bent and
         # is lost in pieces: the lines are read along the road's own middle.
-        move = _middle_line(fit, s, xz, left)
+        middle = _middle_line(fit, s, xz, left)
+        move = _along_yellow(fit, s, oneway, middle)
+        far = np.abs(move) > 3.0
+        if far.any() and self._other_road(xz, left, move, far):  # (that is its yellow line)
+            move = middle
         if len(s) > 1 and np.ptp(move) > AGAIN_M:
             got = self._again(s, xz, left, half, move, how)
             if got is not None and (
@@ -2057,7 +2098,12 @@ class PhotoRoads:
                 o = sign * t.offset
                 with np.errstate(invalid="ignore"):
                     k = (t.style > 0) & (o - sign * yellow > LANE_MIN_M)
-                    k &= (o > getattr(read, side) - back - BIKE_ROOM_M) & ~(line > o)
+                    # (with no edge in sight, or none where a turn lane would have it: a lane
+                    # as wide as the other side's)
+                    like = np.abs(o - sign * yellow - (at[other] + sign * yellow)) < LANE_LIKE_M
+                    out = getattr(read, side) - back
+                    k &= (o > out - BIKE_ROOM_M) | (like & ~(out - o < TURN_ROOM_M))
+                    k &= ~(line > o)
                 line = np.where(k, o, line)
             curb = getattr(read, f"curb_{side}")
             near_ = _mean(on[side].astype(float), read.s, 120.0) > 0.05
@@ -2634,6 +2680,23 @@ def _seen_width(fit: RoadFit) -> tuple[np.ndarray, np.ndarray]:
     if fit.pin is not None:
         width, sure = np.where(fit.pin, 2.0 * fit.half, width), np.where(fit.pin, PINNED, sure)
     return width, sure
+
+
+def _along_yellow(fit: RoadFit, s: np.ndarray, oneway: np.ndarray, move: np.ndarray) -> np.ndarray:
+    """`move` (N,) of a line to read a road along, where it has a long yellow centre line that
+    one's instead: an edge half hidden by trees sways beside the road, its paint does not."""
+    at, free = np.full(len(s), np.nan), np.asarray(oneway) == 0
+    lines = [ln for ln in fit.lines if ln.colour == "yellow"]
+    for ln in sorted(lines, key=lambda ln: -np.sum(ln.keep)):
+        there = np.zeros(len(s), bool)
+        there[:-1] |= ln.keep
+        there[1:] |= ln.keep
+        there &= np.isfinite(ln.offset)
+        if there.sum() * np.median(np.diff(s)) >= SURE_YELLOW_M:
+            at = np.where(np.isnan(at) & there & free, fit.shift + ln.offset, at)
+    at = _fill(at, s, LINE_HOLD_M)
+    there = np.isfinite(at)
+    return _mean(np.where(there, at, move), s, SPINE_EASE_M) if there.any() else move
 
 
 def _middle_line(fit: RoadFit, s: np.ndarray, xz: np.ndarray, left: np.ndarray) -> np.ndarray:
