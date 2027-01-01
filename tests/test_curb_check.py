@@ -303,6 +303,10 @@ def test_a_lane_keeps_its_asphalt_where_a_sidewalk_crosses_it():
     carriage = [notched]
     _close_gaps([side], [lane], carriage, [])
     assert carriage[0] is notched  # no more than that
+    mouth = shapely.Polygon([(3, 22), (3, 18), (7, 18)])  # the corner that was cut with it
+    corner = NS(fillets=shapely.Polygon())
+    _close_gaps([side], [lane], [cut], [], [(corner, mouth)])
+    assert corner.fillets.area == pytest.approx(mouth.area, rel=0.05)
     other = [cut]  # ... nor where another road lies there
     _close_gaps([side], [lane], other, [shapely.box(-20, 17, 20, 23)])
     assert other[0] is cut

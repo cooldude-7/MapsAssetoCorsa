@@ -2966,7 +2966,7 @@ def _photo_outline(
             full, none = (op.FULL_M, op.NONE_M) if x.kind == "signal" else op.SMALL_M
             todo.append((x.centre, x.arms, mine, full, none))
     corners = [j for j in junctions if j.fillets is not None]
-    before = list(carriage)
+    before, rounded = list(carriage), [j.fillets for j in corners]
     if between:
         todo = [(at, (), corners, m, m + BETWEEN_EASE_M) for at, m in between if corners]
     places = [(at, none + op.SCAN_REACH_M + 0.5) for at, *_, none in todo]
@@ -3025,16 +3025,18 @@ def _photo_outline(
         for p in _polygons(more, 0.05):
             j = min(mine, key=lambda j: p.distance(shapely.Point(j.xz)))
             j.fillets = _clean(_union([j.fillets, p]).buffer(0.02).buffer(-0.02))
-    _close_gaps(sides, before, carriage, [*(j.fillets for j in corners), *route_quads])
+    _close_gaps(sides, before, carriage, [*(j.fillets for j in corners), *route_quads],
+                list(zip(corners, rounded, strict=True)))  # fmt: skip
     return _union(over), stand
 
 
-GAP_LEAST_M, GAP_BESIDE_M = 0.5, 2.5
+GAP_LEAST_M, GAP_BESIDE_M, GAP_CORNER_M = 0.5, 2.5, 9.0
 
 
-def _close_gaps(sides, before: list, carriage: list, others: list) -> None:
+def _close_gaps(sides, before: list, carriage: list, others: list, corners=()) -> None:
     """Gives the `carriage` of a street back what it had `before` where nothing is left of it in
-    its own middle: a sidewalk's concrete across a lane is no end of it."""
+    its own middle: a sidewalk's concrete across a lane is no end of it. `corners`: junctions
+    with their fills as they were, which come back at a mouth that was closed."""
     cut = [k for k, (a, b) in enumerate(zip(before, carriage, strict=True))
            if a is not b and sides[k].paved]  # fmt: skip
     if not cut:
@@ -3054,6 +3056,10 @@ def _close_gaps(sides, before: list, carriage: list, others: list) -> None:
             a, b = min(a, b) - GAP_BESIDE_M, max(a, b) + GAP_BESIDE_M
             strip = substring(shapely.LineString(sides[k].xz), max(a, 0.0), b)
             back.append(before[k].intersection(strip.buffer(half + 0.5, cap_style="flat")))
+            near = strip.buffer(half + GAP_CORNER_M, cap_style="flat")
+            for j, fill in corners:
+                if fill is not j.fillets and fill.intersects(near):
+                    j.fillets = _clean(_union([j.fillets, fill.intersection(near)]))
         if back:
             carriage[k] = _clean(_union([carriage[k], *back]).buffer(0.02).buffer(-0.02))
 
