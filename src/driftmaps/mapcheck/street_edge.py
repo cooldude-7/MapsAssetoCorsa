@@ -28,6 +28,7 @@ from driftmaps.mapcheck.photo_edge import FULL_M, SMALL_M, built
 
 OFF_M = 0.7
 RUN_M = 5.0  # (cars at the curb are out of the scan; shorter ones are a driveway's corner)
+WOBBLE_M = 0.15  # so far off an even line, and back within a few metres: seen from a car
 PINCH_M = 0.6
 PINCH_REACH_M = 60.0  # what is wider or narrower for longer than this is a lane more or less
 PINCH_LEAST_M = 3.0
@@ -440,7 +441,8 @@ def _on_grass(scan, p, normal, half, green) -> list[tuple[int, float]]:
 
 
 def edge_swing(ctx: Ctx) -> dict[str, list[dict]]:
-    """Bulges and dents of the road's edge that no real curb has."""
+    """Bulges and dents of the road's edge that no real curb has, and curbs that are not laid
+    as curbs are: in straight lines and arcs."""
     net = ctx.net
     scan = getattr(net, "curbs", None)
     curbed = net.urban_bands.get("curb") if net is not None else None
@@ -455,4 +457,7 @@ def edge_swing(ctx: Ctx) -> dict[str, list[dict]]:
     hits = [{**ctx.where(f.middle), "metres": round(f.deep, 1), "length": round(2 * f.half_m, 1)}
             for f in found if not f.jog]  # fmt: skip
     steps = [{**ctx.where(f.middle), "metres": round(f.deep, 1)} for f in found if f.jog]
-    return {k: v for k, v in (("edge_swing", hits), ("edge_step", steps)) if v}
+    uneven = [{**ctx.where(w.at), "metres": round(w.off_m, 2)}
+              for w in edge_swings.wobbles(road, ends, islands) if w.off_m > WOBBLE_M]  # fmt: skip
+    found = (("edge_swing", hits), ("edge_step", steps), ("edge_wobble", uneven))
+    return {k: v for k, v in found if v}

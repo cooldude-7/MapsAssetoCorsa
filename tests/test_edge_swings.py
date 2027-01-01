@@ -174,3 +174,36 @@ def test_a_lane_that_begins_at_a_streets_edge_has_no_end_there():
     route = np.array([[-300.0, 0.0], [300.0, 0.0]])
     ends = es.road_ends(route, [lane], [np.array([0.0, 0.0])])
     assert ends.tolist() == [[-300.0, 0.0], [300.0, 0.0], [20.0, 90.0]]
+
+
+def _street_with(edge):
+    """A street 200 m long whose upper edge lies at `edge(x)`."""
+    x = np.arange(-100.0, 100.1, 0.25)
+    return shapely.Polygon([*zip(x, edge(x), strict=True), (100, -4), (-100, -4)])
+
+
+def test_a_curb_that_wobbles_is_laid_in_a_straight_line():
+    ends = np.array([[-100.0, 0.0], [100.0, 0.0]])
+    road = _street_with(lambda x: 4.0 + 0.2 * np.sin(2 * np.pi * x / 6.0) * (np.abs(x - 10) < 12))
+    found = es.wobbles(road, ends)
+    assert found and max(w.off_m for w in found) > 0.1
+    more, less = es.even_out(road, found)
+    even = road.difference(less).union(more)
+    y = np.array([shapely.LineString([(x, 0), (x, 9)]).intersection(even).length
+                  for x in np.arange(-5.0, 20.0, 0.5)])  # fmt: skip
+    assert np.abs(y - 4.0).max() < 0.07
+    assert not len(es.hairs(even)) and not len(es.kinks(even, ends))
+
+
+def test_corners_tapers_and_what_stands_in_the_road_are_no_wobble():
+    cross = shapely.union_all([shapely.box(-90, -4, 90, 4), shapely.box(-4, -90, 4, 90)])
+    cross = cross.buffer(8.0).buffer(-16.0).buffer(8.0)  # corners of 8 m
+    ends = np.array([[-90, 0], [90, 0], [0, -90], [0, 90]], float)
+    assert not es.wobbles(cross, ends)
+    taper = _street_with(lambda x: 4.0 + 1.5 * np.clip((x + 10) / 20.0, 0.0, 1.0))
+    assert not [w for w in es.wobbles(taper, ends * 100 / 90) if w.off_m > 0.1]
+    notch = shapely.box(0, 3.7, 1.2, 4.5)
+    road = shapely.box(-100, -4, 100, 4).difference(notch)
+    ends = np.array([[-100.0, 0.0], [100.0, 0.0]])
+    assert es.wobbles(road, ends)
+    assert not es.wobbles(road, ends, notch)

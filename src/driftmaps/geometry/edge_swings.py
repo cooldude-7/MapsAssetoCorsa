@@ -14,8 +14,11 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
-from scipy.ndimage import gaussian_filter1d, uniform_filter1d
+from scipy import sparse
+from scipy.ndimage import gaussian_filter1d, maximum_filter1d, uniform_filter1d
+from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
+from shapely.ops import substring
 
 from driftmaps.geometry.curb_scan import steps
 from driftmaps.geometry.outline_photo import (
@@ -53,6 +56,10 @@ BEND_M = (0.5, 3.0)  # so deep; what is deeper is a place to turn or a bay of it
 # radii, if that changes so little.
 KINK_TURN, KINK_M, KINK_STEP_M = 28.0, 1.0, 0.25
 KINK_RADII_M, KINK_MOST_M2, KINK_NEAR_M = (2.5, 1.5, 0.9), 3.0, 0.6
+# A wobble: shorter than `EVEN_LONG_M` and so far off an even line. The most an edge is moved for
+# one, where the two lines are the same, and how near the end of a road none is looked for.
+EVEN_TURN, EVEN_CORNER = 25.0, 100.0  # degrees in that length are a corner; how much stiffer
+EVEN_LONG_M, EVEN_LEAST_M, EVEN_MOST_M, EVEN_NONE_M, EVEN_END_M = 8.0, 0.08, 0.25, 0.012, 18.0
 
 
 def swings(ring: np.ndarray, least_m: float = DEEP_M) -> list[tuple[int, int, float]]:
@@ -424,6 +431,99 @@ def without_kinks(road: shapely.Geometry, at: np.ndarray) -> tuple[list, list]:
             if not len(todo):
                 break
     return more, less
+
+
+def evened(ring: np.ndarray, most_m: float = EVEN_MOST_M) -> np.ndarray:
+    """The closed line `ring` (N, 2), a point every `ALONG_M`, as curbs are laid: straight lines
+    and arcs that go over into each other. (What is held down is the change of its curvature: a
+    line and an arc have none.) No point moves by much more than `most_m`."""
+    n = len(ring)
+    d = sparse.eye(n, format="csc")
+    d = sparse.csc_matrix((np.ones(n), (np.arange(n), (np.arange(n) + 1) % n)), (n, n)) - d
+    d = d @ d @ d
+    stiff = (EVEN_LONG_M / (2.0 * np.pi * ALONG_M)) ** 6 * (d.T @ d)
+    # (round a corner the curve is short itself: only what is shorter still is a wobble there)
+    q = gaussian_filter1d(ring, 1.0 / ALONG_M, axis=0, mode="wrap")
+    k = int(0.5 * EVEN_LONG_M / ALONG_M)
+    a, b = q - np.roll(q, k, axis=0), np.roll(q, -k, axis=0) - q
+    turn = np.abs(np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(axis=1)))
+    corner = maximum_filter1d((turn > np.radians(EVEN_TURN)).astype(float), k, mode="wrap")
+    corner = uniform_filter1d(corner, k, mode="wrap")
+    w, out = 1.0 + EVEN_CORNER * corner, ring
+    for _ in range(6):
+        out = splu(sparse.csc_matrix(sparse.diags(w) + stiff)).solve(w[:, None] * ring)
+        off = np.hypot(*(out - ring).T)
+        if (off <= most_m).all():
+            break
+        w *= np.where(off > most_m, np.clip((off / most_m) ** 3, 1.5, 30.0), 1.0)
+    return out
+
+
+def wobbles(road: shapely.Geometry, ends: np.ndarray | None = None, stands=None) -> list[Wobble]:
+    """Where the `road`'s edges stray from straight lines and arcs by more than a curb does; not
+    at the `ends` of the map's roads nor at what `stands` in the road (islands are cast whole)."""
+    tree, out = cKDTree(ends) if ends is not None and len(ends) else None, []
+    for poly in shapely.get_parts(road):
+        for ring in (poly.exterior, *poly.interiors) if poly.geom_type == "Polygon" else ():
+            if ring.length < RING_M:
+                continue
+            p = every(ring, ALONG_M)
+            q = evened(p)
+            off = np.hypot(*(q - p).T)
+            much = off > EVEN_LEAST_M
+            if tree is not None and much.any():
+                much &= tree.query(p)[0] > EVEN_END_M
+            if stands is not None and much.any():
+                much[much] = ~shapely.dwithin(stands, shapely.points(p[much]), 1.5)
+            if not much.any():
+                continue
+            for a, b in _runs(much, off):
+                k = np.arange(a, b + 1) % len(p)
+                edge = _between(ring, a / len(p), b / len(p))  # (itself: `p` cuts its corners)
+                piece = shapely.make_valid(shapely.Polygon(np.concatenate([edge, q[k][::-1]])))
+                worst = k[np.argmax(np.where(much[k], off[k], 0.0))]
+                out.append(Wobble(piece, p[worst], float(off[worst])))
+    return out
+
+
+def even_out(road: shapely.Geometry, found: list[Wobble]) -> tuple:
+    """(what to add to the `road`, what to take off it) for even lines in place of wobbles."""
+    whole = shapely.union_all([w.piece for w in found])
+    more = whole.difference(road).buffer(0.01, quad_segs=1)
+    return more, whole.intersection(road).buffer(0.01, quad_segs=1).difference(more)
+
+
+@dataclass(frozen=True)
+class Wobble:
+    piece: shapely.Geometry  # between the edge and the even line
+    at: np.ndarray
+    off_m: float
+
+
+def _between(ring, a: float, b: float) -> np.ndarray:
+    """The points of a closed line from share `a` of its length on to `b` (up to one more)."""
+    if b <= 1.0:
+        return shapely.get_coordinates(substring(ring, a, b, normalized=True))
+    parts = (substring(ring, *w, normalized=True) for w in ((a, 1.0), (0.0, b - 1.0)))
+    return np.concatenate([shapely.get_coordinates(g) for g in parts])
+
+
+def _runs(much: np.ndarray, off: np.ndarray) -> list[tuple[int, int]]:
+    """(first, last) of the stretches of a closed line round the places `much`, each to where the
+    two lines meet on both sides."""
+    n, still = len(much), off > EVEN_NONE_M
+    out, done = [], np.zeros(n, bool)
+    for k in np.flatnonzero(much):
+        if done[k]:
+            continue
+        a = b = int(k)
+        while still[a % n] and k - a < n // 2:
+            a -= 1
+        while still[b % n] and b - k < n // 2 - 1:
+            b += 1
+        done[np.arange(a, b + 1) % n] = True
+        out.append((a % n, a % n + b - a))
+    return out
 
 
 def road_ends(route: np.ndarray, sides, joints) -> np.ndarray:
