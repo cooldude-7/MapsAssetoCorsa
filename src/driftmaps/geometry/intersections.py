@@ -31,6 +31,7 @@ import numpy as np
 import shapely
 
 from driftmaps.geometry.junction_rules import arm_rules
+from driftmaps.geometry.photo_road import StopLine
 from driftmaps.geometry.street_items import HIGHWAY_RANK, highway_rank, signalized
 
 __all__ = [
@@ -632,12 +633,16 @@ def _no_crosswalk(reads: Sequence[object | None]) -> list[bool]:
     return [sure and r is not None for r in reads]
 
 
-def _only_the_stop_line(read):
+LOCAL_STREETS = frozenset(("residential", "living_street", "unclassified", "service"))
+
+
+def _only_the_stop_line(read, local: bool):
     """What the photo showed (`photo_road.Mouth`) at a stop sign's street, where marked
-    crosswalks are rare and only mapped ones are laid: its stop line, or that it has none."""
+    crosswalks are rare and only mapped ones are laid: its stop line, or that it has none.
+    Where a tree hides it, there is one unless all are `local` streets: hardly any has."""
     if read is None:
         return None
-    line = read.line
+    line = StopLine() if read.line is None and local else read.line
     return dataclasses.replace(
         read, kind=None, at=None, lean=0.0, brick=None, stop=line.at if line else None,
         stop_lean=line.lean if line else 0.0, likely_clear=line is not None,
@@ -663,6 +668,7 @@ def lay_out(
     The paint is square to the arm's axis (or leans as in the photo), at one distance for both
     carriageways of a divided road: the farther of their two clear points."""
     gap = 6.0 if len(x.nodes) == 1 else 35.0
+    local = all(a.highway in LOCAL_STREETS for a in x.arms)
     bends = _route_turns(x.arms)
     unseen: list[Arm] = []  # at signals: crosswalks nothing tells the pattern of
     known: list[str] = []
@@ -689,7 +695,7 @@ def lay_out(
         if seen is not None and x.kind in ("signal", "all_way") and not arm.link:
             photo = seen(arm)
         elif seen is not None and arm.ctrl is not None and arm.approach and not arm.link:
-            photo = _only_the_stop_line(seen(arm))
+            photo = _only_the_stop_line(seen(arm), local)
             line = photo.line if photo is not None else None
             arm.stop_colour = "white" if line is None else line.colour
         placed.append((arm, ds, o, axis, side, photo))

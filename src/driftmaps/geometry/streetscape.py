@@ -774,6 +774,7 @@ def band_heights(
     segs = shapely.linestrings(np.stack([xy[:-1][same], xy[1:][same]], axis=1))
     tree = shapely.STRtree(segs)
     cuts = shapely.get_parts(mouths) if mouths is not None else np.zeros(0, object)
+    cuts = cuts[~shapely.is_empty(cuts)]
     cut_tree = shapely.STRtree(cuts)
 
     def fn(xz: np.ndarray) -> np.ndarray:

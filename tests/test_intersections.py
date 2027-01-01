@@ -91,7 +91,9 @@ def test_the_photo_places_the_stop_line_at_a_stop_sign_or_shows_that_there_is_no
     (line,) = laid(line=StopLine(far, strength=0.15))
     assert line.centroid.y == pytest.approx(far, abs=0.1)
     assert laid(line=StopLine()) == []
-    assert len(laid()) == 1  # under a tree or a car: as the rules have it
+    assert laid() == []  # under a tree: hardly any has one between two local streets ...
+    x.arms[1 if k == 0 else 0].legs[0].highway = "secondary"
+    assert len(laid()) == 1  # ... but at a bigger road they do
     laid(line=StopLine(far, colour="yellow", strength=0.15))
     assert x.arms[k].stop_colour == "yellow"
     # A crosswalk is not painted at a stop sign because something there looks like one.

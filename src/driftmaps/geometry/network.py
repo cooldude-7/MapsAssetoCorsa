@@ -208,6 +208,7 @@ TURNING_CIRCLE_RADIUS_M = 12.0
 # A dead-end street (cul-de-sac) that reaches into the network radius is built whole when its
 # end lies at most this far beyond the radius, so the bulb seen from the route is there.
 DEAD_END_REACH_M = 100.0
+ARM_LEAST_M = 45.0  # an intersection near the edge of the map keeps this much of every street
 TURNING_LOOP_ISLAND_M = 5.0  # a turning loop's central island (R 4-6 m, ASSUMED)
 # A closed residential loop this short is a cul-de-sac mapped round its landscaped island
 # (Oakville's "Old Brompton Way": a 68 m loop); the island is kept when at least this big.
@@ -1375,6 +1376,9 @@ def build_network(
             inside[:] = True  # a cul-de-sac reaching into the radius: built whole, with its bulb
         if options.area is not None:  # free roam: everything in the box
             inside = options.area.inside(st, dead_end)
+        _whole_arms(inside, st, [n in graph.route_nodes or n in graph.ring_nodes
+                                 or len(graph.nbrs[n]) >= 3
+                                 for n in (chain_nodes[0], chain_nodes[-1])])  # fmt: skip
         reached = inside.copy()
         deck = np.zeros(len(st), bool)
         for k, w in enumerate(way_ids.tolist()):  # a bridge is not ground: see `_decks`
@@ -2892,6 +2896,18 @@ def _verge_lines(model, route_fit, sides) -> shapely.MultiLineString:
     return shapely.MultiLineString([shapely.LineString(q) for q in out])
 
 
+def _whole_arms(inside: np.ndarray, line: np.ndarray, junction: Sequence[bool]) -> None:
+    """Changes `inside` (which points of the street `line` are built): from each of its two ends
+    that is a `junction` and is built, the street goes on for `ARM_LEAST_M`. The edge of the map
+    would else take a whole street out of an intersection, and a curb would run across it."""
+    along = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])
+    first, last = bool(inside[0]), bool(inside[-1])
+    if junction[0] and first:
+        inside |= along <= ARM_LEAST_M
+    if junction[1] and last:
+        inside |= along >= along[-1] - ARM_LEAST_M
+
+
 def _photo_outline(
     xs: Sequence[Intersection], junctions: Sequence[Junction], curbed: set[int],
     sides: Sequence[SideRoad], carriage: list[shapely.Geometry], route_quads: np.ndarray, pixels,
@@ -2997,6 +3013,17 @@ def _length_of(points: np.ndarray) -> float:
     return float(np.hypot(*(hi - lo)))
 
 
+def _distance_to(line: shapely.Geometry, at: np.ndarray) -> np.ndarray:
+    """`shapely.distance` of many points to a long line, looked up piece by piece."""
+    xy, which = shapely.get_coordinates(shapely.get_parts(line), return_index=True)
+    k = np.flatnonzero(which[1:] == which[:-1])
+    tree = shapely.STRtree(shapely.linestrings(np.stack([xy[k], xy[k + 1]], axis=1)))
+    (mine, _), far = tree.query_nearest(at, all_matches=False, return_distance=True)
+    out = np.empty(len(at))
+    out[mine] = far
+    return out
+
+
 def _off_their_curbs(
     points: np.ndarray, road: shapely.Geometry, xs: Sequence[Intersection],
     keep_out: shapely.Geometry,
@@ -3014,7 +3041,7 @@ def _off_their_curbs(
     shapely.prepare(road)
     points = np.unique(np.round(points, 1), axis=0)
     at = shapely.points(points)
-    off = shapely.distance(edge, at)
+    off = _distance_to(edge, at)
     off = np.where(shapely.contains(road, at), -off, off) - FACE_M
     bad = (np.abs(off) > BETWEEN_OFF_M) & (np.abs(off) < BETWEEN_MOST_M)
     bad &= ~shapely.dwithin(at, keep_out, 1.0)

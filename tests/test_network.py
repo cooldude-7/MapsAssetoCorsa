@@ -14,6 +14,7 @@ import shapely
 from driftmaps.build import _bridge_beyond
 from driftmaps.geo.project import LocalProjection
 from driftmaps.geo.router import Route, RouteEdge, SnappedPin, route_continuations
+from driftmaps.geometry import network
 from driftmaps.geometry.barriers import ScenePiece
 from driftmaps.geometry.network import (
     CORNER_RADIUS_M,
@@ -905,3 +906,14 @@ def test_a_mapped_crosswalk_belongs_to_the_nearest_intersection_only():
     own = _own_crossings(centres, marks)
     assert [[n for n, _, _ in c] for c in own] == [[1, 2], [3]]
     assert _own_crossings([], marks) == []
+
+
+def test_an_intersection_at_the_edge_of_the_map_keeps_all_its_streets():
+    """A street 60 m long whose first 10 m are on the map, one that starts outside it."""
+    line = np.stack([np.arange(0.0, 61.0, 2.0), np.zeros(31)], axis=1)
+    inside = line[:, 0] <= 10.0
+    network._whole_arms(inside, line, (True, True))
+    assert line[inside][-1, 0] == pytest.approx(network.ARM_LEAST_M, abs=2.0)
+    inside = line[:, 0] <= 10.0
+    network._whole_arms(inside, line, (False, True))
+    assert line[inside][-1, 0] == 10.0

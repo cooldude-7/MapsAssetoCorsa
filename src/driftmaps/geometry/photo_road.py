@@ -751,6 +751,7 @@ class Mouth:
 STOP_AT = 0.22  # of the road's width, from the arriving side's curb
 LINE_MIN, LINE_NONE = 0.07, 0.02  # how far a stop line stands out; nothing there does
 LINE_ACROSS = 0.5  # as strong as this on the leaving half too: the edge of the crossed road
+LINE_ROWS = 170  # no farther out than this
 YELLOW_SHARE = 0.35
 SHADE_MOST = 0.15  # of the arriving half in the shade: a line may be hidden there
 
@@ -777,7 +778,7 @@ def read_stop_line(px: np.ndarray, first: int, whole: bool = False) -> StopLine 
             past = sum(np.maximum(_bar_rows(v[other], 50), 0.0) for v in looks)
             # (within a metre: read at a wrong tilt, one line lies at two places)
             row = np.where(maximum_filter1d(past, 27) > LINE_ACROSS * row, 0.0, row)
-        row[:first] = 0.0
+        row[:first], row[first + LINE_ROWS :] = 0.0, 0.0
         k = int(row.argmax())
         if row[k] > best.strength:
             at = (k + tilt * (STOP_AT * w - w / 2)) * COL_M
