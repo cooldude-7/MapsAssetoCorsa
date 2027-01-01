@@ -96,6 +96,7 @@ LANE_LIKE_M, TURN_ROOM_M = 1.2, 4.6
 BIKE_ROOM_M = 1.9  # a curb this near the edge line: a gutter or a bike lane between them
 NO_CURB, NO_CURB_M, NO_CURB_WALK = 0.15, 30.0, 0.3  # a street of grass edges has so much
 # curb or sidewalk for each metre of them at most, and so many metres of them at least
+NO_CURB_SURE = 0.08  # with more sidewalk than that (most such streets have curbs), this much curb
 NARROW_SHARE = 0.35  # so much of a street with grass right beside both edges is a narrow one
 AGAIN_MOST, AGAIN_LONG_M = 3, 30.0  # times; how long it is still off for another one
 AGAIN_M = 0.8  # the road swings beside the map's line by more: its lines are read again
@@ -2646,7 +2647,8 @@ class PhotoRoads:
                 streets[name or k] += [*fits[k].beside, walks * how[0][-1]]
         for k, name, how in again:
             curb, lawn, walk = streets[name or k] if (name or k) in streets else (1.0, 0.0, 0.0)
-            if lawn < NO_CURB_M or curb > NO_CURB * lawn or walk > NO_CURB_WALK * lawn:
+            most = NO_CURB if walk <= NO_CURB_WALK * lawn else NO_CURB_SURE
+            if lawn < NO_CURB_M or curb > most * lawn:
                 continue
             fit = self.read(*how) if len(how) > 3 else fits[k]  # (a small one ends there as read)
             if fit is not None:

@@ -3657,10 +3657,12 @@ LAWN_WALK_M = 10.0  # a street's sidewalk lies at most this far from its asphalt
 
 def _lawn_walks(sides: Sequence[SideRoad], walks) -> list[np.ndarray]:
     """The surveyed sidewalks (AC XZ) along the streets without curbs: these have no urban
-    section, so their sidewalk lies on the ground like any path (`geometry.open_ground`)."""
+    section (`SideRoad.urban`), so their sidewalk lies on the ground like any path
+    (`geometry.open_ground`)."""
     beside = _union([
         shapely.LineString(sr.xz).buffer(float(sr.model.half_width.max()) + LAWN_WALK_M)
-        for sr in sides if sr.fit is not None and sr.fit.no_curb and len(sr.xz) > 1
+        for sr in sides if len(sr.xz) > 1 and sr.paved and sr.tags.get("highway") != "service" and (
+            sr.urban is None or not np.any(sr.urban))
     ])  # fmt: skip
     if not walks or beside.is_empty:
         return []

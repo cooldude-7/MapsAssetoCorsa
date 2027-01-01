@@ -997,7 +997,7 @@ def test_a_road_is_read_again_until_its_line_stands_still(monkeypatch):
 def test_a_street_of_lawns_has_no_curbs_from_end_to_end(monkeypatch):
     """Two pieces of one street, grass right beside the asphalt (the short one shows next to
     nothing by itself): both lose their curbs, and the large one is read again without. A street
-    with curbs, and one with a sidewalk, keep them."""
+    with curbs keeps them, and one with a sidewalk unless the scan shows next to none."""
     from driftmaps.geometry import road_fit
     from driftmaps.geometry.streetscape import SidewalkIndex
 
@@ -1010,7 +1010,7 @@ def test_a_street_of_lawns_has_no_curbs_from_end_to_end(monkeypatch):
         return road_fit.RoadFit(np.full(n, 4.0), np.zeros(n), ~no, no,
                                 beside=np.array([curb, lawn]))  # fmt: skip
 
-    fits = [fit(2.0, 170.0), fit(3.0, 4.0), fit(120.0, 15.0), fit(0.0, 150.0)]
+    fits = [fit(2.0, 170.0), fit(3.0, 4.0), fit(120.0, 15.0), fit(15.0, 150.0), fit(2.0, 150.0)]
     first = list(fits)
     large = (s, xz, left, np.full(n, 4.0), np.zeros(n, bool), np.zeros(n), np.ones(n, bool), [])
     small = (s, xz, left)
@@ -1018,10 +1018,28 @@ def test_a_street_of_lawns_has_no_curbs_from_end_to_end(monkeypatch):
     photo, reads = PhotoRoads(None, walks=SidewalkIndex([walk[1] + [0.0, 7.0]])), []
     monkeypatch.setattr(photo, "read", lambda *how: reads.append(how) or fit(0.0, 180.0))
     photo._without_curbs(fits, [(0, "Green", large), (1, "Green", small), (2, "Grey", small),
-                                (3, None, walk)])  # fmt: skip
-    assert [f.no_curb for f in fits] == [True, True, False, False]
+                                (3, None, walk), (4, None, walk[:3])])  # fmt: skip
+    assert [f.no_curb for f in fits] == [True, True, False, False, True]
     assert len(reads) == 1 and not reads[0][4].any()
     assert fits[0] is not first[0] and fits[1] is first[1]
+
+
+def test_a_street_without_curbs_keeps_its_surveyed_sidewalk():
+    from types import SimpleNamespace as Any
+
+    from driftmaps.geometry.network import _lawn_walks
+    from driftmaps.geometry.streetscape import SidewalkIndex
+
+    def street(x, urban, kind="residential"):
+        return Any(xz=np.array([[x, 0.0], [x, 100.0]]), model=Any(half_width=np.full(2, 4.0)),
+                   paved=True, tags={"highway": kind}, urban=urban)  # fmt: skip
+
+    walks = SidewalkIndex([np.array([[x, 10.0], [x, 90.0]]) for x in (7, 107, 207, 307)])
+    curbs = np.ones(2, bool)
+    sides = [street(0, None), street(100, ~curbs), street(200, curbs), street(300, None, "service")]
+    got = _lawn_walks(sides, walks)
+    assert sorted(round(float(w[0, 0])) for w in got) == [7, 107]
+    assert all(abs(np.ptp(w[:, 1]) - 80.0) < 0.1 for w in got)
 
 
 def test_asphalt_goes_to_the_grass_where_no_curb_is(monkeypatch):
