@@ -937,3 +937,19 @@ def test_a_paler_lane_is_no_bare_ground():
     bare = _verge(*args, [yellow, inner], -1)
     assert np.isfinite(bare).mean() > 0.9 and abs(np.nanmedian(bare) - 6.0) < 0.3
     assert np.isnan(_verge(*args, [yellow, inner, at("white", -9.5, 2)], -1)).all()
+
+
+@pytest.mark.parametrize("beyond, bare", [(0.73, True), (0.62, False), (np.nan, True)])
+def test_the_laser_tells_bare_ground_from_a_worn_lane(beyond, bare, monkeypatch):
+    """Where the photo has paler ground beside the road, dust shines back brighter than asphalt;
+    as dark it is another lane. (Not scanned: the photo decides.)"""
+    from driftmaps.geometry import street_curbs
+
+    s = np.arange(ROWS) * 0.5
+    xz, left = np.stack([s, 0 * s], axis=1), np.tile([0.0, -1.0], (ROWS, 1))
+    read = RoadRead(s, np.full(ROWS, 9.0), np.full(ROWS, 9.0), np.ones(ROWS, bool))
+    read.verge_left, read.verge_right = np.full(ROWS, 4.0), np.full(ROWS, np.nan)
+    monkeypatch.setattr(street_curbs, "lights_along", lambda scan, p, at: np.where(
+        at[..., 1] > -4.0, 0.60, beyond))
+    PhotoRoads(None, scan=object())._only_bare(read, s, xz, left)
+    assert np.isfinite(read.verge_left).all() == bare and np.isnan(read.verge_right).all()

@@ -661,3 +661,26 @@ def test_a_ditchs_far_bank_is_no_curb():
     got = curb_of_road(rise, ACROSS_M)
     assert got[0].max() < 0.01
     assert got[1, at(0.3)] > 0.9 and got[2, at(0.3)] > 0.9
+
+
+def test_a_low_curb_beside_a_banked_road():
+    """The road falls 5 cm a step towards a curb of 7 cm, which then rises 2 cm only. The foot
+    of a bank, as the ground before it is no road's, is none."""
+    from driftmaps.geometry.outline_photo import ACROSS_M, CURB_SURE, banked, curb_of_road
+
+    across = np.arange(-6.0, 6.0, ACROSS_M)
+    k = int(np.argmin(np.abs(across - 0.3)))
+    rise = np.zeros((3, len(across)))
+    rise[0, : k - 1], rise[0, k] = -0.05, 0.02
+    rise[1, : k - 1], rise[1, k] = -0.12, 0.02
+    rise[2, k] = 0.02
+    got = curb_of_road(rise, ACROSS_M)
+    assert got[0, k] > CURB_SURE and got[1:].max() < 0.01
+    assert banked(rise, ACROSS_M)[2].max() == 0.0
+
+
+def test_a_lane_over_a_raised_sidewalk_stays_a_lane():
+    from driftmaps.geometry.network import _no_crossing
+
+    walk, lawn = shapely.box(-10, 4, 10, 6), shapely.box(5, 6, 20, 30)
+    assert _no_crossing([walk, lawn], [np.array([[0.0, 0.0], [0.0, 40.0]])]) == [lawn]

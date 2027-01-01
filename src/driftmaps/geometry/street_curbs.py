@@ -18,6 +18,7 @@ from scipy.ndimage import binary_opening, gaussian_filter1d, label, uniform_filt
 
 from driftmaps.geometry.curb_scan import CurbScan, Patch, curbness, steps
 from driftmaps.geometry.outline_photo import (
+    banked,
     behind_curb,
     best_path,
     curb_of_road,
@@ -97,7 +98,7 @@ def read_side(
     # (there and back: `best_path` runs round a ring)
     path = best_path(np.concatenate([score, score[::-1]]))[:n]
     near = np.clip(path[:, None] + [-1, 0, 1], 0, len(across) - 1)
-    step = curbness(rise) * (1.0 - over_ditch(rise, ACROSS_M))
+    step = curbness(rise + banked(rise, ACROSS_M)) * (1.0 - over_ditch(rise, ACROSS_M))
     seen = step[np.arange(n)[:, None], near].max(axis=1) > CURB_SURE
     out = far[np.arange(n), path]
     inside = np.arange(-GRASS_IN[0], -GRASS_IN[1] + 0.01, 0.2)

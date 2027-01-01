@@ -3014,6 +3014,7 @@ def _photo_outline(
                                                               if m.intersects(disc)]))  # fmt: skip
             found = curb_scan.with_noses(scan, found, road)
             stand.append((shapely.Point(centre).buffer(full), found))
+            land = _no_crossing(land, [sides[k].xz for k in at])
             if land:  # up to the edge, with the gap between
                 gap = curb_scan.BESIDE_M + 0.2
                 land = _union(land)
@@ -3109,7 +3110,15 @@ def _lines(g: shapely.Geometry) -> list[shapely.LineString]:
     return [p for p in shapely.get_parts(g) if p.geom_type == "LineString"]
 
 
+CROSSED_M = 1.0  # land with so much of a lane's middle on it is a crossing
 LAND_END_M = 2.0  # the radius of the curb where land beside a road begins and ends
+
+
+def _no_crossing(land: list, lines: Sequence[np.ndarray]) -> list:
+    """The `land` beside a road without the sidewalk that runs on across a lane's mouth: as high
+    as the ground either side, but the lane (the middle `lines` of all) goes over it."""
+    ways = _union([shapely.LineString(xz) for xz in lines if len(xz) > 1])
+    return [p for p in land if p.intersection(ways).length < CROSSED_M]
 
 
 def _rounded(road, land, disc) -> tuple[shapely.Geometry, shapely.Geometry]:

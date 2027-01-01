@@ -79,6 +79,9 @@ FIT_CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassif
 PINNED = 100.0
 VERGE_LINE_M, VERGE_PAVED_M = 0.12, 0.35  # to the edge line's middle; from there to the edge
 VERGE_LINE_LONG_M = 15.0
+# Either side of where bare ground seems to begin, and how bright that is to the laser.
+BARE_IN_M, BARE_OUT_M, BARE_ALONG_M = (-1.6, -0.5), (0.5, 1.5), 40.0
+BARE_LIGHT, BARE_MORE = 0.67, 1.06
 LAWN_MOST_M, LAWN_OVER_M = 11.0, 1.0  # looked for so far; so much of a road may lie on grass
 VERGE_CURB_M = 0.9
 LINE_ENDS = 12  # stations
@@ -1964,6 +1967,7 @@ class PhotoRoads:
         if read is None:
             return None
         self._lay_curbs(read, s, xz, left, half, curbed)
+        self._only_bare(read, s, xz, left)
         self._lay_verges(read, s, curbed)
         self._lay_lawns(read, s, xz, left, curbed)
         how = dict(curbed=curbed, oneway=oneway, clear=clear, highway=highway)
@@ -2013,6 +2017,7 @@ class PhotoRoads:
         if read is None:
             return None
         self._lay_curbs(read, s, there, left, half, how["curbed"])
+        self._only_bare(read, s, there, left)
         self._lay_verges(read, s, how["curbed"])
         self._lay_lawns(read, s, there, left, how["curbed"])
         fit = fit_road(read, s, half, **how)
@@ -2071,6 +2076,33 @@ class PhotoRoads:
             out = getattr(read, f"outside_{side}")
             if out is not None:
                 setattr(read, f"outside_{side}", np.where(here, 0.0, out))
+
+    def _only_bare(self, read: RoadRead, s, xz, left) -> None:
+        """Takes the bare ground beside the road out of `read` where the laser sees asphalt there
+        too: a worn lane beside a fresh one. Dust and gravel are as bright to it as grass."""
+        if self.scan is None or read.verge_left is None:
+            return
+        for side, sign in (("left", 1.0), ("right", -1.0)):
+            v = getattr(read, f"verge_{side}")
+            if not np.isfinite(v).any():
+                continue
+            p, n = (np.stack([np.interp(read.s, s, w[:, k]) for k in (0, 1)], axis=1)
+                    for w in (xz, left))  # fmt: skip
+            n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+            light = []
+            for near, far in BARE_IN_M, BARE_OUT_M:
+                at = np.nan_to_num(v)[:, None] + np.linspace(near, far, 6)
+                at = p[:, None] + sign * n[:, None] * at[..., None]
+                seen = np.where(np.isfinite(v)[:, None],
+                                street_curbs.lights_along(self.scan, p, at), np.nan)  # fmt: skip
+                know = np.isfinite(seen)
+                part = _mean(know.mean(axis=1), read.s, BARE_ALONG_M)
+                seen = _mean(np.where(know, seen, 0.0).mean(axis=1), read.s, BARE_ALONG_M)
+                light.append(np.where(part > 0.05, seen / np.maximum(part, 1e-6), np.nan))
+            inside, beyond = light
+            with np.errstate(invalid="ignore"):  # (NaN: not scanned, the photo decides)
+                paved = (beyond < BARE_LIGHT) | (beyond < BARE_MORE * inside)
+            setattr(read, f"verge_{side}", np.where(paved, np.nan, v))
 
     def _lay_verges(self, read: RoadRead, s, curbed) -> None:
         """A road without curbs ends where its asphalt meets bare ground, a hand's width beyond

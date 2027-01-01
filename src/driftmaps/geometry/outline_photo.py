@@ -59,6 +59,9 @@ CURBED, BARE_SEEN = 0.45, 0.3  # shares of it with a curb (at most), with the gr
 # A sidewalk level with the road, from where the lawn behind it begins: itself, the road.
 WALK_STRIP_M, WALK_ROAD_M = (-1.7, -0.4), (-4.4, -3.0)
 WALK_PALER, WALK_LEVEL_M = 1.05, 0.5
+# A banked road: looked at so far before a place; it falls that evenly, and by more than a
+# crowned one does over half a metre.
+BANK_M, BANK_EVEN_M, BANK_LEAST_M, BANK_MOST_M = (0.7, 2.2), 0.015, 0.015, 0.04
 DITCH_M = 2.2  # from the edge of the asphalt to a ditch's far bank; no lane is that narrow
 SAME_M, UNSURE, GRASS_NEAR = 0.45, 0.1, 0.15
 VERGE_BACK_M, VERGE_ON_M, STRAIGHT = 10.0, 30.0, 0.97  # (cosine: 14 degrees)
@@ -532,7 +535,18 @@ def curb_of_road(rise: np.ndarray, across_m: float) -> np.ndarray:
     down = curbness(-rise)
     later = np.cumsum(down[:, ::-1], axis=1)[:, ::-1]
     less = ISLAND_LESS * np.minimum(later, 1.0)
-    return curbness(rise) * (1.0 - less) * (1.0 - over_ditch(rise, across_m))
+    up = curbness(rise + banked(rise, across_m))
+    return up * (1.0 - less) * (1.0 - over_ditch(rise, across_m))
+
+
+def banked(rise: np.ndarray, across_m: float) -> np.ndarray:
+    """How much of a curb's height a road takes away that falls towards it, as in a bend: what
+    the ground fell, per step, evenly all the way before the place."""
+    n0, n1 = (int(round(v / across_m)) for v in BANK_M)
+    before = np.stack([np.pad(rise, ((0, 0), (k, 0)), mode="edge")[:, : rise.shape[1]]
+                       for k in range(n0, n1 + 1)])  # fmt: skip
+    even = np.ptp(before, axis=0) < BANK_EVEN_M
+    return np.where(even, np.clip(-before.mean(axis=0) - BANK_LEAST_M, 0.0, BANK_MOST_M), 0.0)
 
 
 def over_ditch(rise: np.ndarray, across_m: float) -> np.ndarray:
