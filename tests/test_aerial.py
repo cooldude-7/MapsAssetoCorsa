@@ -390,3 +390,12 @@ def test_all_photos_of_a_build_share_one_time_limit(tmp_path, monkeypatch):
         ground.sample_at(np.array([[900.0 * k, 0.0]]), 0.4)
     assert ground.src.hold and server.calls < 13
     assert np.isfinite(ground.sample_at(np.array([[0.0, 0.0]]), 0.4)).all()  # the cache goes on
+
+
+def test_many_points_near_each_other_find_the_same_pixels(tmp_path):
+    """They are turned into the photo's coordinates by a polynomial, not one by one."""
+    ground = ag.AerialGround(ae.AerialSource(tmp_path, offline=True), PROJ)
+    for middle in ((0.0, 0.0), (9000.0, -15000.0)):
+        xz = np.random.default_rng(1).uniform(-150, 150, (5000, 2)) + middle
+        slow = ae.to_mercator(*PROJ.to_lonlat(xz[:, 0], -xz[:, 1]))
+        assert np.abs(np.stack(ground._merc(xz)) - np.stack(slow)).max() < 1e-4

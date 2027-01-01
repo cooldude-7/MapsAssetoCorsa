@@ -76,7 +76,23 @@ def like_road_here(
     return out
 
 
+_LAST: dict[int, tuple[np.ndarray, np.ndarray]] = {}  # the colours of the last few photos
+
+
 def _colours(px: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Brightness and tint without the paint. An intersection is asked about again and again
+    while its edges move, so the last few are kept."""
+    key = hash(np.ascontiguousarray(px).tobytes())
+    got = _LAST.get(key)
+    if got is None:
+        got = _colours_of(px)
+        while len(_LAST) > 2:
+            _LAST.pop(next(iter(_LAST)), None)
+        _LAST[key] = got
+    return got
+
+
+def _colours_of(px: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     n = int(round(PAINT_M / STEP_M))
     f = np.stack([gaussian_filter(grey_opening(px[..., k], (n, n)), 1.5)
                   for k in range(3)], axis=-1)  # fmt: skip

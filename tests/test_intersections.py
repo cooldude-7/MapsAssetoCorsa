@@ -12,6 +12,7 @@ import shapely
 from driftmaps.geometry import intersections as ix
 from driftmaps.geometry.junction_rules import ArmRules, arm_rules, junction_type
 from driftmaps.geometry.network import NetNode, NetWay, NetworkOptions, _beside, build_network
+from driftmaps.geometry.photo_road import Mouth
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.street_items import SIGN_ALL_WAY, SIGN_STOP
 
@@ -74,6 +75,26 @@ def test_the_stem_of_a_t_always_stops_also_between_two_residential_streets():
     assert len(_stops(net)) == 1
     arm = next(a for a in x.arms if a.ctrl == "stop")
     assert arm.stop_t == pytest.approx(3.5 + ix.STOP_BAR_SETBACK_M, abs=0.3)
+
+
+def test_the_photo_places_the_stop_line_at_a_stop_sign_or_shows_that_there_is_none():
+    x = _only(_build([_road(2, 90, 100.0, NORTH)]))
+    k = next(k for k, a in enumerate(x.arms) if a.ctrl == "stop")
+    main = shapely.box(-120, -3.5, 120, 3.5)
+    roads = {j: shapely.box(-3, 3, 3, 100) if j != k else main for j in range(len(x.arms))}
+
+    def laid(**read):
+        ix.lay_out(x, roads, seen=lambda arm: Mouth(**read) if arm is x.arms[k] else None)
+        return ix.stop_line_polygons(x.arms[k])
+
+    far = 3.5 + ix.STOP_BAR_SETBACK_M + 1.6
+    (line,) = laid(stop=far, clear=True, likely_clear=True)
+    assert line.centroid.y == pytest.approx(far, abs=0.1)
+    assert laid(clear=True, likely_clear=True) == []
+    assert len(laid()) == 1  # under a tree or a car: as the rules have it
+    # A crosswalk is not painted at a stop sign because something there looks like one.
+    laid(kind="lines", at=6.0)
+    assert x.arms[k].crosswalk is None
 
 
 def test_a_crossing_minor_road_stops_on_both_sides_when_one_sign_is_mapped():

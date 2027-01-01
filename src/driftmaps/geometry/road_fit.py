@@ -1881,6 +1881,7 @@ def _beside_green(lines: list[PaintLine], green: list[PaintLine]) -> list[PaintL
 # --------------------------------------------------------------------------------------------
 
 
+PIXELS_MANY = 50_000  # from so many on, what `pixels` read is kept a while
 MOUTH_BEFORE_M, BRICK_BEFORE_M = 5.0, 11.0  # a street's mouth is read from here on
 
 
@@ -1894,6 +1895,7 @@ class PhotoRoads:
     stats: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     route_fit: RoadFit | None = None
     route_nodes_s: np.ndarray = field(default_factory=lambda: np.zeros(0))  # its junctions
+    _pixels: dict[int, np.ndarray] = field(default_factory=dict, repr=False)  # read last
     route_move: np.ndarray | None = None  # (N, 2) how the route's stations moved
     route_left: np.ndarray | None = None  # (N, 2)
     roads: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # points of all ways
@@ -2295,10 +2297,19 @@ class PhotoRoads:
     def pixels(self, xz: np.ndarray) -> np.ndarray:
         """The photo's RGBN at (K, 2) places; NaN where it cannot be read. (Also beside a road
         it may be older than: what is measured there has to look like a road by itself.)"""
-        try:
-            return np.array(self.ground.sample_at(xz, RES_M), float)
-        except AerialError:
-            return np.full((len(xz), 4), np.nan)
+        # (an intersection's outline is read again and again on the same grid)
+        key = hash(np.ascontiguousarray(xz).tobytes()) if len(xz) > PIXELS_MANY else None
+        got = self._pixels.get(key) if key is not None else None
+        if got is None:
+            try:
+                got = np.array(self.ground.sample_at(xz, RES_M), float)
+            except AerialError:
+                return np.full((len(xz), 4), np.nan)
+            if key is not None:
+                while len(self._pixels) > 3:
+                    self._pixels.pop(next(iter(self._pixels)), None)
+                self._pixels[key] = got
+        return got.copy()
 
     def arm_strip(self, arm, before: float = 5.0) -> tuple[np.ndarray, float] | None:
         """The photo across the mouth of an `intersections.Arm`, every 0.1 m: rows away from

@@ -113,6 +113,7 @@ BLOCK_PX = 2048
 BLOCK_LEVELS = (0.2, 0.4, 0.8, 2.4, 4.8)
 # The server gives up (HTTP 500 after 60 s) on wide requests (13.5 km); 2.3 km of Web Mercator
 # (1.6 km of ground) took 29 s: coarse levels get fewer pixels per block instead.
+MERC_NEAR_M, MERC_MANY = 400.0, 200  # so near and so many points go through a polynomial
 MAX_BLOCK_GROUND_M = 1640.0
 GROUND_PER_MERC = math.cos(math.radians(43.5))
 PATIENCE_S = 1200.0  # longest wait for all photos of a build together
@@ -243,8 +244,34 @@ class AerialGround:
         return AerialGround.block_px(level) * level / GROUND_PER_MERC
 
     def _merc(self, xz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if xz.ndim == 2 and len(xz) > MERC_MANY:
+            lo, hi = xz.min(axis=0), xz.max(axis=0)
+            if (hi - lo).max() < MERC_NEAR_M:
+                return self._merc_near(xz, 0.5 * (lo + hi))
         lon, lat = self.proj.to_lonlat(xz[..., 0], -xz[..., 1])
         return to_mercator(lon, lat)
+
+    def _merc_near(self, xz: np.ndarray, mid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """`_merc` of many points close together, by the cubic through a few round `mid` (the
+        same to well under a tenth of a millimetre)."""
+        half = 0.5 * MERC_NEAR_M
+        c = np.linspace(-1.0, 1.0, 5)
+        u, v = (g.ravel() for g in np.meshgrid(c, c))
+        to = self._merc(mid + half * np.stack([u, v], axis=1))
+
+        def terms(u, v):
+            return (u, v, u * u, u * v, v * v, u**3, u * u * v, u * v * v, v**3)
+
+        a = np.stack([np.ones_like(u), *terms(u, v)], axis=1)
+        at = (xz - mid) / half
+        x, z = at[:, 0], at[:, 1]
+        out = []
+        for m in to:
+            k = np.linalg.lstsq(a, m - m[12], rcond=None)[0]
+            out.append(m[12] + k[0]
+                       + x * (k[1] + x * (k[3] + x * k[6]) + z * (k[4] + x * k[7] + z * k[8]))
+                       + z * (k[2] + z * (k[5] + z * k[9])))  # fmt: skip
+        return out[0], out[1]
 
     def _merc_grid(self, r: Rect, cu: np.ndarray, cv: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """`_merc` of the rectangle's grid `cu` x `cv`, row by row: exact at a few nodes, the

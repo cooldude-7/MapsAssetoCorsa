@@ -21,6 +21,7 @@ Values: docs/research/intersections.md (OTM Books 5, 11 and 12).
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -630,6 +631,14 @@ def _no_crosswalk(reads: Sequence[object | None]) -> list[bool]:
     return [sure and r is not None for r in reads]
 
 
+def _only_the_stop_line(read):
+    """What the photo showed (`photo_road.Mouth`) at a stop sign's street, where marked
+    crosswalks are rare and only mapped ones are laid: its stop line, or that it has none."""
+    if read is None:
+        return None
+    return dataclasses.replace(read, kind=None, at=None, lean=0.0, brick=None)
+
+
 def lay_out(
     x: Intersection,
     obstacles: Mapping[int, shapely.Geometry],
@@ -673,6 +682,8 @@ def lay_out(
         photo = None
         if seen is not None and x.kind in ("signal", "all_way") and not arm.link:
             photo = seen(arm)
+        elif seen is not None and arm.ctrl is not None and arm.approach and not arm.link:
+            photo = _only_the_stop_line(seen(arm))
         placed.append((arm, ds, o, axis, side, photo))
     reads = [p[-1] for p in placed]
     _brick_walks(placed)
@@ -750,7 +761,8 @@ def lay_out(
             if first < photo.stop - here < t_stop + far:
                 t_stop, arm.stop_seen = photo.stop, True
                 arm.stop_lean = (photo.stop_lean, at)
-        arm.unlined = (not arm.public and arm.crosswalk is None and photo is not None
+        arm.unlined = ((not arm.public or x.kind not in ("signal", "all_way"))
+                       and arm.crosswalk is None and photo is not None
                        and photo.likely_clear and photo.stop is None)  # fmt: skip
         for lg in arm.legs:
             lg.ctrl = arm.ctrl if lg.approach else None
