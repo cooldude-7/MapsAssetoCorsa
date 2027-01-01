@@ -832,3 +832,13 @@ def test_level_ground_inside_a_low_rim_is_no_island():
     dz, dx = np.gradient(f, curb_scan.CELL_M)
     ringed = curb_scan._ringed(f, np.hypot(dx, dz) < curb_scan.CURB_SLOPE)
     assert not ringed[np.hypot(*patch.cells()) < 2.0].any()
+
+
+def test_an_island_cut_in_two_by_a_signs_foot_is_one_and_two_with_a_way_through_are_two():
+    lane = [shapely.box(0, 0, 1.4, 5), shapely.box(0.1, 5.5, 1.4, 12)]
+    (got,) = curb_scan._in_one(lane)
+    assert got.symmetric_difference(shapely.box(0, 0, 1.4, 12)).area < 2.0
+    way = [shapely.box(0, 0, 2, 5), shapely.box(0, 6.5, 2, 12)]
+    assert curb_scan._in_one(way) == way
+    beside = [shapely.box(0, 0, 1.4, 12), shapely.box(2.0, 0, 3.4, 12)]  # a narrow slot
+    assert curb_scan._in_one(beside) == beside

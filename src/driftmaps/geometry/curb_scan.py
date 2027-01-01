@@ -261,6 +261,7 @@ RIM_SHARE = 0.6  # ... along this much of it
 DISHED_M, DISH_WIDE_M = 0.035, 1.8  # the middle of a low median, between its curbs
 RAISED_M = 0.055  # above the road beside it: something with a curb round it
 ISLAND_LEAST_M2 = 2.5
+CUT_M = 0.9  # two islands end to end and nearer than this are one
 ISLAND_THIN_M = 0.5
 ISLAND_FOOT_M = 0.15  # the outline found is this far inside the curb's foot
 HULL_SHARE = 0.62
@@ -405,7 +406,30 @@ def standing(
             poly = shapely.make_valid(shapely.Polygon(q))
             to += [tidy(p) for p in shapely.get_parts(poly)
                    if p.geom_type == "Polygon" and p.area > ISLAND_LEAST_M2]  # fmt: skip
-    return out, land
+    return _in_one(out), land
+
+
+def _in_one(islands: list[shapely.Polygon]) -> list[shapely.Polygon]:
+    """The `islands` with those joined that a sign's foot or a worn spot has cut in two: end to
+    end and closer than any way through (`CUT_M`)."""
+    out = list(islands)
+    k = 0
+    while k < len(out):
+        for j in range(k + 1, len(out)):
+            a, b = out[k], out[j]
+            if not a.dwithin(b, CUT_M):
+                continue
+            whole = a.union(b).buffer(CUT_M).buffer(-CUT_M)
+            if whole.geom_type != "Polygon":
+                continue
+            lean = whole.area < a.area + b.area + CUT_M * max(_width(a), _width(b))
+            if lean and _long(whole) > max(_long(a), _long(b)) + 1.0:
+                out[k] = tidy(shapely.Polygon(whole.exterior).buffer(-ISLAND_FOOT_M))
+                del out[j]
+                break
+        else:
+            k += 1
+    return out
 
 
 def with_holes(
@@ -438,7 +462,7 @@ def with_holes(
             size = HOLE_BESIDE_M
             whole = shapely.union_all([q, *more[k]]).buffer(size).buffer(-size)
             whole = max(shapely.get_parts(whole), key=lambda g: g.area)
-            q = shapely.Polygon(whole.exterior).simplify(0.1)
+            q = tidy(shapely.Polygon(whole.exterior).buffer(-ISLAND_FOOT_M))
         out.append(q)
     return out
 
