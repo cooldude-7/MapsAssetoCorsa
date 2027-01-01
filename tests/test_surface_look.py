@@ -176,6 +176,14 @@ def test_pieces_get_their_materials():
     assert w.mesh is mesh
 
 
+def test_the_brick_bed_of_an_island_stays_brick():
+    look = SurfaceLook.plan([], shapely.box(-50, -4, 50, 4))
+    for name, material, now in (("1ROAD_islb000", "pavers", "pavers"),
+                                ("1ROAD_isl000", "concrete", "concrete_flat")):  # fmt: skip
+        (got,) = look.pieces(ScenePiece(name, material, None))
+        assert got.material == now
+
+
 def test_surface_colours():
     grey = {a: np.asarray(st.asphalt(a, 256).convert("L"), float) for a in st.ROAD_GREY}
     assert 95 < grey["new"].mean() < grey["worn"].mean() < grey["old"].mean() < 130

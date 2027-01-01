@@ -713,7 +713,9 @@ class SurfaceLook:
             t = TILE_M["walk"]
             return [replace(piece, material="walk", texture="walk",
                             mesh=self.curb.apply(mesh, t, t))]  # fmt: skip
-        if name.startswith(("1ROAD_ap_net", "1ROAD_isl", "1KERB_curb", "step_concrete")):
+        if piece.material != "pavers" and name.startswith(  # (an island's brick bed is brick)
+            ("1ROAD_ap_net", "1ROAD_isl", "1KERB_curb", "step_concrete")
+        ):
             return [replace(piece, material="concrete_flat", texture="concrete_flat")]
         return [piece]
 
