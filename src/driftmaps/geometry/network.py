@@ -1938,6 +1938,8 @@ def build_network(
     slits = _slits(net.intersections, paved_raw, asphalt_q[~hidden_seg], islands_all)
     slits = _union([slits, _beside_islands(_union([paved_raw, slits]), islands_all,
                                            asphalt_q[~hidden_seg])])  # fmt: skip
+    slits = _union([slits, _thin_holes(_union([paved_raw, slits]), islands_all,
+                                       asphalt_q[~hidden_seg], route_cut)])  # fmt: skip
     box_fill, paved_raw = _union([box_fill, slits]), _union([paved_raw, slits])
     cover = _union([paved_raw, islands_all])
     if not route_cut.is_empty:  # (over the edge: the route's own curb ends there)
@@ -2829,6 +2831,24 @@ def _beside_islands(paved, islands, route_quads: np.ndarray) -> shapely.Geometry
                 if along > STRIP_ALONG * r.length and gap.buffer(-0.5 * STRIP_M).is_empty:
                     out.append(gap.buffer(0.06, quad_segs=1).difference(p))
     return _union(out)
+
+
+def _thin_holes(paved, islands, route_quads: np.ndarray, cut) -> shapely.Geometry:
+    """Holes in the finished road too thin for anything to stand in: where a curb was moved
+    from both of its sides. A curb was built round each of them."""
+    near = route_quads[shapely.intersects(route_quads, paved.buffer(1.0))]
+    route = _union(list(near)).buffer(0.01).difference(cut)
+    whole = _union([paved, route, islands]).buffer(0.01, quad_segs=1)
+    out = []
+    for q in _polygons(whole, 0.0):
+        for r in q.interiors:
+            hole = shapely.Polygon(r)
+            if hole.buffer(-0.5 * HOLE_THIN_M).is_empty:
+                out.append(hole.buffer(0.03, quad_segs=1).difference(islands))
+    return _union(out)
+
+
+HOLE_THIN_M = 0.8
 
 
 def _walk_axes(arm) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:

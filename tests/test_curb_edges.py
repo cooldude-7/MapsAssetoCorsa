@@ -126,3 +126,16 @@ def test_no_strip_of_nothing_is_left_round_an_island():
     assert _beside_islands(ring, drop, none).intersection(drop).area < 0.05
     small = shapely.Point(0, 0).buffer(3.0)
     assert _beside_islands(ring, small, none).is_empty
+
+
+def test_a_thin_hole_between_two_pieces_of_road_is_road_and_a_real_island_is_not():
+    from driftmaps.geometry.network import _thin_holes
+
+    route = shapely.box(np.arange(-50, 50, 5.0), -4, np.arange(-45, 55, 5.0), 4)
+    cut = shapely.box(-50, 3.5, 50, 9)  # the photo's curb, 0.5 m in from the route's edge
+    paved = shapely.box(-50, 3.5, 50, 9).difference(shapely.box(0, 3.4, 4, 3.9))
+    paved = paved.difference(shapely.box(20, 5, 24, 7))  # two metres wide: something stands there
+    got = _thin_holes(paved, shapely.Polygon(), route, cut)
+    assert abs(got.area - 1.6) < 0.5 and got.bounds[0] > -0.1 and got.bounds[2] < 4.1
+    thin = shapely.box(-30, 5, -20, 5.4)  # a narrow median of concrete
+    assert _thin_holes(paved.difference(thin), thin, route, cut).intersection(thin).is_empty
