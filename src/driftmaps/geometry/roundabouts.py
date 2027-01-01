@@ -530,10 +530,11 @@ def _central_island_meshes(rb: Roundabout, height: HeightField) -> list[tuple[st
 
 
 def island_meshes(
-    island: shapely.Geometry, height: HeightField, cell: float, top: str | None = None
-) -> list[tuple[str, MeshData]]:
+    island: shapely.Geometry, height: HeightField, cell: float, top: str | None = None,
+    bed: shapely.Geometry | None = None,
+) -> list[tuple[str, MeshData]]:  # fmt: skip
     """A raised island behind a sloped barrier curb: "curb" meshes and its top ("island_grass"
-    or "island_concrete" by its size, or `top`)."""
+    or "island_concrete" by its size, or `top`), with a `bed` of brick let into it."""
     out: list[tuple[str, MeshData]] = []
     for poly in _polygons(island, 1.0):
         # Curb face sloped over CURB_FACE_RUN_M (a vertical step makes AC's single tyre
@@ -556,15 +557,14 @@ def island_meshes(
         key = top or (
             "island_grass" if poly.area > 60.0 and inner.area > 10.0 else "island_concrete"
         )
-        m = mesh_polygon(
-            inner,
-            height,
-            cell_m=cell,
-            uv_tile_m=4.0 if key == "island_grass" else 2.0,
-            lift=SPLITTER_CURB_M,
-        )
-        if m is not None:
-            out.append((key, m))
+        parts = [(key, inner)]
+        if bed is not None and bed.intersects(inner):
+            parts = [(key, inner.difference(bed)), ("island_brick", inner.intersection(bed))]
+        for name, area in parts:
+            m = mesh_polygon(area, height, cell_m=cell, lift=SPLITTER_CURB_M,
+                             uv_tile_m=4.0 if name == "island_grass" else 2.0)  # fmt: skip
+            if m is not None:
+                out.append((name, m))
     return out
 
 

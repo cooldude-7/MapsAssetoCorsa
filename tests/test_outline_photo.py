@@ -195,3 +195,23 @@ def test_grass_behind_a_lowered_curb_is_not_the_edge_of_the_road():
         assert not _behind_a_ramp(np.where(here, seen, np.nan), seen, bent).any()
     off = np.where(here, 2.0, 1.4)  # the curb beside it is off as well
     assert not _behind_a_ramp(np.where(here, off, np.nan), off, p).any()
+
+
+def test_a_bed_of_pavers_in_a_concrete_island_is_found_where_it_is():
+    from driftmaps.geometry.refuges import brick_bed, bricked
+
+    turn = lambda g: shapely.transform(g, lambda q: q @ np.array([[0.8, 0.6], [-0.6, 0.8]]))  # noqa: E731
+    island, bed = turn(shapely.box(-1.1, -7, 1.1, 7)), turn(shapely.box(-0.6, -4, 0.7, 3))
+    lanes = island.buffer(8.0).difference(island)
+    asphalt, concrete, pavers = [110.0, 107, 97, 130], [165.0, 160, 148, 190], [125.0, 108, 98, 145]
+
+    def photo(q):
+        out = np.where(shapely.contains_xy(island, *q.T)[:, None], concrete, asphalt)
+        return np.where(shapely.contains_xy(bed, *q.T)[:, None], pavers, out)
+
+    got = brick_bed(island, lanes, photo)
+    assert got.symmetric_difference(bed).area < 0.25 * bed.area
+    bed = island.buffer(-0.3)  # the whole top is of them
+    assert brick_bed(island, lanes, photo) is None and bricked(island, lanes, photo)
+    bed = shapely.Polygon()
+    assert brick_bed(island, lanes, photo) is None

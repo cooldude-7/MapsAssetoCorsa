@@ -90,7 +90,7 @@ from driftmaps.geometry.line_tidy import (
 )
 from driftmaps.geometry.paved_front import PavedFront
 from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tangents, merge
-from driftmaps.geometry.refuges import bricked, corner_islands
+from driftmaps.geometry.refuges import brick_bed, bricked, corner_islands
 from driftmaps.geometry.road import (
     PAINT_LIFT_M,
     RoadModel,
@@ -2002,7 +2002,15 @@ def build_network(
             corner = bands["path"].intersection(corners_hard)
             bands["path"] = bands["path"].difference(corners_hard)
             bands["walk"] = _union([bands.get("walk"), *_polygons(corner, MIN_PIECE_M2)])
-    _no_scraps(bands, paved_all, _union(list(asphalt_q[route_useg & ~hidden_seg])))
+    own_walk = list(asphalt_q[route_useg & ~hidden_seg])  # (the route's, not in `bands`)
+    if route_walks is not None:
+        main = SimpleNamespace(model=model, xz=route_xz)
+        own_walk = [
+            _beside_strip(main, sign, a, b, model.half_width + 1.0)
+            for walk, sign in zip(route_walks, (1.0, -1.0), strict=True)
+            for a, b in _runs(np.asarray(walk, bool)) if b > a
+        ]  # fmt: skip
+    _no_scraps(bands, paved_all, _union(own_walk))
     if front is not None:
         _pave_front(front, bands, model, route_useg & ~hidden_seg, masks)
     net.urban_bands, net.urban_base, net.route_urban_seg = bands, urban_base, route_useg
@@ -2057,9 +2065,14 @@ def build_network(
         urban_meshes = umeshes
     for isl, kind in raised:  # curbed medians: drivable over the curb, no hidden walls
         top = "island_concrete" if kind == "raised_concrete" else "island_grass"
-        if photo_roads is not None and bricked(isl, asphalt, photo_roads.pixels):
-            top = "island_brick"
-        for key, mesh in rbm.island_meshes(isl, height, options.cell_m, top=top):
+        bed = None
+        if photo_roads is not None:
+            bed = brick_bed(isl, asphalt, photo_roads.pixels)
+            if bed is not None:
+                top = "island_concrete"
+            elif bricked(isl, asphalt, photo_roads.pixels):
+                top = "island_brick"
+        for key, mesh in rbm.island_meshes(isl, height, options.cell_m, top=top, bed=bed):
             batch.add(key, mesh)
             meshes.append(mesh)
     ground = _union([net.paved, shoulder_all, route_foot_near])
@@ -2752,7 +2765,7 @@ PHOTO_CORNER_KINDS = ("signal", "all_way", "stop", "yield")
 # Between the intersections: curbs so far off the street as built, for so long ...
 BETWEEN_OFF_M, BETWEEN_MOST_M, BETWEEN_LEAST_M = 0.5, 3.0, 4.0
 VERGE_GAP_M, VERGE_ALIKE_M = 80.0, 0.6
-SCRAP_M2, SCRAP_BESIDE_M, SCRAP_ROUTE_M = 15.0, 0.25, 12.0  # sidewalk that leads nowhere
+SCRAP_M2, SCRAP_BESIDE_M, SCRAP_ROUTE_M = 15.0, 0.25, 4.0  # sidewalk that leads nowhere
 BETWEEN_NEXT_M, BETWEEN_BAY_M = 0.8, 7.0  # ... or, further out, one curb without a gap so long
 BETWEEN_GAP_M, BETWEEN_EASE_M = 6.0, 14.0
 
@@ -4324,7 +4337,8 @@ def _no_scraps(
     bands: dict[str, shapely.Geometry], paved: shapely.Geometry, route: shapely.Geometry
 ) -> None:
     """A piece of sidewalk alone on the grass, beside no curb, lane, path or other sidewalk, is
-    what the outlines left over: lawn. (`route`: its own sidewalks are not in `bands`.)"""
+    what the outlines left over: lawn. (`route`: where it has a sidewalk of its own, which is
+    not in `bands`.)"""
     if bands.get("walk") is None:
         return
     rest = [bands[k] for k in ("curb", "gutter", "path", "front") if bands.get(k) is not None]

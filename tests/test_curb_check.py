@@ -207,3 +207,14 @@ def test_sidewalk_alone_on_the_grass_is_grass():
     _no_scraps(bands, shapely.box(59, -9, 65, 9), shapely.Polygon())
     assert abs(bands["walk"].area - long.area - ramp.area) < 0.1
     assert abs(bands["boulevard"].area - scrap.area) < 0.1
+
+
+def test_a_scrap_beside_the_driven_road_goes_where_that_has_no_sidewalk():
+    from driftmaps.geometry.network import _no_scraps
+
+    scrap = shapely.box(20, 5.7, 26, 7)  # 1.7 m behind the curb of a road 8 m wide
+    for walked, left in ((shapely.box(0, -5, 60, 5), scrap.area),
+                         (shapely.box(100, -5, 160, 5), 0.0)):  # fmt: skip
+        bands = {"walk": scrap}
+        _no_scraps(bands, shapely.box(200, 0, 210, 5), walked)
+        assert abs(bands["walk"].area - left) < 0.1

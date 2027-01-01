@@ -50,6 +50,9 @@ RIM_M, BRICK_LEAST_M2 = 0.55, 2.0  # an island's curb; its top inside that
 # Red pavers there: redder than the road (red less green 0.15; bare soil 0.07: that is brown),
 # not green (NDVI; grass from 0.17 on), and no pale concrete.
 BRICK_RED, BRICK_LEAF, BRICK_PALE = 0.11, 0.16, 1.5
+# A bed of them in a concrete island of this size at most.
+BED_M2, BED_LOOK_M, BED_RED, BED_FULL = 150.0, 0.15, 0.075, 0.75
+BED_LEAST, BED_MOST = 0.12, 0.8  # of its top
 LOOK_M = 0.3
 OFF_STREET = frozenset(
     {"service", "track", "footway", "path", "cycleway", "steps", "pedestrian"}
@@ -224,6 +227,56 @@ def bricked(island: shapely.Polygon, lanes, pixels) -> bool:
     leaf = (top[3] - top[0]) / (top[3] + top[0] + 1.0)
     return bool(red[0] - red[1] > BRICK_RED and leaf < BRICK_LEAF
                 and top[:3].mean() < BRICK_PALE * road[:3].mean())  # fmt: skip
+
+
+def brick_bed(island: shapely.Polygon, lanes, pixels) -> shapely.Geometry | None:
+    """The beds of red pavers in the top of a concrete island, as the photo shows them; None:
+    there are none (or the whole top is of them: `bricked`)."""
+    inner = island.buffer(-0.5 * RIM_M)
+    beside = island.buffer(5.0).difference(island.buffer(1.0)).intersection(lanes)
+    if inner.is_empty or inner.area < BRICK_LEAST_M2 or beside.is_empty or island.area > BED_M2:
+        return None
+    box = shapely.get_coordinates(shapely.minimum_rotated_rectangle(inner))[:3]
+    sides = np.diff(box, axis=0)
+    long = np.hypot(*sides.T)
+    if long.min() < 4 * BED_LOOK_M:
+        return None
+    u, v = (np.arange(0.5 * BED_LOOK_M, n, BED_LOOK_M) for n in long)
+    unit = sides / long[:, None]
+    xz = box[0] + u[:, None, None] * unit[0] + v[None, :, None] * unit[1]
+    px = np.asarray(pixels(xz.reshape(-1, 2)), float).reshape(*xz.shape[:2], -1)[..., :4]
+    x0, z0, x1, z1 = beside.bounds
+    by = np.stack(np.meshgrid(np.arange(x0, x1, LOOK_M), np.arange(z0, z1, LOOK_M)), axis=-1)
+    by = by.reshape(-1, 2)
+    road = np.asarray(pixels(by[shapely.contains_xy(beside, *by.T)]), float)
+    road = road[np.isfinite(road).all(axis=1)] if len(road) else road
+    if len(road) < 20 or np.isfinite(px).mean() < 0.9:
+        return None
+    px, road = np.nan_to_num(px), np.median(road, axis=0)
+    light = np.maximum(px[..., :3].mean(axis=2), 1.0)
+    hue = (px[..., 0] - px[..., 1]) / light - (road[0] - road[1]) / road[:3].mean()
+    leaf = (px[..., 3] - px[..., 0]) / (px[..., 3] + px[..., 0] + 1.0)
+    red = (uniform_filter(hue, 3) > BED_RED) & (leaf < BRICK_LEAF)
+    red &= shapely.contains_xy(inner, xz[..., 0], xz[..., 1])
+    runs, n = label(binary_opening(red, np.ones((3, 3), bool)))
+    beds = []
+    for k in range(1, n + 1):
+        i, j = np.nonzero(runs == k)
+        if len(i) * BED_LOOK_M**2 < BRICK_LEAST_M2:
+            continue
+        cells = xz[i, j]
+        half = 0.5 * BED_LOOK_M * (unit[0] + unit[1]), 0.5 * BED_LOOK_M * (unit[0] - unit[1])
+        boxes = [cells + half[0], cells + half[1], cells - half[0], cells - half[1]]
+        seen = shapely.union_all(shapely.polygons(np.stack(boxes, axis=1)), grid_size=0.01)
+        hull = seen.convex_hull.simplify(0.15)
+        block = shapely.minimum_rotated_rectangle(seen).buffer(-0.04, join_style="mitre")
+        if seen.area > BED_FULL * block.area:  # laid in straight lines, as far as it goes
+            beds.append(block)
+        else:
+            beds.append(hull if seen.area > BED_FULL * hull.area else seen.simplify(0.2))
+    got = shapely.union_all(beds).intersection(inner).simplify(0.03) if beds else shapely.Polygon()
+    # (a few shrubs in a big one are no bed of brick)
+    return got if BED_LEAST * inner.area < got.area < BED_MOST * inner.area else None
 
 
 def _as_seen(island: shapely.Polygon, lanes, ground) -> tuple[shapely.Geometry, str | None]:
