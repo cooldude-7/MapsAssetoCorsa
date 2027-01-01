@@ -56,6 +56,9 @@ VERGE_BESIDE, VERGE_PAST_M = 0.35, 0.5
 VERGE_M, ALONGSIDE = 1.6, 0.12  # an edge this near a verge, and hardly turning from it
 BARE_LONG_M, BARE_IN_M = 30.0, (6.0, 3.5)  # a side without a curb: looked at so far along, inside
 CURBED, BARE_SEEN = 0.45, 0.3  # shares of it with a curb (at most), with the ground's edge
+# A sidewalk level with the road, from where the lawn behind it begins: itself, the road.
+WALK_STRIP_M, WALK_ROAD_M = (-1.7, -0.4), (-4.4, -3.0)
+WALK_PALER, WALK_LEVEL_M = 1.05, 0.5
 DITCH_M = 2.2  # from the edge of the asphalt to a ditch's far bank; no lane is that narrow
 SAME_M, UNSURE, GRASS_NEAR = 0.45, 0.1, 0.15
 VERGE_BACK_M, VERGE_ON_M, STRAIGHT = 10.0, 30.0, 0.97  # (cosine: 14 degrees)
@@ -272,6 +275,9 @@ def read_edges(
         want, seen = np.where(known, 0.0, want), np.where(known, verge, seen)
         sure = np.where(known, 1.0, sure)
         ramp = _behind_a_ramp(np.where(soft & ~known, seen, np.nan), seen, p)
+        if scan is not None and sample is not None:
+            at = np.where(soft & ~known & (seen > WALK_LEVEL_M), seen + behind_m, np.nan)
+            ramp |= _behind_a_walk(scan, sample, p, normal, at)
         want, seen, sure = (np.where(ramp, a, v) for a, v in ((0.0, want), (np.nan, seen),
                                                               (UNSURE, sure)))  # fmt: skip
         soft &= ~ramp
@@ -335,6 +341,34 @@ def _behind_a_ramp(grass: np.ndarray, seen: np.ndarray, p: np.ndarray) -> np.nda
     for i in np.flatnonzero(out):
         out[i] = not (((sharp - before[i]) % n) <= (after[i] - before[i]) % n).any()
     return out
+
+
+def _behind_a_walk(scan, sample, p, normal, grass: np.ndarray) -> np.ndarray:
+    """(N,) where the `grass` seen (N,; NaN: none) begins behind a sidewalk that lies against the
+    road and level with it: a strip of ground a little paler than the road before it, to the
+    laser and in the photo."""
+    here = np.isfinite(grass)
+    if not here.any():
+        return here
+    size = int(AVERAGE_M / ALONG_M)
+
+    def level(look, strip) -> np.ndarray:
+        at = p[:, None] + normal[:, None] * (np.nan_to_num(grass)[:, None] + strip)[..., None]
+        v = np.where(here[:, None], look(at), np.nan)
+        know = np.isfinite(v)
+        few = uniform_filter1d(know.mean(axis=1), size, mode="wrap")
+        v = uniform_filter1d(np.where(know, v, 0.0).mean(axis=1), size, mode="wrap")
+        return np.where(few > 0.1, v / np.maximum(few, 1e-9), np.nan)
+
+    def photo(q) -> np.ndarray:
+        px = np.asarray(sample(q.reshape(-1, 2)), float)
+        return px[:, :3].mean(axis=1).reshape(q.shape[:2])
+
+    walk, road = np.linspace(*WALK_STRIP_M, 7), np.linspace(*WALK_ROAD_M, 7)
+    with np.errstate(invalid="ignore"):
+        for look in (scan.lights, photo):
+            here = here & (level(look, walk) > WALK_PALER * level(look, road))
+    return here
 
 
 def _grassy(scan, sample, asphalt, p, normal) -> np.ndarray:

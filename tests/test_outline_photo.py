@@ -243,3 +243,26 @@ def test_a_bed_of_pavers_in_a_concrete_island_is_found_where_it_is():
     assert brick_bed(island, lanes, photo) is None and bricked(island, lanes, photo)
     bed = shapely.Polygon()
     assert brick_bed(island, lanes, photo) is None
+
+
+def test_a_sidewalk_level_with_the_road_is_not_part_of_it():
+    """Flat ground: asphalt, 1.9 m of concrete a tenth brighter, then the lawn. Where the lawn
+    begins is not the road's edge; with asphalt right up to it, it is."""
+    from types import SimpleNamespace
+
+    from driftmaps.geometry.outline_photo import ALONG_M, _behind_a_walk
+
+    n = 120
+    p = np.stack([np.arange(n) * ALONG_M, np.zeros(n)], axis=1)
+    normal = np.tile([0.0, 1.0], (n, 1))
+    grass = np.full(n, 2.2)
+    grass[90:] = np.nan
+    for concrete, want in ((1.1, True), (1.0, False)):
+        def bright(q, concrete=concrete):
+            z = q[..., 1]
+            return np.where(z > 2.2, 1.3, np.where(z > 0.3, concrete, 1.0))
+
+        scan = SimpleNamespace(lights=lambda q, f=bright: 0.7 * f(q))
+        sample = lambda q, f=bright: 130.0 * np.repeat(f(q)[:, None], 4, axis=1)  # noqa: E731
+        got = _behind_a_walk(scan, sample, p, normal, grass)
+        assert not got[90:].any() and (got[10:80] == want).all()
