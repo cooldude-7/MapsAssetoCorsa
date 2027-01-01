@@ -92,6 +92,8 @@ def test_an_outline_is_moved_until_it_fits():
             self.ring, self.normal = ring, np.tile([0.0, 1.0], (len(ring), 1))
             self.move = np.where(top, 0.5 * (6.0 - ring[:, 1]), 0.0)
             self.wrong = float(np.abs(self.move).sum())
+            self.seen, self.soft = np.full(len(ring), np.nan), np.zeros(len(ring), bool)
+            self.missed, self.near = None, 1.0
 
     road = shapely.box(-40, -4, 40, 4)
     more, less = _until_it_fits(road, [Edge(road)], shapely.Point(0, 0).buffer(60),

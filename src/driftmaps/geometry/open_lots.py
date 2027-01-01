@@ -85,12 +85,12 @@ def open_lots(net) -> list[shapely.Polygon]:
     """The open lots at the intersections of `net`, each once. (No house stands on one: the scan
     has no ground below a roof.)"""
     from driftmaps.geometry.outline_photo import FULL_M, NONE_M, SCAN_REACH_M, SMALL_M
-    from driftmaps.mapcheck.photo_edge import KINDS, built, goes_on, paved_by
+    from driftmaps.mapcheck.photo_edge import built, goes_on, paved_by
 
     scan, pixels = getattr(net, "curbs", None), getattr(net, "photo_pixels", None)
     if scan is None:
         return []
-    todo = [x for x in net.intersections if x.kind in KINDS and any(a.public for a in x.arms)]
+    todo = [x for x in net.intersections if any(a.public for a in x.arms)]
     found: list[shapely.Polygon] = []
     paved = paved_by(net)
     patches = scan.patches([(x.centre, NONE_M + SCAN_REACH_M + 0.5) for x in todo])
