@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import functools
+
 import numpy as np
 import shapely
 from shapely.errors import GEOSException
+from shapely.geometry.base import BaseGeometry
 
 
 def clip_box(geom: shapely.Geometry, x0: float, y0: float, x1: float, y1: float):
@@ -27,6 +30,49 @@ def only_areas(geom: shapely.Geometry) -> shapely.Geometry:
     if geom.geom_type != "GeometryCollection":
         return geom
     return shapely.union_all([p for p in shapely.get_parts(geom) if p.area > 0.0])
+
+
+OVERLAYS = ("intersection", "difference", "union", "union_all")
+RETRY_GRID_M = 0.001
+
+
+def sturdy_overlays() -> None:
+    """From here on no overlay of this program stops a build: where GEOS gives up (outlines that
+    cross themselves, or run a rounding error apart: "TopologyException", "Ring edge missing"),
+    it is done once more with the outlines made valid, on a millimetre grid. There are hundreds
+    of overlays in a map, and one that failed used to cost the whole map."""
+    for name in OVERLAYS:
+        for owner in (shapely, BaseGeometry):
+            op = getattr(owner, name, None)
+            if op is not None and not hasattr(op, "sturdy"):
+                setattr(owner, name, _sturdy(op, getattr(shapely, name)))
+
+
+def _sturdy(op, plain):
+    plain = getattr(plain, "sturdy", plain)
+
+    @functools.wraps(op)
+    def again(*args, **how):
+        try:
+            return op(*args, **how)
+        except GEOSException:
+            args = [_sound(a) for a in args]
+            return plain(*args, **{**how, "grid_size": how.get("grid_size") or RETRY_GRID_M})
+
+    again.sturdy = plain
+    return again
+
+
+def _sound(a):
+    """`a` valid and on the grid, if it is a geometry or several."""
+    if a is None or np.ndim(a) == 0 and not isinstance(a, BaseGeometry):
+        return a
+    a = shapely.set_precision(shapely.make_valid(a), RETRY_GRID_M)
+    return only_areas(a) if isinstance(a, BaseGeometry) and _has_area(a) else a
+
+
+def _has_area(a: BaseGeometry) -> bool:
+    return shapely.get_dimensions(a) == 2
 
 
 def local_parts(geom: shapely.Geometry, polys: np.ndarray, cell_m: float = 100.0) -> np.ndarray:

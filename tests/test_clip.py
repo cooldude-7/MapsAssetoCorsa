@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 import shapely
 
 from driftmaps.geometry import network
-from driftmaps.geometry.clip import only_areas
+from driftmaps.geometry.clip import only_areas, sturdy_overlays
 from driftmaps.geometry.network import NetWay, NetworkOptions, build_network
 from driftmaps.geometry.road import RoadModel
 
@@ -41,3 +42,29 @@ def test_a_stray_line_in_the_paved_area_does_not_stop_the_build(monkeypatch):
         options=NetworkOptions(radius_m=100.0),
     )  # fmt: skip
     assert net.paved.geom_type in ("Polygon", "MultiPolygon") and net.paved.area > 300.0
+
+
+def test_an_outline_that_crosses_itself_does_not_stop_a_build():
+    from shapely.errors import GEOSException
+    from shapely.geometry.base import BaseGeometry
+
+    owners = [(o, n, getattr(o, n)) for o in (shapely, BaseGeometry)
+              for n in ("intersection", "difference", "union", "union_all") if hasattr(o, n)]
+    bow = shapely.Polygon([(0, 0), (10, 10), (10, 0), (0, 10)])  # (two triangles, 50 m2)
+    box = shapely.box(-1, 2, 11, 8)
+    with pytest.raises(GEOSException):
+        bow.intersection(box)
+    try:
+        sturdy_overlays()
+        sturdy_overlays()  # (a second map)
+        inside = bow.intersection(box)
+        assert inside.area == pytest.approx(42.0, abs=0.01)
+        assert shapely.intersection(bow, box).area == pytest.approx(42.0, abs=0.01)
+        assert shapely.intersection([bow, box], box)[1].equals(box)
+        assert bow.difference(box).area == pytest.approx(8.0, abs=0.01)
+        assert bow.union(box).is_valid and shapely.union_all([bow, box]).is_valid
+        good = shapely.box(0, 0, 5, 5)
+        assert good.intersection(box).equals(shapely.box(0, 2, 5, 5))
+    finally:
+        for owner, name, op in owners:
+            setattr(owner, name, op)

@@ -287,6 +287,7 @@ from driftmaps.geometry.buildings import (
     place_buildings,
 )
 from driftmaps.geometry.clearance import DrivableSurface
+from driftmaps.geometry.clip import sturdy_overlays
 from driftmaps.geometry.curb_scan import CurbScan
 from driftmaps.geometry.detail.cars import pavement_height
 from driftmaps.geometry.detail.palettes import palette_fn
@@ -4465,6 +4466,7 @@ def build_track(route: Route, out_dir: Path, options: BuildOptions | None = None
     if drift-maps made it (or `options.force`); otherwise `TrackFolderError` is raised before
     anything is built."""
     options = options or BuildOptions()
+    sturdy_overlays()
     keep_in(options.cache_dir)
     t0 = time.perf_counter()
     track_id = validate_track_id(options.track_id or make_track_id(options.name))
