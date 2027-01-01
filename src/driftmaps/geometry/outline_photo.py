@@ -86,6 +86,7 @@ GRASS_LEAST = 1.05  # a lawn is that much brighter than most of the road, wherev
 LOST_M, GRASS_AHEAD_M = 3.0, 0.9
 WALK_LIGHT, WALK_SEEN, WALK_WIDE_M = 1.3, 1.2, 0.75
 LANE_HALF_M, LANE_IN_M, LANE_LONG_M = (4.0, 5.0), (1.3, 3.5), 12.0
+OPEN_LANE_M = 1.5
 OPEN_M = 9.0  # an edge with more road this close behind it is a median's
 
 
@@ -130,6 +131,21 @@ def middles(streets, disc: shapely.Geometry) -> shapely.Geometry | None:
     lanes = shapely.union_all(out)
     shapely.prepare(lanes)
     return lanes
+
+
+def open_lanes(lanes, disc: shapely.Geometry) -> shapely.Geometry | None:
+    """The same for small `lanes`, which a car always gets through: a strip of one car's width."""
+    out = [shapely.LineString(xz).intersection(disc).buffer(
+               min(OPEN_LANE_M, 0.8 * float(np.median(half))), cap_style="flat")
+           for xz, half in lanes if shapely.LineString(xz).intersects(disc)]  # fmt: skip
+    return shapely.union_all(out) if out else None
+
+
+def _room(p, normal, strip: shapely.Geometry, reach: float) -> np.ndarray:
+    """(N,) how far the edge `p` can move inward before it is on the `strip`; inf: never is."""
+    ray = shapely.linestrings(np.stack([p, p - reach * normal], axis=1))
+    far = shapely.distance(shapely.points(p), shapely.intersection(ray, strip))
+    return np.where(np.isfinite(far), far, np.inf)
 
 
 def _normals(p: np.ndarray, poly: shapely.Polygon) -> np.ndarray:
@@ -184,6 +200,7 @@ def read_edges(
     behind_m: float, full_m: float = FULL_M, none_m: float = NONE_M, scan: Patch | None = None,
     first: shapely.Geometry | None = None, verges: shapely.Geometry | None = None,
     steep: int = 2, lanes: shapely.Geometry | None = None, ends: np.ndarray | None = None,
+    open_: shapely.Geometry | None = None,
 ) -> list[Edge]:  # fmt: skip
     """The outer edges of the `asphalt` round `centre` and how far each has to move.
     `behind_m`: gutter and curb, which the photo's edge includes and the asphalt does not.
@@ -193,7 +210,9 @@ def read_edges(
     `verges`: where edges without a curb were seen along the road; built from that, they stay.
     `steep`: how fast the real edge may leave the built one (`best_path`), with a `scan`.
     `lanes`: the middle of the streets (`middles`), which no curb crosses for a few metres.
-    `ends`: of the painted crosswalks (`walk_ends`): the curb is right behind them."""
+    `ends`: of the painted crosswalks (`walk_ends`): the curb is right behind them.
+    `open_`: the middle of small lanes (`open_lanes`): however bright their concrete and the
+    leaves on it are, no edge moves on to it, which would shut the lane."""
     centre = np.asarray(centre, float)
     alike = _alike_grid(sample, asphalt, centre, full_m, none_m) if sample is not None else None
     if alike is None and scan is None:
@@ -314,6 +333,13 @@ def read_edges(
             sure = np.where(on, np.isfinite(home).astype(float), sure)
             if missed is not None:
                 missed[on] = np.nan
+        if open_ is not None:
+            room = _room(p, normal, open_, reach)
+            on = ~shut & (want < -room)
+            seen[~shut & (seen < -room)] = np.nan
+            want, sure = np.where(on, -room, want), np.where(on, 1.0, sure)
+            if missed is not None:
+                missed[missed < -room] = np.nan
         if ends is not None and len(ends):
             line, behind = walk_ends.short_of(ends, p, normal, want, ring.length / n, reach)
             on = np.isfinite(line) & ~shut

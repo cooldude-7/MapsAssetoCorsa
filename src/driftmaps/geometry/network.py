@@ -3030,13 +3030,15 @@ def _photo_outline(
         whole, at, quads, fills = _roads_in(disc, sides, carriage, route_quads, corners)
         lanes = op.middles([(sides[k].xz, sides[k].model.half_width) for k in at
                             if sides[k].highway != "service"], disc)  # fmt: skip
+        small = [sides[k] for k in at if sides[k].highway == "service" and sides[k].paved]
+        small = op.open_lanes([(r.xz, r.model.half_width) for r in small], disc)
         edges = op.read_edges(pixels, whole, centre, CURB_BACK_M, full, none, scan,
-                              verges=verges, lanes=lanes, ends=ends)
+                              verges=verges, lanes=lanes, ends=ends, open_=small)
         if not edges and scan is None:
             continue
         again = partial(op.read_edges, pixels, centre=centre, behind_m=CURB_BACK_M,
                         full_m=full, none_m=none, scan=scan, first=whole,
-                        verges=verges, lanes=lanes, ends=ends)  # fmt: skip
+                        verges=verges, lanes=lanes, ends=ends, open_=small)  # fmt: skip
         times = op.TIMES if scan is not None else 1
         more, less = _until_it_fits(whole, edges, disc, again, times, medians)
         if scan is not None and not between:

@@ -29,6 +29,7 @@ from driftmaps.geometry.outline_photo import (
     STEEP,
     Edge,
     middles,
+    open_lanes,
     read_edges,
 )
 from driftmaps.mapcheck.context import Ctx
@@ -113,19 +114,19 @@ def _spots(e: Edge, near: np.ndarray) -> list[Stretch]:
 def measure(
     pixels, whole: shapely.Geometry, centre, behind_m: float, signal: bool, scan=None,
     verges=None, driveways: shapely.Geometry | None = None, lanes=None, ends=None,
-    steep: int = STEEP[0],
+    steep: int = STEEP[0], open_=None,
 ) -> Measured:
     """The outline of the pavement `whole` round an intersection against the photo and the
     laser's ground (`scan`, a `curb_scan.Patch`). `verges`: seen edges without a curb.
     `driveways`: their mouths, open as built, with the real street's dropped curb across.
     `lanes`: the middle of the streets, where no curb is (`outline_photo.middles`).
     `ends`: of the painted crosswalks (`walk_ends.of`). `steep`: how fast the real edge may
-    leave the built one."""
+    leave the built one. `open_`: the middle of small lanes (`outline_photo.open_lanes`)."""
     full, none = (FULL_M, NONE_M) if signal else SMALL_M
     centre = np.asarray(centre, float)
     points, off, spots = [np.zeros((0, 2))], [np.zeros(0)], []
     for e in read_edges(pixels, whole, centre, behind_m, full, none, scan, verges=verges,
-                        lanes=lanes, ends=ends, steep=steep):  # fmt: skip
+                        lanes=lanes, ends=ends, steep=steep, open_=open_):  # fmt: skip
         near = np.hypot(*(e.ring - centre).T) < full
         if driveways is not None:
             at = shapely.contains_xy(driveways, *e.ring.T)
@@ -316,6 +317,8 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
     driveways = _driveway_mouths(net)
     streets = [(r.xz, r.model.half_width) for r in getattr(net, "side_roads", ())
                if r.highway != "service"]  # fmt: skip
+    small = [(r.xz, r.model.half_width) for r in getattr(net, "side_roads", ())
+             if r.highway == "service" and getattr(r, "paved", True)]  # fmt: skip
     for x, scan in zip(todo, scans, strict=False):
         signal = x.kind == "signal"
         whole = built(net, x.centre, NONE_M + 14.0)
@@ -323,7 +326,8 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
             measure, pixels, whole, x.centre, CURB_BACK_M, signal, scan,
             getattr(net, "verges", None), driveways,
             middles(streets, shapely.Point(x.centre).buffer(NONE_M)),
-            getattr(net, "walk_ends", None))  # fmt: skip
+            getattr(net, "walk_ends", None),
+            open_=open_lanes(small, shapely.Point(x.centre).buffer(NONE_M)))  # fmt: skip
         got = look()
         if got.spots and scan is not None:
             got.spots = agreed(got.spots, look(steep=STEEP[1]).spots)

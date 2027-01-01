@@ -360,6 +360,23 @@ def test_grass_on_the_road_is_found_also_where_nothing_shows_the_right_edge():
     assert any(s.at[0] > HALF + 9.0 and s.off < -1.0 for s in spots)
 
 
+def test_a_lane_as_bright_as_the_grass_beside_it_stays_open():
+    from driftmaps.geometry.outline_photo import open_lanes
+
+    photo, patch = _lawn_beside(0.0)
+    line = np.array([(0.0, 0.0), (40.0, 0.0)])
+    arm = shapely.LineString(line).buffer(2.5, cap_style="flat")
+    built = shapely.box(-HALF, -60, HALF, 60).union(arm)
+    disc = shapely.Point(0, 0).buffer(48.0)
+    lane = open_lanes([(line, np.full(2, 2.5))], disc)
+    for open_, still in ((None, False), (lane, True)):
+        read = partial(read_edges, photo, centre=(0, 0), behind_m=0.0, full_m=20.0, none_m=34.0,
+                       scan=patch, first=built, open_=open_)  # fmt: skip
+        more, less = _until_it_fits(built, read(built), disc, read)
+        now = built.union(more).difference(less)
+        assert now.buffer(0.05).contains(shapely.LineString([(0, 0), (30, 0)])) == still
+
+
 def test_a_corner_level_with_the_road_is_where_its_concrete_begins():
     """Four corners, each a quarter circle of 5 m. One of them has no step at all: ramps all
     round. It was drawn 2.5 m too far back; paint on the road is not its edge."""
