@@ -1988,6 +1988,8 @@ class PhotoRoads:
             if found.lawns is not None:  # (where a lawn begins is no sharp line)
                 here &= ~found.lawns[k]
             self.curb_points.append((p + out * at[:, None])[here])
+            if found.lawns is None and np.median(back) > 0.0:
+                self.curb_points.append(street_curbs.built_out(self.scan, p, out, at))
             edge = at - street_curbs.FACE_M + back
             setattr(read, side, np.where(seen, edge, getattr(read, side)))
             setattr(read, f"curb_{side}", seen)

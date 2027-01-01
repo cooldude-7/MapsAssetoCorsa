@@ -198,6 +198,65 @@ def test_corners_built_out_between_intersections_are_followed():
     assert now.symmetric_difference(want).area < 0.25 * built.difference(want).area
 
 
+def _narrowed(long):
+    """A street along x whose curbs step in by 2 m on both sides at x = 30, for `long` metres,
+    and a reader that has its brighter ground beside it."""
+    street = shapely.box(-90, -HALF, 90, HALF)
+    a, b = 30 - long / 2, 30 + long / 2
+    land = shapely.box(a, -HALF, b, 2 - HALF).union(shapely.box(a, HALF - 2, b, HALF))
+    real = street.difference(land).buffer(-1.5).buffer(3.0).buffer(-1.5)
+
+    class Narrowed(Reader):
+        def points(self, areas):
+            got = super().points(areas)
+            on = shapely.contains_xy(real, got.xz)
+            got.y += CURB * (shapely.contains_xy(REAL, got.xz).astype(float) - on)
+            got.intensity = np.where(on, 12000, 18000)
+            return got
+
+    return street, real, curb_scan.CurbScan(Narrowed())
+
+
+def test_a_short_narrowing_of_a_street_is_reported_to_the_outline():
+    """Its curves are too short for the reading along the street, which just loses the curb."""
+    from driftmaps.geometry.street_curbs import built_out, read_curbs
+
+    _, real, scan = _narrowed(5.0)
+    p = np.stack([np.arange(-60.0, 60.0, 0.5), np.zeros(240)], axis=1)
+    left, want = np.tile([0.0, 1.0], (240, 1)), np.full(240, HALF)
+    curbs = read_curbs(scan, p, left, want, want)
+    for out, curb in ((left, curbs.left), (-left, curbs.right)):
+        got = built_out(scan, p, out, curb)
+        assert len(got) and (np.abs(got[:, 0] - 30.0) < 5.0).all()
+        assert shapely.contains_xy(real, got).mean() < 0.2
+        gap = np.where(np.abs(p[:, 0] + 20.0) < 4.0, np.nan, curb)  # a parked car: nothing there
+        assert (built_out(scan, p, out, gap)[:, 0] > 20.0).all()
+
+
+def test_a_narrow_place_is_right_where_the_curbs_are_narrow():
+    street, real, scan = _narrowed(7.0)
+    for road, right in ((real, True), (street, False)):
+        c = ctx(road)
+        c.net.curbs, c.net.side_roads = scan, []
+        c.net.route_columns = [q * (1, 1, 0) + (0, 0, 60) for q in c.net.route_columns]
+        assert street_edge.curbs_agree(c.net, np.array([30.0, 0.0]), 4.0) == right
+
+
+def test_land_cut_out_of_a_road_ends_in_a_curve():
+    from driftmaps.geometry.network import _rounded
+    from driftmaps.mapcheck.edges import breaks
+
+    land = shapely.box(-10, 2, 5, 4.2)
+    road = shapely.box(-60, -4, 60, 4).difference(land)
+    more, less = _rounded(road, land, shapely.Point(0, 0).buffer(50))
+    now = road.union(more).difference(less).buffer(0.01).buffer(-0.01)
+    near = shapely.box(-20, 0, 20, 6)
+    sharp = lambda g: [q for q in breaks(shapely.get_coordinates(g.exterior))  # noqa: E731
+                       if near.contains(shapely.Point(q))]  # fmt: skip
+    assert len(sharp(road)) >= 2 and not sharp(now)
+    assert now.symmetric_difference(road).area < 6.0
+
+
 def test_sidewalk_alone_on_the_grass_is_grass():
     from driftmaps.geometry.network import _no_scraps
 

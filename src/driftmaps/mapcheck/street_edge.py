@@ -12,6 +12,7 @@ import shapely
 from scipy.ndimage import grey_closing, grey_opening, median_filter
 from scipy.spatial import cKDTree
 
+from driftmaps.geometry.outline_photo import SCAN_REACH_M, read_edges
 from driftmaps.geometry.road_fit import LAWN_MOST_M, LAWN_OVER_M, SMALL_CLASSES
 from driftmaps.geometry.street_curbs import (
     ASIDE_M,
@@ -22,7 +23,7 @@ from driftmaps.geometry.street_curbs import (
     read_lawns,
 )
 from driftmaps.mapcheck.context import Ctx
-from driftmaps.mapcheck.photo_edge import FULL_M, KINDS, SMALL_M
+from driftmaps.mapcheck.photo_edge import FULL_M, KINDS, SMALL_M, built
 
 OFF_M = 0.7
 RUN_M = 5.0  # (cars at the curb are out of the scan; shorter ones are a driveway's corner)
@@ -38,6 +39,7 @@ BESIDE_M = 6.0  # another street this near the edge is open to this one
 CURVE_MOST_M, CURVE_LEAST = 15.0, 0.01  # (metres narrower from row to row)
 MOUTH_M = 14.0  # from a junction beyond the street's edge: its corners widen the asphalt
 CLEAR_M = 30.0  # from an intersection: `photo_edge` looks there
+AGREE_BESIDE_M, AGREE_SEEN, AGREE_M = 6.0, 0.55, 0.4
 CLASSES = frozenset({"trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
                      "living_street"})  # fmt: skip
 
@@ -216,6 +218,24 @@ def _to_the_curve(mouth: np.ndarray, built: np.ndarray) -> np.ndarray:
     return out
 
 
+def curbs_agree(net, at: np.ndarray, reach_m: float) -> bool:
+    """Whether the road was built on its real curbs all round `at`: then it really is that wide
+    there, be it a crossing built out or the circle at a street's end."""
+    from driftmaps.geometry.network import CURB_BACK_M
+
+    full = reach_m + AGREE_BESIDE_M
+    none = full + AGREE_BESIDE_M
+    (patch,) = net.curbs.patches([(at, none + SCAN_REACH_M + 0.5)])
+    if patch is None:
+        return False
+    edges = read_edges(getattr(net, "photo_pixels", None), built(net, at, none + 14.0), at,
+                       CURB_BACK_M, full, none, patch, verges=getattr(net, "verges", None))
+    off = [e.seen[np.hypot(*(e.ring - at).T) < full] for e in edges]
+    off = np.concatenate(off) if off else np.zeros(0)
+    seen = off[np.isfinite(off)]
+    return len(seen) > AGREE_SEEN * max(len(off), 1) and np.mean(np.abs(seen) < AGREE_M) > 0.9
+
+
 def street_width(ctx: Ctx) -> dict[str, list[dict]]:
     """Streets that narrow or bulge for a few metres where the real curbs do not."""
     net = ctx.net
@@ -278,7 +298,8 @@ def street_width(ctx: Ctx) -> dict[str, list[dict]]:
         real |= mouth  # (looked at elsewhere)
         on_deck = np.interp(r, s, bridge.astype(float)) > 0.0
         hits += [{**ctx.where(p[i]), "metres": round(d, 1), "length": round(n, 1)}
-                 for i, d, n in pinches(width, real | on_deck)]  # fmt: skip
+                 for i, d, n in pinches(width, real | on_deck)
+                 if scan is None or not curbs_agree(net, p[i], 0.5 * n)]  # fmt: skip
     return {"street_pinch": hits} if hits else {}
 
 

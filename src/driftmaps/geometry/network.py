@@ -2932,9 +2932,13 @@ def _photo_outline(
                 land = _union(land)
                 near = land.buffer(2.0 * gap)  # (nor the road's cut ends, far off)
                 land = land.union(road.boundary.buffer(0.01)).buffer(gap).buffer(-gap)
-                land = land.intersection(near)
+                # (room for the curve at its end before the disc's rim)
+                land = land.intersection(near).intersection(disc.buffer(-3.0 * LAND_END_M))
                 less = _clean(_union([less, land.intersection(_union([whole, more]))]))
                 more = _clean(more.difference(less))
+                round_off = _rounded(_union([whole, more]).difference(less), land, disc)
+                more = _clean(_union([more, round_off[0]]).difference(round_off[1]))
+                less = _clean(_union([less, round_off[1]]).difference(round_off[0]))
         if not less.is_empty:
             for k in at:
                 if carriage[k].intersects(less):
@@ -2953,6 +2957,21 @@ def _photo_outline(
             j = min(mine, key=lambda j: p.distance(shapely.Point(j.xz)))
             j.fillets = _clean(_union([j.fillets, p]).buffer(0.02).buffer(-0.02))
     return _union(over), stand
+
+
+LAND_END_M = 2.0  # the radius of the curb where land beside a road begins and ends
+
+
+def _rounded(road, land, disc) -> tuple[shapely.Geometry, shapely.Geometry]:
+    """What to add to the `road` and to take off it, so that it turns into the `land` cut out of
+    it in a curve, as a bay's end does, and not with a corner."""
+    r = LAND_END_M
+    near = land.buffer(r).intersection(disc.buffer(-2.0 * r))
+    road = road.intersection(land.buffer(6.0 * r)).buffer(0.05).buffer(-0.05)
+    # (in steps: an arc's own radius further out at once meets in its centre, and breaks)
+    smooth = road.buffer(-r).buffer(r).buffer(0.9 * r).buffer(-0.9 * r)
+    return tuple(_clean(a.difference(b).intersection(near)) for a, b in
+                 ((smooth, road), (road, smooth)))  # fmt: skip
 
 
 def _length_of(points: np.ndarray) -> float:

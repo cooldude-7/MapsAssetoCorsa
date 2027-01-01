@@ -218,8 +218,10 @@ def bricked(island: shapely.Polygon, lanes, pixels) -> bool:
         px = np.asarray(pixels(xz[shapely.contains_xy(area, *xz.T)]), float).reshape(-1, 4)
         return px[np.isfinite(px).all(axis=1)]
 
-    top, road = look(inner), look(island.buffer(5.0).difference(island.buffer(1.0))
-                                  .intersection(lanes))  # fmt: skip
+    beside = island.buffer(5.0).difference(island.buffer(1.0)).intersection(lanes)
+    if beside.is_empty:
+        return False
+    top, road = look(inner), look(beside)
     if len(top) < 20 or len(road) < 20:
         return False
     top, road = np.median(top, axis=0), np.median(road, axis=0)

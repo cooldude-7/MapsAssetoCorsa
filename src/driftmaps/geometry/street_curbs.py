@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
-from scipy.ndimage import binary_opening, gaussian_filter1d, uniform_filter1d
+from scipy.ndimage import binary_opening, gaussian_filter1d, label, uniform_filter1d
 
 from driftmaps.geometry.curb_scan import CurbScan, Patch, curbness, steps
 from driftmaps.geometry.outline_photo import behind_curb, best_path, curb_of_road
@@ -48,6 +48,9 @@ LAWN_BESIDE_M = 0.9  # looked at on either side of the edge
 LAWN_SURE = 0.42
 CURBLESS, LAWN_LEAST = 0.45, 0.12  # shares of a side with a curb, with a lawn's edge
 LAWN_CURB_M = 0.45
+# What is built out into a street: so long, looked for so far inside the curb beside it, and so
+# much brighter than the road.
+OUT_LONG_M, OUT_LEAST_M, OUT_M, OUT_LIGHT = (4.0, 24.0), 2.5, 1.2, 1.25
 FACE_M = 0.33  # gutter, between the asphalt and the curb's face
 
 
@@ -220,6 +223,34 @@ def lights_along(scan: CurbScan, p: np.ndarray, at: np.ndarray) -> np.ndarray:
         if patch is not None:
             out[a : a + size] = patch.lights(q).reshape(-1, at.shape[1])
     return out
+
+
+def built_out(scan: CurbScan, p: np.ndarray, out: np.ndarray, curb: np.ndarray) -> np.ndarray:
+    """Points (M, 2) on what stands in the road where its `curb` (N,) along `out` is not seen for
+    a few metres: a corner or a bay's end built out in a curve too short for `read_side`."""
+    seen = np.isfinite(curb)
+    if seen.sum() < 2:
+        return np.zeros((0, 2))
+    rows = np.arange(len(p))
+    edge = np.interp(rows, rows[seen], curb[seen])
+    runs, count = label(~seen)
+    gap = np.zeros(len(p), bool)
+    for k in range(1, count + 1):
+        g = np.flatnonzero(runs == k)
+        inside = g[0] > 0 and g[-1] < len(p) - 1
+        gap[g] = inside and OUT_LONG_M[0] <= len(g) * ROW_M <= OUT_LONG_M[1]
+    if not gap.any():
+        return np.zeros((0, 2))
+    at = np.stack([edge - OUT_M - 0.3, edge - OUT_M, edge - OUT_M + 0.3], axis=1)
+    at = np.concatenate([at, np.tile(np.linspace(-1.0, 1.0, 5), (len(p), 1))], axis=1)[gap]
+    light = lights_along(scan, p[gap], p[gap][:, None] + out[gap][:, None] * at[..., None])
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # (rows without a point: no)
+        pale = np.nanmean(light[:, :3], axis=1) / np.nanmedian(light[:, 3:]) > OUT_LIGHT
+    found = np.zeros(len(p), bool)
+    found[np.flatnonzero(gap)[pale]] = True
+    found = binary_opening(found, np.ones(int(OUT_LEAST_M / ROW_M), bool))
+    return (p + out * (edge - OUT_M)[:, None])[found]
 
 
 def on_asphalt(scan: CurbScan, p: np.ndarray, left: np.ndarray, half: np.ndarray,
