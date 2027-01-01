@@ -16,7 +16,9 @@ EASE_M = 6.0  # beside what was wrong the edge comes back to where it was over t
 ASIDE_M = 1.5  # an edge is moved this far beyond the ends of what was wrong
 SMOOTH_M = 3.0  # what is read from one half metre to the next is not followed
 MOST_M = 3.0
-TURN = 0.55  # radians over 2 m: more is a kink (a curb's corner of 4 m radius turns 0.5)
+# Radians over 2 m: more is a kink (a curb's corner of 4 m radius turns 0.5). And how much more
+# an edge may turn to and fro for being put right.
+TURN, TURN_M, BENDS = 0.55, 2.0, 0.35
 
 
 def inspected(now: shapely.Geometry, read: Callable) -> list[tuple[Edge, list]]:
@@ -60,15 +62,15 @@ def _how_wrong(found: list[tuple[Edge, list]]) -> float:
     return sum(abs(s.off) * s.length for _, spots in found for s in spots)
 
 
-def _moved(road: shapely.Geometry, e: Edge, spot) -> shapely.Geometry:
-    """`road` with the edge at one `spot` where it was seen."""
+def laid(e: Edge, spot) -> tuple[np.ndarray, np.ndarray] | None:
+    """The edge (N, 2) round one `spot` as built, and with the spot where it was seen."""
     n = len(e.ring)
     middle = int(np.hypot(*(e.ring - spot.at).T).argmin())
     half = int(0.5 * spot.length / ALONG_M) + int(ASIDE_M / ALONG_M)
     ease = int(EASE_M / ALONG_M)
     reach = half + ease
     if 2 * reach + 3 > n:
-        return road
+        return None
     k = (middle + np.arange(-reach, reach + 1)) % n
     seen = e.seen[k]
     if e.missed is not None:
@@ -76,16 +78,33 @@ def _moved(road: shapely.Geometry, e: Edge, spot) -> shapely.Geometry:
     far = np.abs(np.arange(-reach, reach + 1))
     good = np.isfinite(seen) & (far <= half) & (np.abs(seen - spot.off) < max(0.6, abs(spot.off)))
     if good.sum() < 3:
-        return road
+        return None
     rows = np.arange(len(k))
     want = np.interp(rows, rows[good], seen[good])
     size = int(SMOOTH_M / ALONG_M) | 1
     want = np.convolve(np.pad(want, size // 2, mode="edge"), np.ones(size) / size, "valid")
     u = np.clip((reach - far) / ease, 0.0, 1.0)
     move = np.clip(want, -MOST_M, MOST_M) * u * u * (3.0 - 2.0 * u)
-    p = e.ring[k]
-    q = p + e.normal[k] * move[:, None]
-    if _turns(q) > max(TURN, 1.1 * _turns(p)):
+    return e.ring[k], e.ring[k] + e.normal[k] * move[:, None]
+
+
+def bends_more(e: Edge, spot) -> bool:
+    """Whether the edge would have to swing out and back again to be where a `spot` was seen.
+    What is wrong is a dent or a bulge, and right is straighter than that."""
+    lines = laid(e, spot)
+    if lines is None:
+        return False
+    was, now = (np.abs(_turning(q)).sum() * ALONG_M / TURN_M for q in lines)
+    return bool(now > was + BENDS)
+
+
+def _moved(road: shapely.Geometry, e: Edge, spot) -> shapely.Geometry:
+    """`road` with the edge at one `spot` where it was seen."""
+    lines = laid(e, spot)
+    if lines is None or bends_more(e, spot):
+        return road
+    p, q = lines
+    if np.abs(_turning(q)).max() > max(TURN, 1.1 * np.abs(_turning(p)).max()):
         return road
     between = shapely.make_valid(shapely.Polygon(np.concatenate([p, q[::-1]])))
     hair = 0.01
@@ -93,9 +112,9 @@ def _moved(road: shapely.Geometry, e: Edge, spot) -> shapely.Geometry:
     return only_areas(change(road, between.buffer(hair)))
 
 
-def _turns(q: np.ndarray) -> float:
-    """The most a line (N, 2) turns over 2 m, in radians."""
-    step = int(2.0 / ALONG_M)
+def _turning(q: np.ndarray) -> np.ndarray:
+    """How much a line (N, 2) turns over `TURN_M`, in radians, point by point."""
+    step = int(TURN_M / ALONG_M)
     t = q[step:] - q[:-step]
     a, b = t[:-step], t[step:]
-    return float(np.abs(np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(1))).max())
+    return np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(axis=1))

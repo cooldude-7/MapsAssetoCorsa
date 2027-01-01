@@ -85,3 +85,35 @@ def test_a_narrow_gap_between_two_streets_is_road_and_a_curve_gets_no_hairs():
     assert abs(shut.area - gap.area) < 0.3
     assert shapely.get_num_coordinates(shut) < 40
     assert _clefts(REAL.difference(shapely.box(20.0, -4.0, 21.5, 1.0))).is_empty
+
+
+def _pushed(mid, length, deep):
+    """`REAL` with its edge at y = 4 swung out by `deep` metres (in: negative) round x = `mid`."""
+    x = np.arange(mid - 12.0, mid + 12.01, 0.25)
+    y = 4.0 + deep * np.clip((0.5 * length + 1.0 - np.abs(x - mid)) / 1.5, 0.0, 1.0)
+    low = 4.0 - max(-deep, 0.0) - 0.5
+    strip = shapely.box(x[0], low, x[-1], 9.0)
+    return REAL.difference(strip).union(
+        shapely.Polygon([(x[0], low), *zip(x, y, strict=True), (x[-1], low)]))  # fmt: skip
+
+
+def test_an_edge_is_not_swung_out_and_back_to_follow_a_few_metres_of_a_bank():
+    """A straight edge, and for 3.5 m the foot of a bank 1.1 m behind it is taken for a curb."""
+    read = reading(_pushed(21.0, 3.5, 1.1))
+    found = corner_fix.inspected(REAL, read)
+    assert not any(spots for _, spots in found)
+    assert corner_fix.put_right(REAL, read) is REAL
+
+
+def test_a_short_dent_in_a_straight_curb_still_fails_and_is_put_right():
+    for deep in (-1.1, 1.1):
+        drawn = _pushed(21.0, 3.5, deep)
+        assert corner_fix._how_wrong(corner_fix.inspected(drawn, reading(REAL))) > 0.0, deep
+        now = corner_fix.put_right(drawn, reading(REAL))
+        assert wrong(now, REAL) < 0.5 * wrong(drawn, REAL), deep
+
+
+def test_a_real_bay_that_was_not_built_still_fails():
+    """Long enough for a car: no bank's foot, whatever it bends."""
+    found = corner_fix.inspected(REAL, reading(_pushed(21.0, 9.0, 2.0)))
+    assert corner_fix._how_wrong(found) > 0.0

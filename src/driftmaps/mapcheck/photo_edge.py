@@ -18,6 +18,7 @@ import shapely
 import shapely.ops
 from scipy.ndimage import binary_closing
 
+from driftmaps.geometry.corner_fix import bends_more
 from driftmaps.geometry.curb_scan import standing, with_noses
 from driftmaps.geometry.median_sides import openings
 from driftmaps.geometry.outline_photo import (
@@ -37,6 +38,7 @@ from driftmaps.mapcheck.context import Ctx
 OFF_M = 0.5
 SOFT_OFF_M = 1.0  # where grass begins without a curb, which is no sharp line
 GRASSY_M = -1.2  # grass that far inside the edge, but where the road ends is not seen
+BAY_M = 5.0  # a curb that swings out and back is a bay, if it is that long
 RUN_M = 3.0  # as long as that ...
 CAR_M = 7.0  # ... and a car at the curb looks like a curb further in, for its own length
 SEEN_LEAST = 0.4  # of the curb near an intersection
@@ -108,7 +110,8 @@ def _spots(e: Edge, near: np.ndarray) -> list[Stretch]:
             off = float(np.median(e.missed[g]))
             if len(g) * ALONG_M >= RUN_M and np.median(np.abs(e.missed[g] - off)) < STEADY_M:
                 out.append(Stretch(e.ring[g[len(g) // 2]], off, len(g) * ALONG_M))
-    return out
+    # (a short piece of "curb" that no road swings out to and back from: a bank's foot)
+    return [s for s in out if s.length >= BAY_M or not bends_more(e, s)]
 
 
 def measure(
