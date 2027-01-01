@@ -56,6 +56,7 @@ VERGE_BESIDE, VERGE_PAST_M = 0.35, 0.5
 VERGE_M, ALONGSIDE = 1.6, 0.12  # an edge this near a verge, and hardly turning from it
 BARE_LONG_M, BARE_IN_M = 30.0, (6.0, 3.5)  # a side without a curb: looked at so far along, inside
 CURBED, BARE_SEEN = 0.45, 0.3  # shares of it with a curb (at most), with the ground's edge
+DITCH_M = 2.2  # from the edge of the asphalt to a ditch's far bank; no lane is that narrow
 SAME_M, UNSURE, GRASS_NEAR = 0.45, 0.1, 0.15
 VERGE_BACK_M, VERGE_ON_M, STRAIGHT = 10.0, 30.0, 0.97  # (cosine: 14 degrees)
 SOFT = 0.5
@@ -211,7 +212,7 @@ def read_edges(
             hole = np.isnan(scan.heights(p[:, None] + normal[:, None] * HOLE_AT[None, :, None]))
             score *= PHOTO_BESIDE_SCAN * ~_wider(hole.any(axis=1))[:, None]
             rise = steps(scan.heights, p, normal, across, _along)
-            curb = curb_of_road(rise)
+            curb = curb_of_road(rise, ACROSS_M)
             curb[shut] = 0.0
             pale = _pale_edge(scan, sample, p, normal, across)
             pale[shut | ~_corner(normal)] = 0.0
@@ -490,12 +491,21 @@ def _wider(mask: np.ndarray) -> np.ndarray:
     return maximum_filter1d(mask.astype(np.uint8), 2 * k + 1, mode="wrap") > 0
 
 
-def curb_of_road(rise: np.ndarray) -> np.ndarray:
-    """0-1 per place of `curb_scan.steps`: a curb up from the road. One that the ground comes
-    down from again is a median's or an island's far side, and counts for less."""
+def curb_of_road(rise: np.ndarray, across_m: float) -> np.ndarray:
+    """0-1 per place (every `across_m`) of `curb_scan.steps`: a curb up from the road. One that
+    the ground comes down from again is a median's or an island's far side, and counts for less;
+    a ditch's far bank (`over_ditch`) does not count."""
     down = curbness(-rise)
     later = np.cumsum(down[:, ::-1], axis=1)[:, ::-1]
-    return curbness(rise) * (1.0 - ISLAND_LESS * np.minimum(later, 1.0))
+    less = ISLAND_LESS * np.minimum(later, 1.0)
+    return curbness(rise) * (1.0 - less) * (1.0 - over_ditch(rise, across_m))
+
+
+def over_ditch(rise: np.ndarray, across_m: float) -> np.ndarray:
+    """0-1: whether the ground falls right before a place: what rises there is the far bank of a
+    ditch. Such a road has no curb."""
+    half = int(0.5 * DITCH_M / across_m)  # (the window ends at the place itself)
+    return maximum_filter1d(curbness(-rise), 2 * half + 1, axis=1, mode="constant", origin=half)
 
 
 def behind_curb(rise: np.ndarray) -> np.ndarray:

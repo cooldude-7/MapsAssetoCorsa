@@ -315,3 +315,12 @@ def test_a_lane_keeps_its_asphalt_where_a_sidewalk_crosses_it():
     other = [cut]  # ... nor where another road lies there
     _close_gaps([side], [lane], other, [shapely.box(-20, 17, 20, 23)])
     assert other[0] is cut
+
+
+def test_a_finding_needs_two_readings():
+    from driftmaps.mapcheck.photo_edge import Stretch, agreed
+
+    at = lambda x, off: Stretch(np.array([x, 0.0]), off, 4.0)  # noqa: E731
+    first = [at(0.0, 1.2), at(30.0, 1.0), at(60.0, 0.9)]
+    again = [at(1.5, 0.8), at(60.0, -0.9)]  # (the same; none; the other way)
+    assert agreed(first, again) == first[:1]

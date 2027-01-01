@@ -8,6 +8,7 @@ its curbs is listed as not checked: silence would look like a pass."""
 
 from __future__ import annotations
 
+import functools
 import warnings
 from dataclasses import dataclass
 from itertools import repeat
@@ -25,6 +26,7 @@ from driftmaps.geometry.outline_photo import (
     NONE_M,
     SCAN_REACH_M,
     SMALL_M,
+    STEEP,
     Edge,
     middles,
     read_edges,
@@ -40,6 +42,7 @@ SEEN_LEAST = 0.4  # of the curb near an intersection
 THIN_M = 0.4
 GAP_M = 12.0
 STEADY_M = 0.5
+AGREED_M = 2.0
 MOUTH_M, MOUTH_BESIDE_M = 14.0, 4.0  # a driveway's first metres, and its corners
 ISLAND_SHARE = 0.75  # of a real island has to be built
 ISLAND_M2, ISLAND_MOST_M2 = 4.0, 900.0
@@ -110,17 +113,19 @@ def _spots(e: Edge, near: np.ndarray) -> list[Stretch]:
 def measure(
     pixels, whole: shapely.Geometry, centre, behind_m: float, signal: bool, scan=None,
     verges=None, driveways: shapely.Geometry | None = None, lanes=None, ends=None,
+    steep: int = STEEP[0],
 ) -> Measured:
     """The outline of the pavement `whole` round an intersection against the photo and the
     laser's ground (`scan`, a `curb_scan.Patch`). `verges`: seen edges without a curb.
     `driveways`: their mouths, open as built, with the real street's dropped curb across.
     `lanes`: the middle of the streets, where no curb is (`outline_photo.middles`).
-    `ends`: of the painted crosswalks (`walk_ends.of`)."""
+    `ends`: of the painted crosswalks (`walk_ends.of`). `steep`: how fast the real edge may
+    leave the built one."""
     full, none = (FULL_M, NONE_M) if signal else SMALL_M
     centre = np.asarray(centre, float)
     points, off, spots = [np.zeros((0, 2))], [np.zeros(0)], []
     for e in read_edges(pixels, whole, centre, behind_m, full, none, scan, verges=verges,
-                        lanes=lanes, ends=ends):  # fmt: skip
+                        lanes=lanes, ends=ends, steep=steep):  # fmt: skip
         near = np.hypot(*(e.ring - centre).T) < full
         if driveways is not None:
             at = shapely.contains_xy(driveways, *e.ring.T)
@@ -134,6 +139,14 @@ def measure(
         off.append(e.seen[near])
         spots += _spots(e, near)
     return Measured(np.concatenate(points), np.concatenate(off), spots)
+
+
+def agreed(spots: list[Stretch], again: list[Stretch]) -> list[Stretch]:
+    """The `spots` that are off in a second reading too. Between a curb and the foot of a bank
+    beside it one reading takes this and the next one that; a wrong corner is off in both."""
+    return [s for s in spots if any(
+        s.off * t.off > 0.0 and np.hypot(*(s.at - t.at)) < 0.5 * (s.length + t.length) + AGREED_M
+        for t in again)]  # fmt: skip
 
 
 def goes_on(whole, paved, scan, centre, reach_m: float, pixels=None) -> list[Stretch]:
@@ -306,10 +319,14 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
     for x, scan in zip(todo, scans, strict=False):
         signal = x.kind == "signal"
         whole = built(net, x.centre, NONE_M + 14.0)
-        got = measure(pixels, whole, x.centre, CURB_BACK_M, signal, scan,
-                      getattr(net, "verges", None), driveways,
-                      middles(streets, shapely.Point(x.centre).buffer(NONE_M)),
-                      getattr(net, "walk_ends", None))  # fmt: skip
+        look = functools.partial(
+            measure, pixels, whole, x.centre, CURB_BACK_M, signal, scan,
+            getattr(net, "verges", None), driveways,
+            middles(streets, shapely.Point(x.centre).buffer(NONE_M)),
+            getattr(net, "walk_ends", None))  # fmt: skip
+        got = look()
+        if got.spots and scan is not None:
+            got.spots = agreed(got.spots, look(steep=STEEP[1]).spots)
         metres.append(got.off[np.isfinite(got.off)])
         if signal and got.seen < SEEN_LEAST:
             unseen.append({**ctx.where(x.centre), "seen": round(got.seen, 2), "node": x.nodes[0]})

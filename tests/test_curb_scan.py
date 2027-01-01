@@ -645,3 +645,19 @@ def test_a_side_road_that_forks_behind_an_island_keeps_both_its_lanes():
     blob = max(shapely.get_parts(blob.buffer(-1.0).buffer(1.0)), key=lambda p: p.area)
     (spot,) = goes_on(blob, blob, patch, (0, 15), 24.0)
     assert np.hypot(*(spot.at - [8.0, 19.0])) < 4.0
+
+
+def test_a_ditchs_far_bank_is_no_curb():
+    """The asphalt ends, the ground falls 20 cm over a metre and comes up again behind: a road
+    without a curb. The same rise across a whole lane from a median's edge is one."""
+    from driftmaps.geometry.outline_photo import ACROSS_M, curb_of_road
+
+    across = np.arange(-6.0, 6.0, ACROSS_M)
+    rise = np.zeros((3, len(across)))
+    at = lambda x: int(np.argmin(np.abs(across - x)))  # noqa: E731
+    rise[0, at(0.3)], rise[0, at(1.8)] = -0.12, 0.12
+    rise[1, at(-3.4)], rise[1, at(0.3)] = -0.12, 0.12
+    rise[2, at(-0.3)], rise[2, at(0.3)] = -0.03, 0.12  # (a gutter)
+    got = curb_of_road(rise, ACROSS_M)
+    assert got[0].max() < 0.01
+    assert got[1, at(0.3)] > 0.9 and got[2, at(0.3)] > 0.9

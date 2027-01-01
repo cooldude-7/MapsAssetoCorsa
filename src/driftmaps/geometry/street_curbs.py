@@ -17,7 +17,12 @@ import shapely
 from scipy.ndimage import binary_opening, gaussian_filter1d, label, uniform_filter1d
 
 from driftmaps.geometry.curb_scan import CurbScan, Patch, curbness, steps
-from driftmaps.geometry.outline_photo import behind_curb, best_path, curb_of_road
+from driftmaps.geometry.outline_photo import (
+    behind_curb,
+    best_path,
+    curb_of_road,
+    over_ditch,
+)
 
 ROW_M = 0.5
 ACROSS_M = 0.15
@@ -85,14 +90,15 @@ def read_side(
     across = np.arange(-REACH_M, REACH_M + 0.5 * ACROSS_M, ACROSS_M)
     rise = steps(patch.heights, p + normal * want[:, None], normal, across, _average)
     far = want[:, None] + across
-    curb = np.where(far > LEAST_M, curb_of_road(rise), 0.0)
+    curb = np.where(far > LEAST_M, curb_of_road(rise, ACROSS_M), 0.0)
     over = np.where(far > LEAST_M, behind_curb(np.where(far > LEAST_M, rise, 0.0)), 0.0)
     score = curb - PASSED * over - HOME_COST * np.abs(across) - 2.0 * (far <= LEAST_M)
     n = len(p)
     # (there and back: `best_path` runs round a ring)
     path = best_path(np.concatenate([score, score[::-1]]))[:n]
     near = np.clip(path[:, None] + [-1, 0, 1], 0, len(across) - 1)
-    seen = curbness(rise)[np.arange(n)[:, None], near].max(axis=1) > CURB_SURE
+    step = curbness(rise) * (1.0 - over_ditch(rise, ACROSS_M))
+    seen = step[np.arange(n)[:, None], near].max(axis=1) > CURB_SURE
     out = far[np.arange(n), path]
     inside = np.arange(-GRASS_IN[0], -GRASS_IN[1] + 0.01, 0.2)
     at = p[:, None] + normal[:, None] * (out[:, None] + inside)[..., None]

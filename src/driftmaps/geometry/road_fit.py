@@ -891,6 +891,7 @@ def fit_road(
             f_l, f_r = (_mean(_mean(np.where(known, m, h0), r, FADE_M), r, 12.0)
                         for m in (m_l, m_r))  # fmt: skip
         old |= site
+    as_read = (f_l - f_r) / 2
     if read.curb_left is not None and read.curb_right is not None:
         # All these doubts and this smoothing are for the photo: the scan knows better.
         known |= _between_curbs(read)
@@ -936,7 +937,8 @@ def fit_road(
     wide = _mean(ok.astype(float), r, 2 * USE_WINDOW_M)
     v2 = _mean(((yellow | white) & ok).astype(float), r, 2 * USE_WINDOW_M) / np.maximum(wide, 1e-6)
     use |= clearly & (wide > 0.6) & (v2 < NONE_SHARE) & ~one & ~curb
-    _along_road(tracks, free, np.where(known, (m_l - m_r) / 2, np.nan), (f_l - f_r) / 2)
+    _along_road(tracks, free, np.where(known, (m_l - m_r) / 2, np.nan), (f_l - f_r) / 2,
+                as_read, sure)  # fmt: skip
     _mid_block(tracks, free)
     use = _go_on(tracks, use, known & ~old, (f_l - f_r) / 2)
     _reach_junction(tracks, free, f_l, f_r, known & use)
@@ -1060,12 +1062,16 @@ def _hold(m: np.ndarray, old: np.ndarray) -> np.ndarray:
 
 
 def _along_road(
-    tracks: list[Track], free: np.ndarray, read_mid: np.ndarray, mid: np.ndarray
+    tracks: list[Track], free: np.ndarray, read_mid: np.ndarray, mid: np.ndarray,
+    as_read: np.ndarray, sure: np.ndarray,
 ) -> None:
     """The lines where the photo's other marks or the road itself mislead. `read_mid`: the
-    road's middle where its edges were read, else NaN; `mid`: the middle of the road built.
+    road's middle where its edges were read, else NaN; `mid`: the middle of the road built;
+    `as_read`: that before its edges went to the curbs of the scan; `sure`: where the edges were
+    steadied along the yellow line.
 
-    - The built road goes over to the mapped one where the photo's ends: its lines with it.
+    - The built road goes over to the mapped one where the photo's ends: its lines with it. (Not
+      where the scan corrects an edge: the paint lies where it was seen.)
     - Where a road bends away from the mapped one beyond its last edges, all its lines drift
       together: they stay along the held edges.
     - Across a junction and at its mouth, crosswalk bars and turning traffic's wear pull a line
@@ -1075,7 +1081,7 @@ def _along_road(
         full = np.arange(len(mid))
         real = np.interp(full, seen, _mean(read_mid[seen], seen * 0.5, 12.0))
         for t in tracks:
-            t.offset += mid - real
+            t.offset += as_read - real
         gaps = [(np.arange(seen[-1] + 1, len(mid)), seen[-1]), (np.arange(seen[0])[::-1], seen[0])]
         for k, e in gaps:
             there = [t for t in tracks if np.isfinite(t.offset[e])]
@@ -1093,7 +1099,8 @@ def _along_road(
                           if len(k) < 2 or k[1] > k[0] else -k * 0.5, 6.0)  # fmt: skip
             for t in tracks:
                 t.offset[k] -= drift
-    drift = _together(tracks, mid)
+    along = _mean(sure.astype(float), np.arange(len(mid)) * 0.5, 12.0)
+    drift = (1.0 - along) * _together(tracks, mid)
     for t in tracks:
         t.offset -= drift
     for t in tracks:

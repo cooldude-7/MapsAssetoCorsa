@@ -888,6 +888,26 @@ def test_a_road_is_read_along_its_yellow_line():
     assert np.allclose(_along_yellow(fit, s, two, swing), swing)
 
 
+def test_paint_stays_where_it_was_seen_when_the_scan_moves_a_curb():
+    """The photo's edge on the right (a shadow) lies 3 m inside the real curb for a third of the
+    way: the road gets its real width there, and its lines do not go aside with its middle."""
+    rows, px = strip(lines=COLLECTOR)
+    read = read_strip(rows, px)
+    seen = (read.s > 100.0) & (read.s < 160.0)
+    read.right = np.where(seen, 9.0, read.right)
+    read.curb_right, read.curb_left = seen, np.zeros(len(read.s), bool)
+    s = np.arange(0.0, LENGTH_M, 2.0)
+    n, yes = len(s), np.ones(len(s), bool)
+    fit = fit_road(read, s, np.full(n, 6.0), curbed=yes, oneway=np.zeros(n), clear=yes,
+                   highway=["tertiary"] * n)  # fmt: skip
+    k = (s > 115.0) & (s < 145.0)
+    assert np.ptp(fit.shift) > 0.8 and np.median(fit.shift[k]) < -0.8
+    lines = [p for p in fit.lines if p.colour == "yellow"]
+    assert lines
+    for p in lines:
+        assert np.abs(p.offset + fit.shift)[10:-10].max() < 0.3
+
+
 @pytest.mark.parametrize("edge", [np.nan, 10.0])
 def test_an_edge_line_is_the_edge_where_none_is_seen(edge):
     """Bare ground beside the right lane; on the left only the white line, its edge hidden or
