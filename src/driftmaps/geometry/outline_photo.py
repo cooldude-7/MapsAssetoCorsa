@@ -75,6 +75,7 @@ VERGE_WIDE_M, VERGE_LIGHT = (1.0, 1.9), 1.15
 # only if the first leaves something wrong.
 STEEP, STEEP_COST = (2, 4), 0.06
 MISSED = 0.4
+FAINT, FAINT_LONG_M, FAINT_STEP_M = 0.12, 6.0, 0.35  # a low curb, seen so far without a jump
 FREE_LONG_M = 5.0
 # A lowered curb, how far behind it the grass is, and the degrees a smooth curb turns in 1 m.
 RAMP_LONG_M, RAMP_FROM_M, RAMP_TURN = 8.0, 0.8, 30.0
@@ -291,6 +292,9 @@ def read_edges(
                               across[clear.argmax(axis=1)] - (behind_m - CURB_TOP_M), np.nan)
             there = curb[near].max(axis=1) > CURB_SURE
             there |= pale[near].max(axis=1) > PALE_SURE
+            faint = np.isnan(missed) & ~there & ~shut & (clear.max(axis=1) > FAINT)
+            faint = _steady(faint | ~there & np.isfinite(missed), across[clear.argmax(axis=1)])
+            missed = np.where(faint, across[clear.argmax(axis=1)] - (behind_m - CURB_TOP_M), missed)
             if there.sum() * ALONG_M < 8.0 and (sure > 0.0).sum() * ALONG_M < 8.0:
                 continue
             step = across[path] - (behind_m - CURB_TOP_M)
@@ -341,8 +345,9 @@ def read_edges(
             seen[on] = np.nan
             want = np.where(on, np.nan_to_num(home), want)
             sure = np.where(on, np.isfinite(home).astype(float), sure)
-            if missed is not None:
-                missed[on] = np.nan
+            if missed is not None:  # (a corner built out into the street has its curb farther off)
+                to = p + normal * np.nan_to_num(missed)[:, None]
+                missed[on & shapely.contains_xy(lanes, *to.T)] = np.nan
         if open_ is not None:
             room = _room(p, normal, open_, reach)
             on = ~shut & (want < -room)
@@ -371,6 +376,20 @@ def read_edges(
         out.append(Edge(p, normal, seen, np.clip(move, -reach, reach), soft & ~known, grassy,
                         missed, np.minimum(2.0 * near, 1.0)))  # fmt: skip
     return out
+
+
+def _steady(faint: np.ndarray, at: np.ndarray) -> np.ndarray:
+    """The stretches of `faint` (round a ring) along which what was seen `at` does not jump."""
+    n, out = len(faint), np.zeros(len(faint), bool)
+    on = faint & np.roll(faint, 1) & (np.abs(at - np.roll(at, 1)) < FAINT_STEP_M)
+    start = np.flatnonzero(~on)
+    if not len(start):
+        return faint.copy()
+    for a, b in zip(start, np.roll(start, -1), strict=True):
+        long = (b - a) % n or n
+        if long * ALONG_M >= FAINT_LONG_M:
+            out[(a + np.arange(long)) % n] = True
+    return out & faint
 
 
 def _firm(scan, asphalt, p, normal, curb, across, step, here) -> np.ndarray:

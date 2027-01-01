@@ -1,5 +1,7 @@
 """An intersection's edge that the inspection fails is put right while the map is built."""
 
+from dataclasses import replace
+
 import numpy as np
 import shapely
 
@@ -117,3 +119,29 @@ def test_a_real_bay_that_was_not_built_still_fails():
     """Long enough for a car: no bank's foot, whatever it bends."""
     found = corner_fix.inspected(REAL, reading(_pushed(21.0, 9.0, 2.0)))
     assert corner_fix._how_wrong(found) > 0.0
+
+
+def test_a_corner_far_out_in_the_street_is_drawn_through_where_its_curb_was_seen():
+    """Grass built 3 m out into an intersection; the real curb was seen only behind it."""
+    nose = shapely.Point(7.0, 7.0).buffer(5.5).union(shapely.box(5.0, 5.0, 12.0, 12.0))
+    drawn = REAL.difference(nose.buffer(-1).buffer(1)).buffer(-0.5).buffer(0.5)
+    assert wrong(drawn, REAL) > 15.0
+
+    def read(road, steep=2):
+        (e,) = reading(REAL)(road, steep)
+        return [replace(e, seen=np.where(e.seen > 1.2, np.nan, e.seen),
+                        missed=np.where(e.seen > 1.2, e.seen, np.nan))]  # fmt: skip
+
+    assert corner_fix._how_wrong(corner_fix.inspected(drawn, read)) > 0.0
+    now = corner_fix.put_right(drawn, read)
+    assert wrong(now, REAL) < 0.25 * wrong(drawn, REAL)
+
+
+def test_points_that_crowd_are_no_kink():
+    u = np.linspace(0.0, np.pi, 60)
+    bunched = 6.0 * np.stack([np.cos(u**2 / np.pi), np.sin(u**2 / np.pi)], axis=1)
+    even = corner_fix._even(bunched)
+    gaps = np.hypot(*np.diff(even, axis=0).T)
+    assert np.allclose(gaps, ALONG_M, atol=0.05)
+    assert np.abs(corner_fix._turning(even)).max() < 0.45
+    assert np.allclose(even[[0, -1]], bunched[[0, -1]])

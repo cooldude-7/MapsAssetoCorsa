@@ -782,3 +782,27 @@ def test_a_lane_over_a_raised_sidewalk_stays_a_lane():
 
     walk, lawn = shapely.box(-10, 4, 10, 6), shapely.box(5, 6, 20, 30)
     assert _no_crossing([walk, lawn], [np.array([[0.0, 0.0], [0.0, 40.0]])]) == [lawn]
+
+
+def test_a_low_curb_behind_a_corner_built_out_into_the_street_is_found():
+    """A curb of 6 cm is hardly one, but it runs steadily round the whole corner; the corner was
+    built so far out that its edge lies in the middle of the street."""
+    from driftmaps.geometry.outline_photo import _steady, middles
+    from driftmaps.mapcheck.photo_edge import measure
+
+    cross = shapely.union(shapely.box(-HALF, -60, HALF, 60), shapely.box(-60, -HALF, 60, HALF))
+    cross = cross.buffer(7).buffer(-7)
+    ground = lambda x, z: np.where(shapely.contains_xy(cross, x, z), 0.0, 0.065)  # noqa: E731
+    light = lambda x, z: np.full(np.shape(x), 0.4)  # noqa: E731
+    patch = curb_scan.CurbScan(Reader(ground, light)).patch((0.0, 0.0), 40.0)
+    nose = shapely.Point(6, 6).buffer(4.0).union(shapely.box(5, 5, 12, 12))
+    built = cross.difference(nose).buffer(-0.5).buffer(0.5)
+    streets = [(np.array([(0.0, -60.0), (0.0, 60.0)]), np.full(2, HALF)),
+               (np.array([(-60.0, 0.0), (60.0, 0.0)]), np.full(2, HALF))]  # fmt: skip
+    lanes = middles(streets, shapely.Point(0, 0).buffer(46.0))
+    look = lambda road: measure(None, road, (0, 0), 0.0, False, patch, lanes=lanes)  # noqa: E731
+    assert look(cross).spots == []
+    assert any(s.off > 2.0 and np.hypot(*(s.at - 3.0)) < 6.0 for s in look(built).spots)
+
+    at = np.r_[np.full(20, 4.0), np.linspace(-5, 5, 20), np.full(5, 1.0)]
+    assert _steady(np.ones(45, bool), at).tolist() == [True] * 20 + [False] * 25
