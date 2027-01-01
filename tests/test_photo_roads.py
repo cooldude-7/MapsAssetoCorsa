@@ -999,6 +999,7 @@ def test_a_street_of_lawns_has_no_curbs_from_end_to_end(monkeypatch):
     nothing by itself): both lose their curbs, and the large one is read again without. A street
     with curbs, and one with a sidewalk, keep them."""
     from driftmaps.geometry import road_fit
+    from driftmaps.geometry.streetscape import SidewalkIndex
 
     s = np.arange(0.0, 100.0, 2.0)
     n = len(s)
@@ -1013,11 +1014,11 @@ def test_a_street_of_lawns_has_no_curbs_from_end_to_end(monkeypatch):
     first = list(fits)
     large = (s, xz, left, np.full(n, 4.0), np.zeros(n, bool), np.zeros(n), np.ones(n, bool), [])
     small = (s, xz, left)
-    photo, reads = PhotoRoads(None), []
+    walk = (s, xz + 500.0, left, *large[3:])  # (a street elsewhere, with a sidewalk)
+    photo, reads = PhotoRoads(None, walks=SidewalkIndex([walk[1] + [0.0, 7.0]])), []
     monkeypatch.setattr(photo, "read", lambda *how: reads.append(how) or fit(0.0, 180.0))
-    monkeypatch.setattr(photo, "_walks_along", lambda f, *_a: float(f is first[3]))
     photo._without_curbs(fits, [(0, "Green", large), (1, "Green", small), (2, "Grey", small),
-                                (3, None, large)])  # fmt: skip
+                                (3, None, walk)])  # fmt: skip
     assert [f.no_curb for f in fits] == [True, True, False, False]
     assert len(reads) == 1 and not reads[0][4].any()
     assert fits[0] is not first[0] and fits[1] is first[1]

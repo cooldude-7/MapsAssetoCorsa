@@ -2657,8 +2657,9 @@ class PhotoRoads:
         """Share of a street with a surveyed sidewalk beside it."""
         if self.walks is None or self.walks.concrete.tree is None:
             return 0.0
-        both = self.walks.concrete.sides(xz + left * fit.shift[:, None], left, fit.half, False)
-        return float(np.mean(both[0] | both[1]))
+        mid = xz + left * fit.shift[:, None]
+        on = self.walks.concrete.sides(mid, left, fit.half, (False, False))
+        return float(np.mean(on[0] | on[1]))
 
     def _meet(self, raw, fits, geo, graph, route_tree, ring_nodes) -> None:
         ends = defaultdict(list)
