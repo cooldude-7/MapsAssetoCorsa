@@ -46,7 +46,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections import defaultdict
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import repeat
@@ -975,6 +975,7 @@ class RoadNetwork:
     turn_paint: list[shapely.Geometry] = field(default_factory=list, repr=False)
     # The left-turn arrows the photo shows beside medians: (tail, driven way), XZ.
     walk_ends: np.ndarray | None = field(default=None, repr=False)  # `geometry.walk_ends.of`
+    curbed_nodes: frozenset[int] = frozenset()  # the junctions with a curb round their corners
     open_lots: list[shapely.Geometry] = field(default_factory=list)  # `geometry.open_lots`
     lot_mouths: list[shapely.Geometry] = field(default_factory=list)  # (the curb drops there)
     lot_edge: shapely.Geometry = field(default_factory=shapely.Polygon)  # (was sidewalk)
@@ -1781,6 +1782,7 @@ def build_network(
         if sh > 0 and not curbed and not j.fillets.is_empty:
             shoulders.append(j.fillets.buffer(sh, quad_segs=8).difference(u))
     net.junctions = junctions
+    net.curbed_nodes = frozenset(j.node for j in curbed_corners)
 
     # ---- Roundabouts ----------------------------------------------------------------------
     rb_parts = [
@@ -1835,7 +1837,7 @@ def build_network(
     net.verges = _verge_lines(model, getattr(photo_roads, "route_fit", None), sides)
     if photo_roads is not None or curbs is not None:
         route_cut, stand = _photo_outline(
-            net.intersections, junctions, {j.node for j in curbed_corners}, sides, carriage,
+            net.intersections, junctions, net.curbed_nodes, sides, carriage,
             asphalt_q[~hidden_seg], net.photo_pixels, curbs, [p for p, _ in medians], net.verges,
             ends=net.walk_ends, left=as_left,
         )  # fmt: skip
@@ -1852,14 +1854,14 @@ def build_network(
                                       net.verges)  # fmt: skip
             if places:
                 more_cut, _ = _photo_outline(
-                    net.intersections, junctions, {j.node for j in curbed_corners}, sides,
+                    net.intersections, junctions, net.curbed_nodes, sides,
                     carriage, asphalt_q[~hidden_seg], net.photo_pixels, curbs,
                     [p for p, _ in medians], net.verges, between=places,
                 )  # fmt: skip
                 route_cut = _union([route_cut, more_cut])
         if as_left:  # (the next intersection's corners may have moved one that was right)
             more_cut, _ = _photo_outline(
-                net.intersections, junctions, {j.node for j in curbed_corners}, sides, carriage,
+                net.intersections, junctions, net.curbed_nodes, sides, carriage,
                 asphalt_q[~hidden_seg], net.photo_pixels, curbs, [p for p, _ in medians],
                 net.verges, ends=net.walk_ends, left=as_left,
             )  # fmt: skip
@@ -1868,7 +1870,7 @@ def build_network(
             route_cut = _no_swings(
                 net, junctions, sides, carriage, asphalt_q[~hidden_seg], model, medians, route_cut,
                 lambda places: _photo_outline(
-                    net.intersections, junctions, {j.node for j in curbed_corners}, sides,
+                    net.intersections, junctions, net.curbed_nodes, sides,
                     carriage, asphalt_q[~hidden_seg], net.photo_pixels, curbs,
                     [p for p, _ in medians], net.verges, between=places)[0],
             )  # fmt: skip
@@ -2983,8 +2985,14 @@ def _whole_arms(inside: np.ndarray, line: np.ndarray, junction: Sequence[bool]) 
         inside |= along >= along[-1] - ARM_LEAST_M
 
 
+def behind_of(nodes: Iterable[int], curbed: Collection[int]) -> float:
+    """How far behind the asphalt's edge an intersection's outline lies: where the curb stands,
+    or right there where the road has none."""
+    return CURB_BACK_M if any(n in curbed for n in nodes) else 0.0
+
+
 def _photo_outline(
-    xs: Sequence[Intersection], junctions: Sequence[Junction], curbed: set[int],
+    xs: Sequence[Intersection], junctions: Sequence[Junction], curbed: Collection[int],
     sides: Sequence[SideRoad], carriage: list[shapely.Geometry], route_quads: np.ndarray, pixels,
     curbs: CurbScan | None = None, medians: Sequence[shapely.Geometry] = (),
     verges: shapely.Geometry | None = None, between: Sequence[tuple[np.ndarray, float]] = (),
@@ -3006,16 +3014,19 @@ def _photo_outline(
     over, todo, stand = [], [], []
     for x in xs:
         mine = [by_node[n] for n in x.nodes if n in by_node and by_node[n].fillets is not None]
-        if x.kind in PHOTO_CORNER_KINDS and mine and any(j.node in curbed for j in mine):
+        on = any(j.node in curbed for j in mine)
+        # (without curbs only the scan tells the asphalt from the bare ground beside it)
+        if x.kind in PHOTO_CORNER_KINDS and mine and (on or curbs is not None):
             full, none = (op.FULL_M, op.NONE_M) if x.kind == "signal" else op.SMALL_M
-            todo.append((x.centre, x.arms, mine, full, none))
+            todo.append((x.centre, x.arms, mine, full, none, behind_of(x.nodes, curbed)))
     again_only = bool(left)
     corners = [j for j in junctions if j.fillets is not None]
     before, rounded = list(carriage), [j.fillets for j in corners]
     if between:
-        todo = [(at, (), corners, m, m + BETWEEN_EASE_M) for at, m in between if corners]
+        todo = [(at, (), corners, m, m + BETWEEN_EASE_M, CURB_BACK_M)
+                for at, m in between if corners]  # fmt: skip
     roads = []
-    for n, (centre, _, _, full, none) in enumerate(todo):
+    for n, (centre, _, _, full, none, _) in enumerate(todo):
         if again_only:
             disc = shapely.Point(centre).buffer(none + 14.0)
             now = _roads_in(disc, sides, carriage, route_quads, corners)[0]
@@ -3024,9 +3035,10 @@ def _photo_outline(
                 continue
         roads.append(n)
     todo = [todo[n] for n in roads]
-    places = [(at, none + op.SCAN_REACH_M + 0.5) for at, *_, none in todo]
+    places = [(at, none + op.SCAN_REACH_M + 0.5) for at, *_, none, _ in todo]
     scans = curbs.patches(places) if curbs is not None else repeat(None)
-    for n, (centre, arms, mine, full, none), scan in zip(roads, todo, scans, strict=False):
+    for n, place, scan in zip(roads, todo, scans, strict=False):
+        centre, arms, mine, full, none, behind = place
         disc = shapely.Point(centre).buffer(none + 14.0)
         whole, at, quads, fills = _roads_in(disc, sides, carriage, route_quads, corners)
         slit = _clefts(whole)
@@ -3035,11 +3047,11 @@ def _photo_outline(
                             if sides[k].highway != "service"], disc)  # fmt: skip
         small = [sides[k] for k in at if sides[k].highway == "service" and sides[k].paved]
         small = op.open_lanes([(r.xz, r.model.half_width) for r in small], disc)
-        edges = op.read_edges(pixels, whole, centre, CURB_BACK_M, full, none, scan,
+        edges = op.read_edges(pixels, whole, centre, behind, full, none, scan,
                               verges=verges, lanes=lanes, ends=ends, open_=small)
         if not edges and scan is None:
             continue
-        again = partial(op.read_edges, pixels, centre=centre, behind_m=CURB_BACK_M,
+        again = partial(op.read_edges, pixels, centre=centre, behind_m=behind,
                         full_m=full, none_m=none, scan=scan, first=whole,
                         verges=verges, lanes=lanes, ends=ends, open_=small)  # fmt: skip
         times = op.TIMES if scan is not None else 1

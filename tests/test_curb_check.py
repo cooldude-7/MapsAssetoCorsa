@@ -44,7 +44,7 @@ def ctx(outline, middle=0.0):
         photo_pixels=None, curbs=curb_scan.CurbScan(Reader()), polygons={"asphalt": asphalt},
         urban_bands={"curb": outline.boundary.buffer(0.3)}, route_columns=columns,
         masks=SimpleNamespace(hidden=np.zeros(len(z) - 1, bool)), route_cut=shapely.Polygon(),
-        side_roads=[side],
+        side_roads=[side], curbed_nodes={1},
         intersections=[SimpleNamespace(kind="stop", centre=np.zeros(2), nodes=[1],
                                        arms=[SimpleNamespace(public=True)])],
     )  # fmt: skip
@@ -363,3 +363,44 @@ def test_a_finding_needs_two_readings():
     first = [at(0.0, 1.2), at(30.0, 1.0), at(60.0, 0.9)]
     again = [at(1.5, 0.8), at(60.0, -0.9)]  # (the same; none; the other way)
     assert agreed(first, again) == first[:1]
+
+
+class NoCurbs(Reader):
+    """Flat ground: the grass beside the asphalt shines brighter."""
+
+    def points(self, areas):
+        got = super().points(areas)
+        on = shapely.contains_xy(REAL, got.xz)
+        got.y = got.y - CURB * ~on
+        got.intensity = np.where(on, 12000, 30000)
+        return got
+
+
+def test_an_intersection_without_curbs_is_laid_on_its_real_edge_and_inspected():
+    """It used to be left as the street map draws it, and nothing looked at it."""
+    from driftmaps.geometry.network import _photo_outline
+
+    square = ROADS.buffer(3.0).buffer(-3.0)  # the map's own corners, far too tight
+
+    def hits(outline):
+        c = ctx(outline)
+        c.net.curbs, c.net.curbed_nodes = curb_scan.CurbScan(NoCurbs()), frozenset()
+        c.net.polygons["asphalt"], c.net.urban_bands = outline, {}
+        got = photo_edge.photo_edge(c)
+        assert c.info["photo_edge"]["intersections"] == 1
+        return got.get("curb_off_photo", [])
+
+    assert hits(REAL) == []
+    assert len(hits(square)) == 4
+
+    line = np.stack([np.zeros(61), np.linspace(-90.0, 90.0, 61)], axis=1)
+    side = SimpleNamespace(xz=line, highway="residential", paved=True,
+                           model=SimpleNamespace(half_width=np.full(61, HALF)))  # fmt: skip
+    join = SimpleNamespace(node=1, xz=np.zeros(2), fillets=square.difference(ROADS))
+    x = SimpleNamespace(kind="stop", centre=np.zeros(2), nodes=[1], arms=[])
+    carriage = [shapely.box(-HALF, -90, HALF, 90)]
+    route = np.array([shapely.box(a, -HALF, a + 6, HALF) for a in range(-90, 90, 6)], object)
+    cut, _ = _photo_outline([x], [join], set(), [side], carriage, route, None,
+                            curb_scan.CurbScan(NoCurbs()))  # fmt: skip
+    built = shapely.union_all([*carriage, join.fillets, *route]).difference(cut)
+    assert hits(built.buffer(0.05).buffer(-0.05)) == []

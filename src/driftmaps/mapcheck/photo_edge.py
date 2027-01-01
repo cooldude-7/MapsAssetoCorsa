@@ -301,19 +301,18 @@ def _driveway_mouths(net) -> shapely.Geometry | None:
 
 
 def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
-    from driftmaps.geometry.network import CURB_BACK_M
+    from driftmaps.geometry.network import behind_of
 
     net = ctx.net
     pixels, curbs = getattr(net, "photo_pixels", None), getattr(net, "curbs", None)
     if net is None or (pixels is None and curbs is None) or "asphalt" not in net.polygons:
         return {}
-    curbed = net.urban_bands.get("curb")
-    if curbed is None or curbed.is_empty:
-        return {}
     off, unseen, metres, missing, extra, short = [], [], [], [], [], []
     paved = paved_by(net)
+    curbed = getattr(net, "curbed_nodes", ())
+    # (without curbs only the scan tells the asphalt from the bare ground beside it)
     todo = [x for x in net.intersections if x.kind in KINDS and any(a.public for a in x.arms)
-            and curbed.intersects(shapely.Point(x.centre).buffer(SMALL_M[0]))]  # fmt: skip
+            and (curbs is not None or behind_of(x.nodes, curbed))]  # fmt: skip
     reach = {k: (NONE_M if k == "signal" else SMALL_M[1]) + SCAN_REACH_M + 0.5 for k in KINDS}
     places = [(x.centre, reach[x.kind]) for x in todo]
     scans = curbs.patches(places) if curbs is not None else repeat(None)
@@ -326,7 +325,7 @@ def photo_edge(ctx: Ctx) -> dict[str, list[dict]]:
         signal = x.kind == "signal"
         whole = built(net, x.centre, NONE_M + 14.0)
         look = functools.partial(
-            measure, pixels, whole, x.centre, CURB_BACK_M, signal, scan,
+            measure, pixels, whole, x.centre, behind_of(x.nodes, curbed), signal, scan,
             getattr(net, "verges", None), driveways,
             middles(streets, shapely.Point(x.centre).buffer(NONE_M)),
             getattr(net, "walk_ends", None),
