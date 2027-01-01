@@ -22,9 +22,12 @@ def inspected(now: shapely.Geometry, read: Callable) -> list[tuple[Edge, list]]:
     """Per ring of the road `now` what the inspection finds wrong: (the edge, its stretches)."""
     from driftmaps.mapcheck.photo_edge import _spots, agreed
 
-    edges, again = read(now), read(now, steep=STEEP[1])
-    sure = [s for e in again for s in _spots(e, _near(e))]
-    return [(e, agreed(_spots(e, _near(e)), sure)) for e in edges]
+    edges = read(now)
+    found = [(e, _spots(e, _near(e))) for e in edges]
+    if not any(spots for _, spots in found):
+        return found
+    sure = [s for e in read(now, steep=STEEP[1]) for s in _spots(e, _near(e))]
+    return [(e, agreed(spots, sure)) for e, spots in found]
 
 
 def put_right(now: shapely.Geometry, read: Callable) -> shapely.Geometry:

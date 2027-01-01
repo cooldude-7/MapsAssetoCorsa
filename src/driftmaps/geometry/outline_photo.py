@@ -762,15 +762,31 @@ def _walls(scan, p, normal, across) -> np.ndarray:
     return np.cumsum(wall & (across > WALL_FROM_M), axis=1) > 0
 
 
-def _alike_grid(sample, asphalt, centre, full_m: float, none_m: float) -> np.ndarray | None:
-    """How much the photo looks like this road, on a grid of `ACROSS_M` round `centre`."""
-    ax = np.arange(-none_m - REACH_M, none_m + REACH_M, ACROSS_M)
+_LAST: list[tuple] = []  # the photo round the last few intersections
+
+
+def _photo_grid(sample, centre, half_m: float) -> tuple:
+    """(x, z, the photo there) every `ACROSS_M` round `centre`; None where it has holes. One
+    intersection is read again and again while its edges move, so the last few are kept."""
+    key = (float(centre[0]), float(centre[1]), half_m)
+    for was, where, got in list(_LAST):
+        if was is sample and where == key:
+            return got
+    ax = np.arange(-half_m, half_m, ACROSS_M)
     gx, gz = np.meshgrid(ax + centre[0], ax + centre[1])
     px = np.asarray(sample(np.stack([gx.ravel(), gz.ravel()], axis=1)), float)
     px = px.reshape(len(ax), len(ax), -1)
-    if np.isfinite(px[..., 0]).mean() < 0.95:
+    px = np.nan_to_num(px) if np.isfinite(px[..., 0]).mean() >= 0.95 else None
+    _LAST.append((sample, key, (gx, gz, px)))
+    del _LAST[:-2]
+    return gx, gz, px
+
+
+def _alike_grid(sample, asphalt, centre, full_m: float, none_m: float) -> np.ndarray | None:
+    """How much the photo looks like this road, on a grid of `ACROSS_M` round `centre`."""
+    gx, gz, px = _photo_grid(sample, centre, none_m + REACH_M)
+    if px is None:
         return None
-    px = np.nan_to_num(px)
     # (well inside: a road built too wide has the sidewalk along its edges)
     core = asphalt.buffer(-INSIDE_M).intersection(shapely.Point(centre).buffer(full_m))
     band = asphalt.boundary.intersection(shapely.Point(centre).buffer(none_m)).buffer(REACH_M + 1.0)

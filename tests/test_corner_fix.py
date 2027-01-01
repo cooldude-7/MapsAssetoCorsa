@@ -73,3 +73,14 @@ def test_no_kink_is_laid_to_follow_a_reading():
     slope = np.abs(np.diff(beside[:, 1]) / np.where(np.diff(beside[:, 0]) == 0, 1e-9,
                                                     np.diff(beside[:, 0])))  # fmt: skip
     assert slope.max() < 0.8
+
+
+def test_a_narrow_gap_between_two_streets_is_road_and_a_curve_gets_no_hairs():
+    from driftmaps.geometry.network import _clefts
+
+    assert _clefts(REAL).is_empty
+    gap = shapely.box(20.0, -4.0, 20.6, 1.0)
+    shut = _clefts(REAL.difference(gap))
+    assert abs(shut.area - gap.area) < 0.3
+    assert shapely.get_num_coordinates(shut) < 40
+    assert _clefts(REAL.difference(shapely.box(20.0, -4.0, 21.5, 1.0))).is_empty
