@@ -80,3 +80,21 @@ def test_the_lawn_inside_a_small_loop_is_no_missing_island():
         assert len(photo_edge.islands_off(net, paved, Scan(), (0, 0), 30.0)[0]) == 1
     finally:
         photo_edge.standing, photo_edge.with_noses = found
+
+
+def test_a_medians_end_just_beyond_the_intersection_is_as_the_scan_has_it():
+    from driftmaps.geometry.network import _islands_as_scanned
+
+    none, disc = shapely.Polygon(), shapely.Point(0, 0).buffer(16.0)
+    drawn = shapely.box(17, -2, 90, 2.6)  # square, and too wide
+    real = shapely.LineString([(20, 0), (27, 0)]).buffer(2.0).union(shapely.box(20, -2, 28, 2))
+    sure = []
+    got = _islands_as_scanned([(drawn, "raised_grass")], [(disc, [real])], none, none, None, sure)
+    (p, _), = got
+    assert p.intersection(shapely.box(0, -9, 25, 9)).symmetric_difference(
+        real.intersection(shapely.box(0, -9, 25, 9))).area < 1.5  # fmt: skip
+    assert p.bounds[2] > 89.9 and shapely.union_all(sure).area > 15.0
+    # A piece of it only, where a planted one falls apart in the scan: as it was.
+    bit = shapely.box(22, -1, 24, 1)
+    got = _islands_as_scanned([(drawn, "raised_grass")], [(disc, [bit])], none, none, None)
+    assert got[0][0].equals(drawn)

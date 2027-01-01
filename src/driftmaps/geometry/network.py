@@ -1895,7 +1895,7 @@ def build_network(
         whole = _union([*(p for p, _ in medians), *loop_islands, *(p.pavement for p in rb_parts)])
         medians += [(q, kind) for p, kind in corners for q in _polygons(p.difference(whole), 0.05)
                     if q.area >= REFUGE_LEAST_M2]  # fmt: skip
-    old_medians = shapely.Polygon()
+    old_medians, sure = shapely.Polygon(), []
     if curbs is not None:
         old_medians = _union([p for p, k in medians if k != "grass"])
     if stand:
@@ -1903,7 +1903,7 @@ def build_network(
         own = _union([*loop_islands, *(p.pavement for p in rb_parts)])
         medians = _islands_as_scanned(
             medians, stand, own, _union([*carriage, *asphalt_q[~hidden_seg]]),
-            photo_roads.ground if photo_roads is not None else None)  # fmt: skip
+            photo_roads.ground if photo_roads is not None else None, sure)  # fmt: skip
         if photo_roads is not None:
             whole = _union([*carriage, *(j.fillets for j in junctions), *asphalt_q[~hidden_seg],
                             *(p for p, _ in medians)]).buffer(0.1).buffer(-0.1)  # fmt: skip
@@ -1914,8 +1914,9 @@ def build_network(
                 x.lane_walks.append(own)
     if curbs is not None:
         medians = _whole_medians(medians, curbs)
+        known = _union(sure) if sure else None
         medians = [(q, k) for p, k in medians
-                   for q in ([p] if k == "grass" else median_sides.as_standing(p, curbs))]
+                   for q in ([p] if k == "grass" else median_sides.as_standing(p, curbs, known))]
     if bay_paint:  # a turn lane's line ends where the median does
         mouths = _union([ix.nose_cut(a) for x in net.intersections for a in x.arms if a.divided])
         bay_paint = [q for g in bay_paint if not (q := g.difference(mouths)).is_empty]
@@ -2861,6 +2862,7 @@ ISLAND_MOST_M2 = 900.0  # a bigger hole in the pavement is a block, not an islan
 JOG_M, JOG_MOST_M2 = 6.0, 4.0
 SCAN_BEYOND_M = 12.0
 SCAN_ISLAND_LEAST_M2 = 2.0
+SCAN_RING_SHARE = 0.7
 PHOTO_CORNER_KINDS = ix.SIGNED
 # Between the intersections: curbs so far off the street as built, for so long ...
 BETWEEN_OFF_M, BETWEEN_MOST_M, BETWEEN_LEAST_M = 0.5, 3.0, 4.0
@@ -3475,38 +3477,48 @@ def _loops_as_scanned(islands, stand) -> list[shapely.Geometry]:
 LOOP_ALIKE = 0.6
 
 
-def _islands_as_scanned(medians, stand, own, lanes, ground) -> list[tuple[shapely.Polygon, str]]:
+def _islands_as_scanned(
+    medians, stand, own, lanes, ground, sure: list | None = None
+) -> list[tuple[shapely.Polygon, str]]:
     """The raised `medians` with those near the intersections as the laser scan has them
     (`stand`: the disc of each and what stands there): moved, added, and taken away where the
-    ground is flat. `own`: roundabouts and turning loops, which have theirs."""
+    ground is flat. `own`: roundabouts and turning loops, which have theirs. Into `sure` goes
+    where they are now as the scan has them."""
     from driftmaps.geometry.refuges import kind_of
 
     out = [(p, k) for p, k in medians if k == "grass"]
     flat = _union([p for p, _ in out] + [own])
     raised = [(p, k) for p, k in medians if k != "grass"]
+    sure = [] if sure is None else sure
     for disc, found in stand:
-        found = [q for q in found if q.intersects(disc) and not q.intersects(flat)]
+        found = [q for q in found if not q.intersects(flat)]
         after = []
         beyond = disc.buffer(SCAN_BEYOND_M)
         for p, k in raised:
             mine = [q for q in found if q.intersection(p).area > 0.25 * min(q.area, p.area)]
-            if not p.intersects(disc):  # (one that was begun too late goes on into the disc)
-                mine = [q for q in mine if q.intersection(disc).area > SCAN_ISLAND_LEAST_M2]
-                whole = _union([p, *mine]).buffer(0.4).buffer(-0.8).buffer(0.4) if mine else p
-                found = [q for q in found if not any(q is m for m in mine)]
-                after += [(q, k) for q in _polygons(whole, 0.05)]
+            # Beyond the disc too, as far as the scan was read, if it has the median there.
+            at, wide = disc, disc.buffer(SCAN_BEYOND_M - 2.0)
+            ring = p.intersection(wide.difference(disc))
+            if mine and _union(mine).intersection(ring).area >= SCAN_RING_SHARE * ring.area:
+                at = wide
+            # (one that was begun too late goes on into the disc)
+            into = bool(mine) and _union(mine).intersection(disc).area > SCAN_ISLAND_LEAST_M2
+            if not p.intersects(at) and not into:
+                after.append((p, k))
                 continue
             found = [q for q in found if not any(q is m for m in mine)]
-            rest = p.difference(disc.buffer(0.01))
+            rest = p.difference(at.buffer(0.01))
             # (its last metres beyond the disc: the scan has them too)
             rest = _union([q for q in _polygons(rest, 0.0) if not beyond.contains(q)])
-            reach = disc.union(rest.buffer(1.0)) if not rest.is_empty else None
+            reach = at.union(rest.buffer(1.0)) if not rest.is_empty else None
             now = [m if reach is None else m.intersection(reach.union(p)) for m in mine]
+            sure += [m.buffer(0.6).intersection(at.buffer(-1.0)) for m in now]
             whole = _union([rest, *now]).buffer(0.4).buffer(-0.8).buffer(0.4)
-            after += [(_without_jog(q, disc), k) for q in _polygons(whole, 0.05)
+            after += [(_without_jog(q, at), k) for q in _polygons(whole, 0.05)
                       if q.area >= SCAN_ISLAND_LEAST_M2]  # fmt: skip
         have = _union([p for p, _ in after]).buffer(0.3)
-        after += [(q, kind_of(q, lanes, ground)) for q in found if not q.intersects(have)]
+        after += [(q, kind_of(q, lanes, ground)) for q in found
+                  if q.intersects(disc) and not q.intersects(have)]  # fmt: skip
         raised = after
     return out + raised
 

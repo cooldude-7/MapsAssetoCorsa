@@ -12,7 +12,7 @@ from collections.abc import Sequence
 
 import numpy as np
 import shapely
-from scipy.ndimage import gaussian_filter1d, median_filter
+from scipy.ndimage import gaussian_filter1d, maximum_filter1d, median_filter
 from scipy.signal import savgol_filter
 
 from driftmaps.geometry.curb_scan import CurbScan
@@ -33,6 +33,9 @@ SMOOTH_M = 12.0
 PIECE_M = 60.0
 ROUND_M = 0.5
 END_ROWS = 4  # metres
+NOSE_WIDTHS, NOSE_MORE_M = 1.2, 1.0  # so long an end of a median is round or pointed
+NOSE_OFF_M = 0.35
+BLEND_M = 6.0
 GAP_M, GAP_LEAST_M = 30.0, 0.3  # two medians with no more between them may be one
 UP_M = 0.05
 FLAT_M, OPEN_LEAST_M, OPEN_MOST = 0.035, 2.5, 0.6  # an opening: so flat, so long; not the most
@@ -146,8 +149,9 @@ def _settled(got: np.ndarray, drawn: np.ndarray) -> np.ndarray:
     return drawn + move * np.clip((share - SEEN_SHARE / 2) / (SEEN_SHARE / 2), 0.0, 1.0)
 
 
-def to_curbs(p: shapely.Polygon, scan: CurbScan) -> shapely.Polygon:
-    """The raised median `p` with its sides on the curbs the scan has."""
+def to_curbs(p: shapely.Polygon, scan: CurbScan, sure=None) -> shapely.Polygon:
+    """The raised median `p` with its sides on the curbs the scan has. `sure`: where it is as
+    the scan has it already."""
     line = _axis(p)
     if line is None or len(line) * ROW_M < LONG_M:
         return p
@@ -161,16 +165,49 @@ def to_curbs(p: shapely.Polygon, scan: CurbScan) -> shapely.Polygon:
     ring, n = [], min(int(SMOOTH_M / ROW_M) | 1, (len(line) - 1) | 1)
     n -= 2 * (n > len(line))
     for sign, was, other in zip((1, -1), drawn, drawn[::-1], strict=True):
-        v = _settled(_side(h, d, was, other, sign), was)
+        got = _side(h, d, was, other, sign)
+        if sure is not None:  # (and over to what is read beyond it in a few metres, no jog)
+            had = shapely.contains_xy(sure, line + sign * was[:, None] * normal)
+            next_to = maximum_filter1d(had, 2 * int(BLEND_M / ROW_M) + 1)
+            got = np.where(had, was, np.where(next_to, np.nan, got))
+        v = _settled(got, was)
         v = np.maximum(savgol_filter(v, n, 1), np.minimum(THIN_M - other, 0.1))
         ring.append(line + sign * v[:, None] * normal)
     out = shapely.Polygon(np.concatenate([ring[0], ring[1][::-1]])).buffer(0)
+    for first in (True, False):
+        out = _with_end(out, p, line, [ring[0], ring[1]], most, first)
+    if sure is not None:
+        out = shapely.union_all([out.difference(sure), p.intersection(sure)])
+        out = out.buffer(NOSE_OFF_M).buffer(-2 * NOSE_OFF_M).buffer(NOSE_OFF_M)
     size = min(ROUND_M, 0.45 * out.area / (len(line) * ROW_M))
     out = out.buffer(-size).buffer(size, quad_segs=6)
     out = max(shapely.get_parts(out), key=lambda g: g.area, default=p)
     if out.is_empty or not 0.4 < out.area / p.area < 2.0:
         return p
     return shapely.Polygon(out.exterior).simplify(0.03)
+
+
+def _with_end(out, p: shapely.Polygon, line: np.ndarray, sides, most: float, first: bool):
+    """`out` with one end of `p`, as it was found: round, not cut off square. Only where the
+    sides there lie as they did."""
+    n = int((NOSE_WIDTHS * most + NOSE_MORE_M) / ROW_M)
+    if len(line) < 3 * n:
+        return out
+    k = n if first else len(line) - 1 - n
+    at = shapely.points([side[k] for side in sides])
+    off = shapely.distance(p.exterior, at) * np.where(shapely.contains(p, at), -1.0, 1.0)
+    if np.abs(off).max() > NOSE_OFF_M:
+        return out
+    p = p.buffer(float(off.mean()))  # (no step where the two meet)
+    way = line[k] - line[k + (4 if first else -4)]
+    way = way / max(np.hypot(*way), 1e-9)
+    across = np.array([-way[1], way[0]]) * (most + 3.0)
+    far = way * (n * ROW_M + most + 5.0)
+    end = shapely.Polygon([line[k] - across, line[k] + across, line[k] + across + far,
+                           line[k] - across + far])  # fmt: skip
+    whole = shapely.union_all([out.difference(end), p.intersection(end)])
+    whole = whole.buffer(NOSE_OFF_M).buffer(-NOSE_OFF_M)
+    return max(shapely.get_parts(whole), key=lambda g: g.area, default=out)
 
 
 def openings(p: shapely.Polygon, scan: CurbScan) -> list[tuple[shapely.Polygon, float]]:
@@ -217,13 +254,32 @@ def openings(p: shapely.Polygon, scan: CurbScan) -> list[tuple[shapely.Polygon, 
     return out
 
 
-def as_standing(p: shapely.Polygon, scan: CurbScan) -> list[shapely.Polygon]:
-    """The median `p` without its `openings`, its sides on the curbs of the scan."""
+def as_standing(p: shapely.Polygon, scan: CurbScan, sure=None) -> list[shapely.Polygon]:
+    """The median `p` without its `openings`, its sides on the curbs of the scan (`sure`: see
+    `to_curbs`)."""
+    if sure is not None and not p.intersects(sure):
+        sure = None
     cut = [g for g, _ in openings(p, scan)]
     if not cut:
-        return [to_curbs(p, scan)]
+        return [_twice(p, scan, sure)]
     rest = p.difference(shapely.union_all(cut)).buffer(-0.2).buffer(0.2, quad_segs=6)
-    return [to_curbs(q, scan) for q in shapely.get_parts(rest) if q.area > PART_LEAST_M2]
+    return [_twice(q, scan, sure) for q in shapely.get_parts(rest) if q.area > PART_LEAST_M2]
+
+
+def _twice(p: shapely.Polygon, scan: CurbScan, sure) -> shapely.Polygon:
+    """`to_curbs`, and again along the middle it found: the first middle has the jogs that were
+    drawn."""
+    got = to_curbs(p, scan)
+    if sure is not None:
+        # A median with straight curbs is straighter from one long reading. But a bed with an edge
+        # of its own, or a bus bay, misleads that one.
+        known = p.intersection(sure)
+        off = known.symmetric_difference(got.intersection(sure))
+        if off.buffer(-0.5 * NOSE_OFF_M).is_empty:
+            sure = None
+        else:
+            got = to_curbs(p, scan, sure)
+    return got if got is p else to_curbs(got, scan, sure)
 
 
 def gaps(medians: Sequence[shapely.Polygon], scan: CurbScan) -> list[shapely.Polygon]:

@@ -119,3 +119,30 @@ def test_a_median_is_cut_where_the_road_is_flat():
     dished = whole.difference(shapely.box(-0.5, -200, 0.5, 200))
     for ground in (Reader(whole, 0.07), Reader(dished, 0.1), Reader(shapely.box(500, 0, 501, 1))):
         assert median_sides.openings(drawn, CurbScan(ground)) == []
+
+
+def test_a_jog_that_was_drawn_is_gone_after_the_second_reading():
+    real = shapely.box(-2.5, -200, 2.5, 200)
+    drawn = shapely.box(-2.5, -80, 2.5, 80).difference(
+        shapely.Polygon([(2.6, 0), (1.5, 8), (1.5, 10), (2.6, 12)]))  # fmt: skip
+    (got,) = median_sides.as_standing(drawn, CurbScan(Reader(real)))
+    w = widths(got, ALONG)
+    assert abs(w - 5.2).max() < 0.2 and abs(np.diff(w[5:-5])).max() < 0.05
+
+
+def test_the_edge_of_a_bed_is_not_taken_for_the_curb_where_the_island_is_known():
+    """A bed of mulch on a wide median has a higher edge than the curb round the median."""
+    real = shapely.LineString([(0, -60), (0, 60)]).buffer(3.0)
+    bed = shapely.LineString([(0, -60), (0, 60)]).buffer(1.8)
+
+    class Bed(Reader):
+        def points(self, areas):
+            got = super().points(areas)
+            got.y += 0.25 * shapely.contains_xy(bed, got.xz)
+            return got
+
+    sure = shapely.Point(0, -60).buffer(20.0)
+    scan = CurbScan(Bed(real, 0.10))
+    (got,) = median_sides.as_standing(real, scan, sure)
+    near = sure.buffer(-2.0)
+    assert got.intersection(near).symmetric_difference(real.intersection(near)).area < 1.5
