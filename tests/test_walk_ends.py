@@ -39,6 +39,8 @@ def test_the_bars_end_at_the_curb():
     dark = walk_ends.of([_arm()], _photo(-5.4, 3.6, WALK, tree_from=3.2))
     assert dark[np.argmax(dark[:, 0]), 2] == 0.0  # a tree stands there: not sure by itself
     assert len(walk_ends.of([_arm(crosswalk="lines")], _photo(-5.4, 3.6, WALK))) == 0
+    guessed = walk_ends.of([_arm(photo=None)], _photo(-5.4, 3.6, WALK))
+    assert len(guessed) == 2  # the bars are there, whatever the crosswalk was known from
     plain = walk_ends.of([_arm()], lambda q: np.full((len(q), 4), ASPHALT))
     assert len(plain) == 0
 

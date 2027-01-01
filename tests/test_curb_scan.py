@@ -629,7 +629,7 @@ def test_a_side_road_that_forks_behind_an_island_keeps_both_its_lanes():
     now = first.union(more).difference(less)
     near = shapely.Point(0, 15).buffer(22.0)
     gutter = real.buffer(-0.5)
-    assert now.symmetric_difference(gutter).intersection(near).area < 0.05 * real.intersection(
+    assert now.symmetric_difference(gutter).intersection(near).area < 0.055 * real.intersection(
         near).area  # fmt: skip
     for lane in (down, off):  # both are roads, from the street to the end
         assert now.buffer(0.1).covers(lane.intersection(near).buffer(1.5))

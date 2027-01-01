@@ -48,6 +48,7 @@ WRONG_M, BETTER_M2 = (0.3, 2.0), 0.5
 CURB_TOP_M = 0.22  # the step is the curb's face, its top is behind it
 SCAN_REACH_M = 5.5
 SHIFT_COST = 0.15  # per step of `ACROSS_M` sideways within `ALONG_M`
+PULLS = 8  # rounds in which the curve is drawn to where it misses a curb (`as_laid`)
 HOME_COST = 0.015  # per metre from the edge as built
 HOLD = 0.02  # against moving a curb without a reason
 HOLD_END = 30.0  # ... and where the intersection ends
@@ -295,7 +296,7 @@ def read_edges(
         hold = np.where(free, 0.0, np.where(np.isfinite(home), HOLD, 0.0))
         hold += HOLD_END * (1.0 - near) ** 5
         move = as_laid(want, np.minimum(2.0 * near, 1.0) * sure, p, normal, ring.length / n,
-                       home=np.nan_to_num(home), hold=hold)  # fmt: skip
+                       home=np.nan_to_num(home), hold=hold, pulls=PULLS)  # fmt: skip
         move[far > none_m] = 0.0
         if missed is not None:
             missed[np.isfinite(seen)] = np.nan

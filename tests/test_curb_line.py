@@ -105,3 +105,18 @@ def test_a_street_is_wider_in_a_tight_bend_where_both_curbs_say_so():
     assert np.abs(np.diff(got)).max() < 0.25
     unsure = np.full(len(s), 0.02)
     assert np.array_equal(wider_in_bends(steady, seen, unsure, way, 1.0), steady)
+
+
+def test_a_corner_tighter_than_the_smooth_curve_is_followed():
+    """A bay 5 m long and 0.9 m deep: smoothed over at first, then the curve goes into it."""
+    step, n = 0.25, 320
+    s = np.arange(n) * step
+    line, normal = np.stack([s, 0 * s], axis=1), np.tile([0.0, 1.0], (n, 1))
+    want = 0.9 * ((s > 37.5) & (s < 42.5)) + np.random.default_rng(1).normal(0.0, 0.05, n)
+    plain, drawn = (
+        as_laid(want, np.ones(n), line, normal, step, closed=False, pulls=k)
+        for k in (0, 8)
+    )
+    bay = (s > 38.5) & (s < 41.5)
+    assert np.abs(drawn - want)[bay].mean() < 0.25 < np.abs(plain - want)[bay].mean()
+    assert np.abs(drawn[(s < 30) | (s > 50)]).max() < 0.12  # and is as calm as before elsewhere

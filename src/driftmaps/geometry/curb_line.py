@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 from scipy.linalg import solveh_banded
-from scipy.ndimage import binary_dilation, gaussian_filter1d, median_filter
+from scipy.ndimage import binary_dilation, binary_opening, gaussian_filter1d, median_filter
 from scipy.sparse import csc_matrix, diags
 from scipy.sparse.linalg import spsolve
 
@@ -16,6 +16,7 @@ STIFF = 0.8  # what one change of the curvature by 1/m costs, against (metres of
 STIFF_STREET = 4.0  # ... along a street, whose edges hardly bend
 SHARP = 8.0  # and more, for a sudden one: a corner has a radius
 ROUNDS, LEAST, NOISE_M = 25, 1e-3, 0.12
+PULL, OFF_M, OFF_LONG_M = 1.6, 0.35, 2.5
 STREET_STEP_M = 1.0
 END_HOLD = 1e4
 UNSEEN = 0.02  # what the map says of a street nobody has seen, against what was seen
@@ -41,11 +42,12 @@ def _third(n: int, closed: bool) -> csc_matrix:
 def as_laid(
     want: np.ndarray, weight: np.ndarray, line: np.ndarray, normal: np.ndarray, step: float, *,
     home: np.ndarray | None = None, hold: np.ndarray | None = None, stiff: float = STIFF,
-    closed: bool = True,
+    closed: bool = True, pulls: int = 0,
 ) -> np.ndarray:  # fmt: skip
     """The moves (N,) of the points of a `line` (N, 2), `step` metres apart, along its
     `normal`s that bring it to `want` (NaN: nothing seen; `weight` 0-1) as a curb is laid.
-    `home`, `hold` (N,): where it belongs without a reason to move, and how strongly."""
+    `home`, `hold` (N,): where it belongs without a reason to move, and how strongly.
+    `pulls`: so many more rounds in which it is drawn to where it misses what was seen."""
     n = len(want)
     if n < 8:
         return np.zeros(n)
@@ -57,7 +59,7 @@ def as_laid(
     first = -1 if closed else 0
     rows = np.arange(d3.shape[0])
     move, few, trust = np.zeros(n), np.full(d3.shape[0], 1.0), np.ones(n)
-    for _ in range(ROUNDS):
+    for k in range(ROUNDS + pulls):
         q = line + normal * move[:, None]
         t = q[(rows + first + 3) % n] - q[(rows + first) % n]
         t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
@@ -70,12 +72,21 @@ def as_laid(
             move = spsolve(main, side)
         else:
             band = np.zeros((BAND + 1, n))
-            for k in range(BAND + 1):
-                band[BAND - k, k:] = main.diagonal(k)
+            for d in range(BAND + 1):
+                band[BAND - d, d:] = main.diagonal(d)
             move = solveh_banded(band, side)
         few = 1.0 / np.maximum(np.abs(a @ move + b), LEAST) + SHARP
         trust = 1.0 / np.maximum(np.abs(move - y) / NOISE_M, 1.0)
+        if k >= ROUNDS - 1:  # what is off for metres on end is the curb, not noise
+            w = w * np.where(_long(np.abs(move - y) * (w > 0.5 * step), step, closed), PULL, 1.0)
     return move
+
+
+def _long(off: np.ndarray, step: float, closed: bool) -> np.ndarray:
+    """(N,) where the line stays further than `OFF_M` from what was seen for `OFF_LONG_M`."""
+    size = max(int(OFF_LONG_M / step), 2)
+    return binary_opening(np.concatenate([off] * 3 if closed else [off]) > OFF_M, np.ones(size))[
+        len(off) * closed : len(off) * (1 + closed)]  # fmt: skip
 
 
 def steady_width(seen: np.ndarray, weight: np.ndarray, step: float) -> np.ndarray:
