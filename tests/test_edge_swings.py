@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import shapely
 
 from driftmaps.geometry import edge_swings as es
@@ -258,6 +259,28 @@ def test_the_edge_of_a_lane_through_a_paved_lot_says_nothing():
     assert not es.same_ground(patch(0.7), p, out)
     assert not es.same_ground(patch(0.5, step=0.14), p, out)
     assert not es.same_ground(patch(0.5), p, out, lambda q: np.full(len(q), 0.3))
+
+
+def test_threads_of_any_piece_of_the_road_go_at_the_end():
+    """One of a side road's asphalt and one of the route, each beside a curb, with its gutter
+    between them and the road; the island in the road and the road itself stay."""
+    island = shapely.box(-10.0, -0.01, 10.0, 0.01)
+    route = np.array([shapely.box(x, -4, x + 4, 4).difference(island) for x in range(-60, 60, 4)])
+    cut = shapely.union_all([shapely.box(-40, 3.7, 40, 3.98), shapely.box(-40, -4, 40, -3.7)])
+    paved = shapely.union_all([shapely.box(50, 0, 56, 30), shapely.box(-30, -4.1, 30, -4.08)])
+    left, off = network._no_threads(paved, route, cut, island)
+    assert left.symmetric_difference(shapely.box(50, 0, 56, 30)).area < 0.1
+    whole = shapely.union_all([left, island, shapely.union_all(list(route)).difference(off)])
+    assert es.threads(whole).area < 0.01 and whole.covers(island)
+    assert off.difference(cut).area == pytest.approx(0.02 * 80.0, abs=0.5)
+
+
+def test_a_fold_of_a_few_centimetres_is_no_wobble():
+    """The edge steps in by 6 cm and runs 30 cm back under itself."""
+    for x in np.arange(5.0, 5.5, 0.1):
+        step = [(-61, 4), (x, 4), (x - 0.3, 3.94), (61, 3.94), (61, 6), (-61, 6)]
+        found = es.wobbles(ROAD.difference(shapely.Polygon(step)), ENDS)
+        assert max((w.off_m for w in found), default=0.0) < 0.1
 
 
 def test_no_thread_of_the_route_stays_beyond_its_moved_curb():

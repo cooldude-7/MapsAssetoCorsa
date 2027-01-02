@@ -530,7 +530,10 @@ def wobbles(road: shapely.Geometry, ends: np.ndarray | None = None, stands=None)
                 continue
             p = every(ring, ALONG_M)
             q = evened(p)
-            off = np.hypot(*(q - p).T)
+            way = np.roll(q, -1, axis=0) - np.roll(q, 1, axis=0)
+            way /= np.maximum(np.hypot(*way.T), 1e-9)[:, None]
+            # (beside the line: where the edge folds, its points also shift along it)
+            off = np.abs((q - p)[:, 0] * way[:, 1] - (q - p)[:, 1] * way[:, 0])
             much = off > EVEN_LEAST_M
             if tree is not None and much.any():
                 much &= tree.query(p)[0] > EVEN_END_M

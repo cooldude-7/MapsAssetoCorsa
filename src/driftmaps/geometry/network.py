@@ -1949,6 +1949,10 @@ def build_network(
     slits = _union([slits, _thin_holes(_union([paved_raw, slits]), islands_all,
                                        asphalt_q[~hidden_seg], route_cut)])  # fmt: skip
     box_fill, paved_raw = _union([box_fill, slits]), _union([paved_raw, slits])
+    if curbs is not None:
+        paved_raw, route_cut = _no_threads(
+            paved_raw, asphalt_q[~hidden_seg], route_cut, islands_all
+        )
     cover = _union([paved_raw, islands_all])
     if not route_cut.is_empty:  # (over the edge: the route's own curb ends there)
         cover = _union([cover, route_cut.buffer(0.3)])
@@ -2823,6 +2827,23 @@ def _slits(
             gap = gap.buffer(0.005, quad_segs=1).difference(islands)
             out += _polygons(gap.intersection(disc.buffer(-1.0)), 0.0)
     return _union(out)
+
+
+def _no_threads(
+    paved: shapely.Geometry, route_quads: np.ndarray, cut: shapely.Geometry,
+    islands: shapely.Geometry,
+) -> tuple[shapely.Geometry, shapely.Geometry]:  # fmt: skip
+    """`paved` and the route's `cut` without the threads of road beside a curb
+    (`edge_swings.threads`), whichever of the pieces they are left of."""
+    route = _union(list(route_quads))
+    thin = edge_swings.threads(_union([paved, islands, route.difference(cut)]))
+    thin = thin.difference(islands)
+    if thin.is_empty:
+        return paved, cut
+    over = route.intersection(thin)
+    if not over.is_empty:
+        cut = _clean(_union([cut, over.buffer(0.002)]))
+    return _clean(paved.difference(thin)), cut
 
 
 def _beside_islands(paved, islands, route_quads: np.ndarray) -> shapely.Geometry:
