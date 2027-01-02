@@ -10,6 +10,17 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 
 ## What's new in this version
 
+**This is a test version.** All its automatic tests passed, but the check of every intersection on the test maps isn't
+finished yet. Most intersections look right, some still have mistakes. 0.13.0 comes when that check is done, and you will have
+to build your maps again for it.
+
+**Known mistakes**
+
+- On some main roads with a bike lane, a stretch of the road is drawn up to 2 m too wide.
+- At some plaza entrances the front end of the median is missing, and the line between two lanes that go the same way is
+  yellow instead of white.
+- A curb can bulge a little at a driveway.
+
 **Intersections and curbs are built from the real ones.** The app now measures them in Ontario's laser scan and the aerial
 photo, instead of working them out from the map.
 
