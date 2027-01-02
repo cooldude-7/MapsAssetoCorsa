@@ -1033,7 +1033,7 @@ def fit_road(
         tracks = _one_centre(tracks, f_l, f_r, one)
     fit.lines = [p for t in tracks for p in _paint(t, r, s, fit, one, mostly_curbed)]
     fit.lines = _no_arrows(_beside_yellow(fit.lines), fit, pick(one.astype(float)) > 0.5)
-    fit.lines = _no_stubs(fit.lines, s)
+    fit.lines = _no_passing(_no_stubs(fit.lines, s), fit, s)
     fit.lines = _beside_green(fit.lines, _green(read, s, fit))
     _travelled(fit, tracks, r, s, oneway)
     fit.lines += _middle_lane(fit.lines, s, fit, pick(one.astype(float)) > 0.5)
@@ -1902,6 +1902,36 @@ def _one_centre(
                 k = k & ~beside
         line = np.where(np.isnan(line) & k, t.offset, line)
     return [t for t in out if len(t.rows) and (t.style > 0).any()]
+
+
+NO_PASS_LANE_M, NO_PASS_GAP_M, NO_PASS_LEAST_M = (2.4, 4.8), 12.0, 15.0
+
+
+def _no_passing(lines: list[PaintLine], fit: RoadFit, s: np.ndarray) -> list[PaintLine]:
+    """A broken yellow line allows passing, on a road with one lane each way. With two lanes on
+    a side it is solid (OTM Book 11): what looks broken is worn. Two yellow lines a lane apart
+    are a turn lane's, and stay as they are."""
+    size = int(NO_PASS_GAP_M / max(float(np.median(np.diff(s))), 1e-3)) | 1
+    near = [maximum_filter1d(p.keep.astype(np.uint8), size) > 0 for p in lines]
+    half = np.asarray(fit.half, float)[:-1]
+    at = [np.asarray(p.offset, float)[:-1] for p in lines]
+    a, b = NO_PASS_LANE_M
+    out = []
+    for p, o, here in zip(lines, at, near, strict=True):
+        if p.colour != "yellow":
+            out.append(p)
+            continue
+        two, turn = np.zeros(len(o), bool), np.zeros(len(o), bool)
+        for q, v, there in zip(lines, at, near, strict=True):
+            lane = there & (np.abs(v - o) > a) & (np.abs(v - o) < b)
+            if q.colour == "yellow":
+                turn |= lane
+            else:  # (an edge line has no lane beyond it)
+                two |= lane & (half - np.abs(v) > a)
+        two = _long_runs(two, 0.5 * (s[:-1] + s[1:]), NO_PASS_LEAST_M)
+        whole = minimum_filter1d(here.astype(np.uint8), size) > 0  # its gaps closed
+        out.append(dataclasses.replace(p, keep=p.keep | (whole & two & ~turn)))
+    return out
 
 
 HALF_LANE_M = (0.9, 2.3)  # from its neighbours: a line down the middle of a turn lane

@@ -2187,6 +2187,7 @@ def build_network(
     # ---- Junction control, stop bars, lines -------------------------------------------------
     items: list[PlannedItem] = []
     stop_paint: list[shapely.Geometry] = []
+    stop_bars: list[shapely.Geometry] = []
     stop_yellow: list[shapely.Geometry] = []
     paved_walks: list[tuple] = []  # (material key, polygon, start, along, across, wide)
     side_cut: dict[tuple[int, str], float] = {}  # centre line ends at the stop bar
@@ -2222,7 +2223,7 @@ def build_network(
                 corners = [j.fillets for j in junctions if j.node in x.nodes]
                 pave = _union([*(lg.poly for lg in arm.legs), nose_fill, *corners])
                 bar = _beside(ix.stop_line_polygons(arm, right_hand, pave, painted), other)
-                (stop_yellow if arm.stop_colour == "yellow" else stop_paint).extend(bar)
+                (stop_yellow if arm.stop_colour == "yellow" else stop_bars).extend(bar)
         for arm in x.lane_walks:
             lane = shapely.Point(arm.origin).buffer(15.0)
             pave = paved_raw.intersection(lane).difference(islands_all)
@@ -2278,6 +2279,7 @@ def build_network(
     # Nothing under a curbed median, nor past the curbs (they have moved since to the real ones).
     on_road = _union([asphalt, *asphalt_q[~hidden_seg], *(p.pavement for p in rb_parts)])
     on_road = _union([on_road.difference(route_cut), *bay_paint]).buffer(0.01)
+    stop_paint += _up_to_islands(stop_bars, raised_all)
     stop_paint = _union(stop_paint).intersection(on_road).difference(raised_all)
     add("paint_white", stop_paint, lift=PAINT_LIFT_M + 0.004, tile=1.0)
     stop_yellow = _union(stop_yellow).intersection(on_road).difference(raised_all)
@@ -4359,6 +4361,20 @@ def _beside(lines: Sequence, walks: Sequence) -> list:
     left between two of them."""
     parts = [g for b in lines for g in shapely.get_parts(b.difference(_union(walks)))]
     return [g for g in parts if g.area > 0.5]
+
+
+BEYOND_ISLAND_M2 = 2.6 * ix.STOP_BAR_WIDTH_M  # a lane's width of a stop line
+
+
+def _up_to_islands(lines: Sequence, islands) -> list:
+    """Stop `lines` that end at an island: what comes out behind it, less than a lane wide, lies
+    in the mouth of the turn lane there."""
+    out = []
+    for line in lines:
+        parts = [g for g in shapely.get_parts(line.difference(islands)) if not g.is_empty]
+        most = max((g.area for g in parts), default=0.0)
+        out += [g for g in parts if g.area == most or g.area > BEYOND_ISLAND_M2]
+    return out
 
 
 SPLIT_FAR_M = 15.0  # a road that divides this far before a crossing does so outside it
