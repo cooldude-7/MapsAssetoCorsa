@@ -323,6 +323,18 @@ def test_signs_in_a_row_on_a_narrow_median_do_not_shorten_it():
     assert 0.8 < end.area < 1.2
 
 
+def test_what_a_post_cut_off_a_median_is_joined_to_it_again():
+    """The nose of a median before a crosswalk, with a light's foot and its shadow between."""
+    n = 260
+    patch = curb_scan.Patch(np.zeros(2), np.zeros((n, n)), np.ones((n, n)))
+    x, z = patch.cells()
+    patch.height[(abs(x - 15) < 0.4) & (z > 14.8) & (z < 16.4)] = np.nan
+    parts = [shapely.box(14.2, 3, 15.8, 14.9), shapely.box(14.2, 16.3, 15.8, 20)]
+    (got,) = curb_scan.with_holes(patch, parts, shapely.Polygon())
+    assert got.bounds[1] < 3.4 and got.bounds[3] > 19.6
+    assert got.intersection(shapely.box(0, 15, 30, 16)).area > 1.2
+
+
 def test_an_island_with_a_narrow_end_keeps_it():
     wedge = shapely.Polygon([(0, 0), (10, 0.8), (10, 1.2), (0, 2)])
     got = curb_scan.tidy(wedge)

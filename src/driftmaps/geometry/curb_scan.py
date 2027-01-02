@@ -477,7 +477,8 @@ def with_holes(
         if not more or not rest:
             break
         holes = rest
-    return [tidy(p.buffer(-ISLAND_FOOT_M)) if k in grown else p for k, p in enumerate(out)]
+    out = [tidy(p.buffer(-ISLAND_FOOT_M)) if k in grown else p for k, p in enumerate(out)]
+    return _in_one(out) if grown else out  # (what stood on it had cut it in two)
 
 
 def _as_wide(hole: shapely.Geometry, island: shapely.Polygon) -> shapely.Geometry:
