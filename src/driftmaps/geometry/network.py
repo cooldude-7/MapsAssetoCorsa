@@ -2883,6 +2883,7 @@ def _along_walk(mesh: MeshData | None, start, along, across, wide: float) -> Mes
 
 
 ROUTE_CUT_LEAST_M = 0.08  # the route's edge is left where it is this little too far out
+ROUTE_CUT_TIP_M = 0.03
 ROUTE_CUT_LIFT_M = 0.012  # the gutter over the route's asphalt
 CURB_BACK_M = 0.55  # gutter and curb, between the asphalt and what the photo shows as the edge
 PHOTO_CORNER_M2 = 1.5  # smaller fills are seams, not corners
@@ -3165,9 +3166,11 @@ def _lay(more, less, at, carriage, quads, fills, mine, arms=()) -> list[shapely.
             for lg in arm.legs:
                 if lg.poly is not None and lg.kind == "side":
                     lg.poly = _clean(lg.poly.difference(less))
-        thin = 0.5 * ROUTE_CUT_LEAST_M
+        # (down to nothing where it ends: cut off at the least width, it left a notch there)
+        thin = 0.5 * ROUTE_CUT_TIP_M
         wide = _clean(_union(list(quads))).intersection(less).buffer(-thin).buffer(thin)
-        over = [p for p in _polygons(wide, 0.0) if p.area > 0.3]
+        over = [p for p in _polygons(wide, 0.0)
+                if p.area > 0.3 and not p.buffer(-0.5 * ROUTE_CUT_LEAST_M).is_empty]  # fmt: skip
     new: dict[int, list] = defaultdict(list)
     for p in _polygons(more, 0.05):
         new[min(range(len(mine)), key=lambda k: p.distance(shapely.Point(mine[k].xz)))].append(p)
