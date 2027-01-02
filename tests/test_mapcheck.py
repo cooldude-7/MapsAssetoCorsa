@@ -305,6 +305,24 @@ def test_a_stop_line_behind_a_slanted_crosswalk_is_seen(corner):
         assert r["crosswalk"] is not None and (r["bar"] is not None) == seen
 
 
+def test_a_stop_line_beside_a_built_out_corner_is_seen(corner):
+    """It may end before the road of the model does, as long as no lane is left beside it."""
+    net, arm = corner
+    (leg,) = arm.legs
+    n = np.array([-arm.axis[1], arm.axis[0]])
+    lo, hi = sorted(float((leg.at(arm.stop_t)[0] + leg.at(arm.stop_t)[2] * v - arm.origin) @ n)
+                    for v in leg.approach_span(arm.stop_t))  # fmt: skip
+    for left, seen in ((0.35 * (hi - lo), True), (0.6 * (hi - lo), False)):
+        q = [arm.origin + arm.axis * (arm.stop_t + t) + n * b
+             for t, b in ((0, lo + left), (0, hi), (0.45, hi), (0.45, lo + left))]  # fmt: skip
+        bar = np.array([(x, 0.01, z) for x, z in q])[[[0, 1, 2], [0, 2, 3]]]
+        ctx = _at_corner(net, [], bar)
+        r = intersections.measure(
+            leg, ctx.locator(intersections.WHITE, up_only=False), arm.clear_t
+        )
+        assert (r["bar"] is not None) == seen
+
+
 def test_a_crosswalk_of_brick_is_one(corner):
     net, arm = corner
     n = np.array([-arm.axis[1], arm.axis[0]])
@@ -349,7 +367,7 @@ def test_a_stop_line_ends_at_the_real_curb_where_the_street_narrows(corner):
     f = np.asarray(stop.facing, float)
     sign = item("sign:stop", *np.asarray(stop.xz, float)[:2], facing=f / np.linalg.norm(f))
     n = np.array([-arm.axis[1], arm.axis[0]])
-    half = float(arm.legs[0].model.half_width[0]) - 1.2
+    half = float(arm.legs[0].model.half_width[0]) - 1.5
 
     def strip(d0, d1, a, b):
         return shapely.Polygon([arm.origin + arm.axis * d + n * w

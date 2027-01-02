@@ -128,7 +128,23 @@ def _shares(lattice, skew):
     k = np.clip(k, 0, len(ds) - 1)
     cols = np.arange(ACROSS)[None, :]
     h = hit[k, cols] & ok
-    return ds, (h & arr).sum(1) / np.maximum(arr.sum(1), 1), h.mean(1)
+    on = h & arr
+    share = on.sum(1) / np.maximum(arr.sum(1), 1)
+    return ds, np.where(_no_lane_left(on, arr, lats), 1.0, share), h.mean(1)
+
+
+NO_LANE_M, LINE_LEAST_M = 2.8, 2.0
+
+
+def _no_lane_left(on, arr, lats):
+    """(rows,) where one painted line (`on`) leaves no room for a lane beside it on either side
+    of the arriving lanes `arr`: the painted centre line, or a corner built out, may lie nearer
+    than the lanes of the model reach."""
+    wide = (lats[:, -1] - lats[:, 0]) / (ACROSS - 1)
+    a, b = arr.argmax(1), ACROSS - 1 - arr[:, ::-1].argmax(1)
+    u, v = on.argmax(1), ACROSS - 1 - on[:, ::-1].argmax(1)
+    whole = on.any(1) & (on.sum(1) == v - u + 1) & ((v - u + 1) * wide > LINE_LEAST_M)
+    return whole & ((u - a) * wide < NO_LANE_M) & ((b - v) * wide < NO_LANE_M)
 
 
 def _runs(mask):
@@ -140,7 +156,7 @@ def _crosswalk(ds, full, clear):
     for a, b in _runs(full > 0.22):
         if ds[b] - ds[a] >= 2.2 and ds[b] > clear - 3.0:
             return float(ds[a]), float(ds[b])
-    lines = [0.5 * (ds[a] + ds[b]) for a, b in _runs(full > 0.8) if ds[b] - ds[a] <= 0.36]
+    lines = [0.5 * (ds[a] + ds[b]) for a, b in _runs(full > 0.6) if ds[b] - ds[a] <= 0.36]
     for u, v in zip(lines[:-1], lines[1:], strict=True):  # two lines, 2.4-3.5 m apart
         if 2.0 <= v - u <= 3.6 and v > clear - 3.0:
             return float(u), float(v)
