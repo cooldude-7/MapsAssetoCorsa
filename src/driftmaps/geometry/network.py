@@ -2820,9 +2820,9 @@ def _line_inside(
     return np.where(near, np.interp(rows, rows[have], out[have]), np.nan)
 
 
-def _clean(g: shapely.Geometry) -> shapely.Geometry:
-    """`g` on a millimetre grid, valid, without scraps."""
-    return _union(_polygons(shapely.set_precision(shapely.make_valid(g), 0.001), 0.05))
+def _clean(g: shapely.Geometry, scrap: float = 0.05) -> shapely.Geometry:
+    """`g` on a millimetre grid, valid, without scraps (m²)."""
+    return _union(_polygons(shapely.set_precision(shapely.make_valid(g), 0.001), scrap))
 
 
 LEAST_MOVE_M = 0.05  # a strip of road this narrow is rounding; dropping wider ones leaves steps
@@ -3336,11 +3336,16 @@ def _lay(
     for p in _polygons(more, scrap):
         new[min(range(len(mine)), key=lambda k: p.distance(shapely.Point(mine[k].xz)))].append(p)
     for k, ps in new.items():
-        mine[k].fillets = _clean(_union([mine[k].fillets, *ps]).buffer(0.02).buffer(-0.02))
+        # (Each rounding leaves points a millimetre apart, and with thousands of those the next one
+        # takes a hundred times as long. What fills a gap of a millimetre is no scrap.)
+        whole = shapely.simplify(_union([mine[k].fillets, *ps]), 0.0005)
+        mine[k].fillets = _clean(
+            whole.buffer(0.02, quad_segs=3).buffer(-0.02, quad_segs=3), 0.002 if fine else 0.05
+        )
     return over
 
 
-SWING_BESIDE_M, ROAD_NEAR_M = 4.0, 5.0
+SWING_BESIDE_M, ROAD_NEAR_M, ROAD_FINE_M = 4.0, 5.0, 0.002
 
 
 def _no_swings(
@@ -3366,6 +3371,7 @@ def _no_swings(
         quads = route_quads[shapely.intersects(route_quads, box)]
         whole = _union([*shapely.intersection(parts[shapely.intersects(parts, box)], box), *quads])
         whole = _union([whole.difference(cut.intersection(box)), stands.intersection(box)])
+        whole = shapely.simplify(whole, ROAD_FINE_M)  # (see `_lay`)
         return whole.buffer(shut_m).buffer(-shut_m) if shut_m else whole
 
     def lay(more, less) -> None:
