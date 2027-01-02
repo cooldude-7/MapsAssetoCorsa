@@ -66,6 +66,14 @@ def test_a_median_leaves_its_intersection_without_a_step():
     assert network._without_jog(far, disc) is far
 
 
+def test_a_median_that_ends_where_two_readings_meet_keeps_its_front():
+    """The next intersection's reading ended 0.7 m behind this one's front: the step taken out
+    there took the first 7 m of it along."""
+    median, disc = shapely.box(0, -0.6, 20, 0.6), shapely.Point(26.7, 0).buffer(26.0)
+    for p in (median, shapely.box(0, -0.6, 90, 0.6)):  # (short, or on across the other side)
+        assert network._without_jog(p, disc).intersection(median).area > 0.98 * median.area
+
+
 def test_an_edge_of_bare_ground_goes_on_past_a_side_street():
     s = np.arange(0.0, 201.0, 2.0)
     m = RoadModel(s, np.stack([s, 0 * s, 0 * s], axis=1), 4.0, 1.0, True, False)

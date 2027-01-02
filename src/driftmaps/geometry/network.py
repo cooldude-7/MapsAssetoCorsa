@@ -3670,10 +3670,16 @@ def _whole_medians(medians, curbs: CurbScan) -> list[tuple[shapely.Polygon, str]
 
 def _without_jog(p: shapely.Polygon, disc: shapely.Geometry) -> shapely.Polygon:
     """A median that leaves the `disc`, inside which it is drawn as scanned, without the step in
-    its sides there: they go straight from `JOG_M` before to `JOG_M` after."""
+    its sides there: they go straight from `JOG_M` before to `JOG_M` after. One that ends nearer
+    to it than that stays as it is: its front went with the step."""
     at = shapely.get_coordinates(p.exterior.intersection(disc.boundary))
     if not len(at):
         return p
+    crossed = shapely.MultiPoint(at)
+    for part in (*_polygons(p.intersection(disc), 0.0), *_polygons(p.difference(disc), 0.0)):
+        far = shapely.distance(shapely.points(shapely.get_coordinates(part.exterior)), crossed)
+        if far.max() < JOG_M + 1.0:
+            return p
     ring = np.asarray(shapely.segmentize(p.exterior, 1.0).coords)[:-1]
     keep = cKDTree(at).query(ring)[0] > JOG_M
     if keep.sum() < 4:
