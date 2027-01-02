@@ -112,6 +112,22 @@ def test_the_photo_places_the_stop_line_at_a_stop_sign_or_shows_that_there_is_no
         assert arm.lean[0] == pytest.approx(0.1)
 
 
+def test_the_paint_of_the_photo_may_lie_past_the_end_of_a_short_piece_of_street():
+    """Where the map's own line begins, the side street is cut off 12 m from the corner."""
+    x = _only(_build([_road(2, 90, 12.0, NORTH)]))
+    k = next(k for k, a in enumerate(x.arms) if a.ctrl == "stop")
+    main = shapely.box(-120, -3.5, 120, 3.5)
+    roads = {j: shapely.box(-3, 3, 3, 100) if j != k else main for j in range(len(x.arms))}
+    read = Mouth(kind="ladder", at=11.5, stop=14.3, lean=0.2, stop_lean=0.2,
+                 scores=(0.13, 2.0, 0.0, 0.2), line=StopLine(14.3, strength=0.2))  # fmt: skip
+    ix.lay_out(x, roads, seen=lambda arm: read if arm is x.arms[k] else None)
+    arm = x.arms[k]
+    assert arm.crosswalk == "ladder" and arm.crosswalk_t == pytest.approx(11.5)
+    assert arm.lean[0] == pytest.approx(0.2) and arm.stop_t == pytest.approx(14.3)
+    (bar,) = ix.stop_line_polygons(arm)
+    assert bar.centroid.y == pytest.approx(14.3, abs=0.8)
+
+
 def test_a_crossing_minor_road_stops_on_both_sides_when_one_sign_is_mapped():
     """The sign's direction decides whose it is: `backward` on a way drawn away from the
     junction faces the traffic arriving there."""

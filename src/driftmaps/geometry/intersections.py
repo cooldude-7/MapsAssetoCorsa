@@ -621,6 +621,15 @@ def _station_at(leg: Leg, origin: np.ndarray, axis: np.ndarray, t: float) -> flo
     return float(ds[i] + (t - v[i]) / max(v[i + 1] - v[i], 1e-9) * 0.5)
 
 
+def _past_the_end(leg: Leg, origin: np.ndarray, axis: np.ndarray, t: float) -> float | None:
+    """As `_station_at`, also past the end of a very short street, as far as that runs on
+    straight: the map's line can begin a few metres from the corner, before the paint."""
+    d = _station_at(leg, origin, axis, t)
+    if d is None and leg.length < CROSS_SCAN_M:
+        d = leg.length + t - float((leg.at(leg.length)[0] - origin) @ axis)
+    return d
+
+
 def _no_crosswalk(reads: Sequence[object | None]) -> list[bool]:
     """Which arms of a signal have no crosswalk by the photo (`reads`, one `Mouth` per arm).
     It must be readable there: the paint of another arm's crosswalk shows. Where no arm shows
@@ -766,9 +775,11 @@ def lay_out(
                 t_far = float(np.clip(photo.stop - back, t_std - 1.5, t_std + 14.0))
             # Where it is mapped, unless the arm is too short for that (it splits just there).
             for t_cw in (t_far, t_std):
-                d_cw = [_station_at(lg, o, axis, t_cw) for lg in arm.legs]
+                there = arm.photo == "seen" and t_cw == t_far and len(arm.legs) == 1
+                find = _past_the_end if there else _station_at
+                d_cw = [find(lg, o, axis, t_cw) for lg in arm.legs]
                 fits = all(
-                    d is not None and d + CROSSWALK_LEN_M / 2 <= lg.length
+                    d is not None and (there or d + CROSSWALK_LEN_M / 2 <= lg.length)
                     for lg, d in zip(arm.legs, d_cw, strict=True)
                 )
                 if fits:
@@ -780,6 +791,7 @@ def lay_out(
                     (known if told else unseen).append(kind if told else arm)
                 lat = []
                 for lg, d in zip(arm.legs, d_cw, strict=True):
+                    d = min(d, lg.length)
                     lg.crosswalk_s = lg.s0 + lg.sgn * d
                     p, _, n = lg.at(d)
                     lat += [float((p + n * h - o) @ side) for h in (lg.half(d), -lg.half(d))]
@@ -804,10 +816,11 @@ def lay_out(
             lg.all_way, lg.source = arm.all_way, arm.source
             if not lg.approach or arm.ctrl is None:
                 continue
-            d = _station_at(lg, o, axis, t_stop)
-            if d is None and arm.crosswalk is None and lg.length < CROSS_SCAN_M:
-                # Past the end of a very short street: as far as that runs on straight.
-                d = lg.length + t_stop - float((lg.at(lg.length)[0] - o) @ axis)
+            there = arm.photo == "seen" and arm.stop_seen and len(arm.legs) == 1
+            find = _past_the_end if there or arm.crosswalk is None else _station_at
+            d = find(lg, o, axis, t_stop)
+            if there and d is not None:
+                d = min(d, lg.length - STOP_BAR_WIDTH_M)
             over = 0.0 if d is None else d + STOP_BAR_WIDTH_M - lg.length
             if arm.crosswalk is None and 0.0 < over < 1.7 and len(arm.legs) == 1:
                 d, t_stop = d - over, t_stop - over  # a short street: a little nearer

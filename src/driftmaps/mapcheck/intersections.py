@@ -19,6 +19,7 @@ ACROSS = 24  # points across a leg
 REACH = 42.0
 NEXT_M = 4.0  # an intersection's own half: what is this near to it is not the last one's
 WHITE = r"^paint_white|^marks_"
+ANY_PAINT = WHITE + r"|^paint_yellow"
 
 
 def _main(x) -> list:
@@ -60,6 +61,7 @@ def _photo_said(x, decided) -> None:
             if near:
                 b = max(near, key=lambda b: float(a.direction @ b.direction))
                 a.photo, a.stop_seen, a.unlined = b.photo, b.stop_seen, b.unlined
+                a.stop_colour, a.lean = b.stop_colour, b.lean
 
 
 SKEWS = sorted(np.tan(np.radians(np.arange(-16.0, 16.1, 2.0))), key=abs)
@@ -283,10 +285,12 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
                or _node(it.ref) is None and own((it.position[0], it.position[2]), number)]
         for k, arm in enumerate(x.arms):
             legs = []
+            yellow = arm.stop_colour == "yellow"  # (at the exit of a lot)
+            lines = ctx.locator(ANY_PAINT, up_only=False) if yellow else paint
             for lg in arm.legs:
                 clear = _clear(lg, crossed[k], gap)
                 reach = _until_next(lg, x.nodes, others)
-                r = measure(lg, paint, clear, min(REACH, reach), islands, road)
+                r = measure(lg, lines, clear, min(REACH, reach), islands, road)
                 beside = _signs(lg, control, control_xz, min(30.0, reach)) if lg.approach else []
                 r.update(clear=clear, leg=lg, signs=beside)
                 legs.append(r)
@@ -383,7 +387,9 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
                 ax = tang[0] + tang[1]
                 ax /= np.linalg.norm(ax)
                 pq = [r["middle"][0] for r in legs]
-                mids = [float((q - x.centre) @ ax) for q in pq]
+                lean = arm.lean[0] if arm.photo == "seen" else 0.0  # (as the real one lies)
+                slant = ax - lean * np.array([-ax[1], ax[0]])
+                mids = [float((q - x.centre) @ slant) for q in pq]
                 apart = float(np.linalg.norm(pq[0] - pq[1]))
                 if abs(mids[0] - mids[1]) > max(0.6, 0.09 * apart):  # 5 degrees off square
                     flag("crosswalk_staggered", m=round(abs(mids[0] - mids[1]), 1))
