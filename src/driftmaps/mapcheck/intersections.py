@@ -19,6 +19,7 @@ ACROSS = 24  # points across a leg
 REACH = 42.0
 NEXT_M = 4.0  # an intersection's own half: what is this near to it is not the last one's
 WHITE = r"^paint_white|^marks_"
+PAVED = r"^paint_(brick|rainbow)"  # crosswalks in one piece
 ANY_PAINT = WHITE + r"|^paint_yellow"
 
 
@@ -175,11 +176,13 @@ def _read(leg, lattice, clear):
             k = int(np.clip(round(sum(cw) / 2 / STEP), 0, len(ds) - 1))
             out["middle"] = lattice[4][0][k], lattice[4][1][k]  # (XZ, direction)
             break
-    cw = out["crosswalk"]
     if not leg.approach:
         return out
     for skew in SKEWS:
-        ds, arrive, _ = _shares(lattice, skew)
+        ds, arrive, full = _shares(lattice, skew)
+        # The crosswalk as it lies along this line: looked at square, a slanted one is so deep
+        # that it reaches over its stop line.
+        cw = out["crosswalk"] and (_crosswalk(ds, full, clear) or out["crosswalk"])
         for a, b in _runs(arrive > 0.8):
             mid = 0.5 * (ds[a] + ds[b])
             if not 0.25 <= ds[b] - ds[a] + STEP <= 0.9 or mid < clear - 3.0:
@@ -192,8 +195,9 @@ def _read(leg, lattice, clear):
     return out
 
 
-def _signs(leg, items, xz, reach=30.0):
-    """The control signs (at `xz`) of a leg's arriving drivers: beside it, facing them."""
+def _signs(leg, items, xz, reach=30.0, road=None):
+    """The control signs (at `xz`) of a leg's arriving drivers: beside it, facing them. Where a
+    wide corner has moved the curb away from the lane, beside what is paved (`road`)."""
     ds = np.arange(0.0, min(reach, leg.length), 0.5)
     if not len(ds) or not len(items):
         return []
@@ -204,13 +208,15 @@ def _signs(leg, items, xz, reach=30.0):
         t = dirs[k]
         f = np.asarray(items[i].facing, float)
         right = float((xz[i] - pts[k]) @ np.array([t[1], -t[0]]))  # right of drivers going -t
-        if abs(right) > half[k] + 9.0 or ds[k] < 1.0:
+        edge = abs(right) - float(half[k])
+        if road is not None and edge < 12.0:
+            edge = min(edge, max(float(road.distance(shapely.Point(xz[i]))) - 0.25, 0.0))
+        if edge > 9.0 or ds[k] < 1.0:
             continue
         cos = float(f @ t)
         if cos < 0.5:
             continue
-        out.append(dict(kind=items[i].kind, d=float(ds[k]), right=right, cos=cos,
-                        edge=abs(right) - float(half[k])))  # fmt: skip
+        out.append(dict(kind=items[i].kind, d=float(ds[k]), right=right, cos=cos, edge=edge))
     return out
 
 
@@ -291,7 +297,13 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
                 clear = _clear(lg, crossed[k], gap)
                 reach = _until_next(lg, x.nodes, others)
                 r = measure(lg, lines, clear, min(REACH, reach), islands, road)
-                beside = _signs(lg, control, control_xz, min(30.0, reach)) if lg.approach else []
+                if r["crosswalk"] is None and arm.photo == "seen":
+                    paved = ctx.locator(PAVED, up_only=False)
+                    whole = measure(lg, paved, clear, min(REACH, reach), islands, road)
+                    r.update({k: whole[k] for k in ("crosswalk", "middle") if k in whole})
+                beside = []
+                if lg.approach:
+                    beside = _signs(lg, control, control_xz, min(30.0, reach), road)
                 r.update(clear=clear, leg=lg, signs=beside)
                 legs.append(r)
             rows.append((arm, legs))

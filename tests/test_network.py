@@ -931,3 +931,12 @@ def test_seam_strips_lie_under_every_outline_whatever_square_they_are_in():
     assert union.symmetric_difference(want).area < 0.01
     assert sum(p.area for p in got) == pytest.approx(union.area, abs=1e-6)  # none twice
     assert _seam_strips([shapely.Polygon()], road).is_empty
+
+
+def test_a_crosswalk_where_a_street_is_cut_in_two_belongs_to_the_corner_it_leads_to():
+    """The map's own line can begin on a street's last metres, just beside its crosswalk."""
+    corner, cut, far = np.zeros(2), np.array([0.0, 13.0]), np.array([0.0, 200.0])
+    near = (1, np.array([0.0, 10.0]), "zebra", None)
+    alone = (2, np.array([0.0, 199.0]), "zebra", None)
+    own = network._own_crossings([corner, cut, far], [near, alone], [True, False, False])
+    assert [[c[0] for c in cs] for cs in own] == [[1], [], [2]]

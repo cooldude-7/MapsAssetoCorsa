@@ -305,6 +305,7 @@ class Arm:
     lean: tuple[float, float] = (0.0, 0.0)
     stop_lean: tuple[float, float] = (0.0, 0.0)
     crosswalk_wide: float = CROSSWALK_LEN_M
+    red_last: bool = False  # a rainbow crosswalk with its violet side to the intersection
 
     @property
     def direction(self) -> np.ndarray:
@@ -621,6 +622,19 @@ def _station_at(leg: Leg, origin: np.ndarray, axis: np.ndarray, t: float) -> flo
     return float(ds[i] + (t - v[i]) / max(v[i + 1] - v[i], 1e-9) * 0.5)
 
 
+STOP_LINE_LEAST_M = 0.45  # between a crosswalk and its stop line
+STOP_LEAN_MOST, STOP_LEAN_NEAR_M = 0.12, 4.0
+
+
+def _with_its_crosswalk(arm: Arm, photo) -> None:
+    """Right behind a white crosswalk the stop line lies parallel to it. Read off by more, a car
+    or a worn end of the line has tilted it: the crosswalk is the longer one of the two."""
+    lean, at = arm.stop_lean
+    near = photo.stop - photo.at < STOP_LEAN_NEAR_M
+    if photo.kind not in PAVED_WALKS and near and abs(lean - photo.lean) > STOP_LEAN_MOST:
+        arm.stop_lean = (photo.lean, at)
+
+
 def _past_the_end(leg: Leg, origin: np.ndarray, axis: np.ndarray, t: float) -> float | None:
     """As `_station_at`, also past the end of a very short street, as far as that runs on
     straight: the map's line can begin a few metres from the corner, before the paint."""
@@ -800,6 +814,9 @@ def lay_out(
                 if photo is not None and t_cw == t_far:
                     lean = photo.lean if arm.photo == "seen" else photo.stop_lean
                     arm.lean = arm.stop_lean = (lean, sum(arm.span) / 2.0)
+                    if kind == "rainbow":
+                        arm.crosswalk_wide = photo.rainbow.wide
+                        arm.red_last = not photo.rainbow.red_first
         if photo is not None and photo.stop is not None:  # where the photo has it
             at = strip[0] + STOP_READ_AT * (strip[-1] - strip[0])
             here = arm.stop_lean[0] * (at - arm.stop_lean[1])
@@ -808,6 +825,9 @@ def lay_out(
             if first < photo.stop - here < t_stop + far:
                 t_stop, arm.stop_seen = photo.stop, True
                 arm.stop_lean = (photo.stop_lean, at)
+                if arm.crosswalk is not None and arm.photo == "seen":
+                    _with_its_crosswalk(arm, photo)
+                    t_stop = max(t_stop, first + STOP_LINE_LEAST_M + here)
         arm.unlined = ((not arm.public or x.kind not in ("signal", "all_way"))
                        and arm.crosswalk is None and photo is not None
                        and photo.likely_clear and photo.stop is None)  # fmt: skip
@@ -852,8 +872,8 @@ def _no_bars(reads: Sequence[object | None]) -> list[bool]:
 
 
 def _brick_walks(placed: Sequence[tuple]) -> None:
-    """Crosswalks of brick or red paving, where the photo shows them. A town paves all of an
-    intersection alike: next to two sure ones a faint one counts too."""
+    """Crosswalks of brick, red paving or in rainbow colours, where the photo shows them. A town
+    paves all of an intersection alike: next to two sure ones a faint one counts too."""
     got = [(p[0], p[-1], p[-1].brick) for p in placed
            if p[-1] is not None and getattr(p[-1], "brick", None) is not None]  # fmt: skip
     got = [(a, r, b) for a, r, b in got if b.row > a.clear_t - 5.0]
@@ -861,6 +881,8 @@ def _brick_walks(placed: Sequence[tuple]) -> None:
     for (_, r, b), yes in zip(got, sure, strict=True):
         if yes or (sum(sure) > 1 and r.kind is None and b.score > BRICK_FAINT):
             r.kind, r.at, r.lean = "brick", b.row, b.slope
+            if yes and r.rainbow is not None:
+                r.kind, r.at, r.lean = "rainbow", r.rainbow.at, r.rainbow.lean
             r.clear = r.likely_clear = False
 
 

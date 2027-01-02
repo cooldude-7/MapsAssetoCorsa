@@ -151,7 +151,7 @@ def test_faint_brick_counts_next_to_two_sure_ones():
     def mouth(score):
         brick = SimpleNamespace(row=9.0, slope=0.1, score=score, parts=0.8)
         return SimpleNamespace(kind=None, at=None, lean=0.0, clear=True, likely_clear=True,
-                               brick=brick)  # fmt: skip
+                               brick=brick, rainbow=None)  # fmt: skip
 
     arm = SimpleNamespace(clear_t=8.0)
     for scores, want in (((0.04, 0.03, 0.008), 3), ((0.04, 0.008, 0.008), 1), ((0.01,), 0)):

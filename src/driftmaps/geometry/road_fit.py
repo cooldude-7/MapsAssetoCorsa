@@ -56,6 +56,7 @@ from driftmaps.geometry.curb_line import (
     wider_in_bends,
 )
 from driftmaps.geometry.curb_scan import CurbScan
+from driftmaps.geometry.lane_walks import rainbow_walk
 from driftmaps.geometry.lanes import LANE_LINE_WIDTH_M, PaintLine, RoadLanes
 from driftmaps.geometry.photo_road import (
     COL_M,
@@ -2576,6 +2577,9 @@ class PhotoRoads:
         read = read_mouth(px[skip:])
         read.brick = read_brick(px)
         if read.brick is not None:
+            read.rainbow = rainbow_walk(px, read.brick.row * COL_M)
+            if read.rainbow is not None:
+                read.rainbow = replace(read.rainbow, at=float(t0 + read.rainbow.at))
             read.brick.row = float(t0 + read.brick.row * COL_M)
         read.line = read_stop_line(
             px[skip:], first=int(round((MOUTH_BEFORE_M + 0.2) / COL_M)),

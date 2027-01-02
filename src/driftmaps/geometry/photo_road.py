@@ -745,6 +745,17 @@ class StopLine:
     strength: float = 0.0
 
 
+@dataclass(frozen=True)
+class Rainbow:
+    """A crosswalk in the colours of the rainbow: its middle down the strip, metres down it per
+    metre across, metres wide, and whether red is its near side."""
+
+    at: float
+    lean: float
+    wide: float
+    red_first: bool
+
+
 @dataclass
 class Mouth:
     """What the photo shows across a street's mouth (rows of `px`, metres down the strip).
@@ -760,6 +771,7 @@ class Mouth:
     lean: float = 0.0  # metres down the strip per metre across it: the crosswalk ...
     stop_lean: float = 0.0  # ... and the stop line do not lie square to the road
     brick: Brick | None = None  # red paving across the road, also a faint one
+    rainbow: Rainbow | None = None
     line: StopLine | None = None  # what stop signs go by: a line of the arriving lanes alone
 
 

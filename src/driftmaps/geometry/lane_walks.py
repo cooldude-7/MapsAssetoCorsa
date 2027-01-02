@@ -13,7 +13,7 @@ import shapely
 from scipy.ndimage import gaussian_filter1d
 
 from driftmaps.geometry.intersections import Arm, Intersection
-from driftmaps.geometry.photo_road import COL_M, read_brick, read_mouth
+from driftmaps.geometry.photo_road import COL_M, Rainbow, read_brick, read_mouth
 
 NEAR_M = 60.0  # the lane's middle from the signal's
 LONGEST_M = 130.0
@@ -22,6 +22,7 @@ END_M = 3.0  # nothing is read this close to the lane's ends
 RAINBOW_WIDE = (20, 26, 32, 38)  # rows
 RAINBOW_SWING = 0.2  # from the reddest to the bluest stripe (0-1) ...
 RAINBOW_BLUE = 0.04  # ... which is this much bluer than the asphalt
+RAINBOW_NEAR_M = 2.0  # its red half is taken for brick, and is not its middle
 BRICK_SURE = 0.03
 ISLAND_NEAR_M = 40.0
 ISLAND_LEAST_M2, ISLAND_ROUND = 12.0, 0.4
@@ -73,6 +74,16 @@ def red_first(px: np.ndarray, row: float, lean: float, wide: float) -> bool:
     red = f[..., 0] - f[..., 2]
     near, far = (off < -1) & (off > -wide / 2), (off > 1) & (off < wide / 2)
     return not (near.any() and far.any()) or red[near].mean() >= red[far].mean()
+
+
+def rainbow_walk(px: np.ndarray, near: float) -> Rainbow | None:
+    """The rainbow crosswalk of a street's mouth, in metres down the strip `px`; it has to lie
+    where there is something red across the road (`near`)."""
+    got = read_rainbow(px[: int(near / COL_M) + 60])
+    if got is None or abs(got[0] * COL_M - near) > RAINBOW_NEAR_M:
+        return None
+    row, lean, wide = got
+    return Rainbow(row * COL_M, lean, wide * COL_M, red_first(px, row, lean, wide))
 
 
 def find(

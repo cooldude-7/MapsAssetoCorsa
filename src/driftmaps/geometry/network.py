@@ -2915,6 +2915,8 @@ def _walk_axes(arm) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     across = np.array([along[1], -along[0]])
     if across @ arm.axis < 0:
         across = -across
+    if arm.red_last:  # (the texture starts with red)
+        along, across = -along, -across
     wide = arm.crosswalk_wide / stretch
     o = arm.origin + arm.axis * (arm.crosswalk_t - arm.lean[0] * arm.lean[1])
     return o - across * wide / 2.0, along, across, wide
@@ -4544,7 +4546,8 @@ def _plan_intersections(
         if nd.tags.get("highway") == "crossing"
         and (_crossing_paint(nd.tags) or not nd.tags.keys() & {"crossing", "crossing:markings"})
     ]  # (one mapped without a word on its paint tells only where people cross)
-    own = _own_crossings([x.centre for x, _ in groups], crossings)
+    own = _own_crossings([x.centre for x, _ in groups], crossings,
+                         [len(x.arms) >= 3 for x, _ in groups])  # fmt: skip
     fixed = _fixed(groups, fixes)
     scanned = np.zeros(len(groups), bool)
     if lights is not None and groups:
@@ -4704,13 +4707,24 @@ def _lights_near(seen: Sequence[SignSeen], xz_at: Mapping[int, np.ndarray]) -> s
     return out
 
 
-def _own_crossings(centres: Sequence[np.ndarray], crossings: Sequence[tuple]) -> list[list[tuple]]:
+SPLIT_NEAR_M = 30.0  # a street cut in two this near to an intersection is a piece of its arm
+
+
+def _own_crossings(
+    centres: Sequence[np.ndarray], crossings: Sequence[tuple], real: Sequence[bool] = ()
+) -> list[list[tuple]]:
     """The mapped crosswalks (node id, XZ, paint) of each intersection: every one belongs to the
-    nearest, or two close together (a street and the split of its carriageways) both paint it."""
+    nearest, or two close together (a street and the split of its carriageways) both paint it.
+    Where only two pieces of one street meet (not `real`: the map's own line begins there),
+    it belongs to the intersection that street leads to."""
     out: list[list[tuple]] = [[] for _ in centres]
     if out and crossings:
         _, k = cKDTree(np.asarray(centres, float)).query(np.array([c[1] for c in crossings]))
+        at = np.flatnonzero(np.asarray(real, bool))
         for i, c in zip(k.tolist(), crossings, strict=True):
+            if len(at) and not real[i]:
+                d = [float(np.hypot(*(np.asarray(centres[j], float) - c[1]))) for j in at]
+                i = int(at[np.argmin(d)]) if min(d) < SPLIT_NEAR_M else i
             out[i].append(c)
     return out
 

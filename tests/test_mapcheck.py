@@ -281,6 +281,62 @@ def test_a_side_street_has_its_stop_sign_and_line(corner):
     assert kinds(check(_at_corner(net, [], line))) == {"no_control": 1, "line_without_stop": 1}
 
 
+def test_a_stop_line_behind_a_slanted_crosswalk_is_seen(corner):
+    """A ladder and its stop line 12 degrees off square: looked at square, the ladder is so deep
+    that the line seems to be a part of it."""
+    net, arm = corner
+    (leg,) = arm.legs
+    n = np.array([-arm.axis[1], arm.axis[0]])
+    h = leg.half(arm.stop_t)
+
+    def strip(t0, t1, b0, b1):
+        q = [arm.origin + arm.axis * (arm.stop_t + t + 0.21 * b) + n * b
+             for t, b in ((t0, b0), (t0, b1), (t1, b1), (t1, b0))]  # fmt: skip
+        p = np.array([(x, 0.01, z) for x, z in q])
+        return p[[[0, 1, 2], [0, 2, 3]]]
+
+    ladder = [strip(0.0, 0.2, -h, h), strip(2.8, 3.0, -h, h)]
+    ladder += [strip(0.0, 3.0, b, b + 0.5) for b in np.arange(-h, h - 0.5, 1.1)]
+    for paint, seen in ((ladder, False), ([*ladder, strip(3.5, 3.9, -h, h)], True)):
+        ctx = _at_corner(net, [], np.concatenate(paint))
+        r = intersections.measure(
+            leg, ctx.locator(intersections.WHITE, up_only=False), arm.clear_t
+        )
+        assert r["crosswalk"] is not None and (r["bar"] is not None) == seen
+
+
+def test_a_crosswalk_of_brick_is_one(corner):
+    net, arm = corner
+    n = np.array([-arm.axis[1], arm.axis[0]])
+    q = [arm.origin + arm.axis * (arm.clear_t + a) + n * b
+         for a, b in ((1, -5), (1, 5), (4, 5), (4, -5))]  # fmt: skip
+    band = np.array([(x, 0.01, z) for x, z in q])[[[0, 1, 2], [0, 2, 3]]]
+    arm.photo = "seen"
+    try:
+        for name, missing in (("paint_brick_net000", 0), ("paint_yellow_net000", 1)):
+            ctx = _at_corner(net, [])
+            ctx.tris = {**ASPHALT, name: band}
+            found = kinds(intersections.intersections(ctx))
+            assert found.get("crosswalk_only_in_photo", 0) == missing
+    finally:
+        arm.photo = None
+
+
+def test_a_stop_sign_beside_a_wide_corner_belongs_to_its_street(corner):
+    net, arm = corner
+    (leg,) = arm.legs
+    p, t, _ = leg.at(arm.stop_t + 1.0)
+    right = np.array([t[1], -t[0]])  # of the drivers who arrive
+    off = leg.half(arm.stop_t) + 9.5
+    sign = [item("sign:stop", *(p + right * off), facing=t)]
+    xz = np.array([p + right * off])
+    wide = shapely.LineString([p, p + right * (off - 1.5)]).buffer(0.5)
+    narrow = shapely.Point(p).buffer(1.0)
+    found = intersections._signs(leg, sign, xz, 30.0, wide)
+    assert [s["edge"] < 2.0 for s in found] == [True]
+    assert intersections._signs(leg, sign, xz, 30.0, narrow) == []
+
+
 def test_a_stop_line_ends_at_the_real_curb_where_the_street_narrows(corner):
     """The corner is built out into the street: the line does not cover the map's whole lane."""
     import copy

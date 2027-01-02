@@ -3,6 +3,7 @@ decision per intersection, the same signs and paint on every leg, straight cross
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import numpy as np
@@ -12,7 +13,7 @@ import shapely
 from driftmaps.geometry import intersections as ix
 from driftmaps.geometry.junction_rules import ArmRules, arm_rules, junction_type
 from driftmaps.geometry.network import NetNode, NetWay, NetworkOptions, _beside, build_network
-from driftmaps.geometry.photo_road import Mouth, StopLine
+from driftmaps.geometry.photo_road import Brick, Mouth, StopLine
 from driftmaps.geometry.road import RoadModel
 from driftmaps.geometry.street_items import SIGN_ALL_WAY, SIGN_STOP
 
@@ -126,6 +127,56 @@ def test_the_paint_of_the_photo_may_lie_past_the_end_of_a_short_piece_of_street(
     assert arm.lean[0] == pytest.approx(0.2) and arm.stop_t == pytest.approx(14.3)
     (bar,) = ix.stop_line_polygons(arm)
     assert bar.centroid.y == pytest.approx(14.3, abs=0.8)
+
+
+def _at_the_stem(read):
+    """A T intersection's stem, laid out with what the photo shows there."""
+    x = _only(_build([_road(2, 90, 100.0, NORTH)]))
+    k = next(k for k, a in enumerate(x.arms) if a.ctrl == "stop")
+    main = shapely.box(-120, -3.5, 120, 3.5)
+    roads = {j: shapely.box(-3, 3, 3, 100) if j != k else main for j in range(len(x.arms))}
+    x.kind = "signal" if read.kind in ix.PAVED_WALKS or read.brick else x.kind
+    ix.lay_out(x, roads, seen=lambda arm: read if arm is x.arms[k] else None)
+    return x.arms[k]
+
+
+def test_a_stop_line_lies_parallel_to_its_crosswalk_and_clear_of_it():
+    def read(stop, lean):
+        return Mouth(kind="ladder", at=7.0, stop=stop, lean=0.05, stop_lean=lean,
+                     scores=(0.13, 2.0, 0.0, 0.14),
+                     line=StopLine(stop, lean, strength=0.2))  # fmt: skip
+
+    crooked = _at_the_stem(read(9.9, -0.2))  # a car at its end
+    assert crooked.stop_lean[0] == pytest.approx(0.05)
+    assert _at_the_stem(read(9.9, 0.1)).stop_lean[0] == pytest.approx(0.1)  # as it really is
+    near = _at_the_stem(read(8.95, 0.05))
+    (bar,), walk = ix.stop_line_polygons(near), ix.crosswalk_polygons(
+        near, shapely.box(-20, 0, 20, 60))
+    assert bar.distance(shapely.union_all(walk)) > 0.3
+
+
+def test_a_rainbow_crosswalk_of_an_intersection_is_no_brick():
+    """Its red half stands out like brick. Red lies where it does in the photo."""
+    from driftmaps.geometry import network
+    from driftmaps.geometry.lane_walks import rainbow_walk
+
+    stripes = [(200, 60, 60), (220, 130, 60), (220, 200, 70), (70, 160, 80), (60, 90, 190),
+               (120, 60, 160)]  # fmt: skip
+    for order in (1, -1):
+        px = np.tile([105.0, 104, 102, 95], (200, 100, 1))
+        px[100:130, :, :3] = np.repeat(np.array(stripes[::order], float), 5, 0)[:, None]
+        got = rainbow_walk(px, 11.0)
+        assert got.at == pytest.approx(11.5, abs=0.3) and got.red_first == (order == 1)
+        assert rainbow_walk(px, 5.0) is None  # the red thing is somewhere else
+        read = Mouth(brick=Brick(7.0, 0.0, 26.0, (150, 110, 90), 0.05, 1.0),
+                     rainbow=dataclasses.replace(got, at=7.3))  # fmt: skip
+        arm = _at_the_stem(read)
+        assert arm.crosswalk == "rainbow" and arm.crosswalk_t == pytest.approx(7.3)
+        assert arm.crosswalk_wide == pytest.approx(got.wide)
+        start, _, across, _ = network._walk_axes(arm)
+        assert (across @ arm.axis) * order > 0.9  # from the red side to the violet one
+        middle = arm.origin + arm.axis * 7.3
+        assert (start - middle) @ across == pytest.approx(-got.wide / 2, abs=0.01)
 
 
 def test_a_crossing_minor_road_stops_on_both_sides_when_one_sign_is_mapped():
