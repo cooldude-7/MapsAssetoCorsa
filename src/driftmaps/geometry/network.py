@@ -3259,7 +3259,11 @@ def _no_swings(
         more, less = edge_swings.even_out(now, uneven)
         lay(more, less.difference(stands))
     # What lies beside the moved edges: first the threads, which make slits of what is no road.
-    lay(none, edge_swings.threads(road(shut_m=0.0)).difference(stands))
+    thin = edge_swings.threads(road(shut_m=0.0)).difference(stands)
+    lay(none, thin)
+    if not thin.is_empty:  # (thinner than anything that is taken off the route on its own)
+        over = _union(list(route_quads[shapely.intersects(route_quads, thin)]))
+        cut = _clean(_union([cut, over.intersection(thin).buffer(0.002)]))
     lay(edge_swings.slits(road(shut_m=0.0)), none)
     return cut
 

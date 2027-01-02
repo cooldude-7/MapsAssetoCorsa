@@ -260,6 +260,24 @@ def test_the_edge_of_a_lane_through_a_paved_lot_says_nothing():
     assert not es.same_ground(patch(0.5), p, out, lambda q: np.full(len(q), 0.3))
 
 
+def test_no_thread_of_the_route_stays_beyond_its_moved_curb():
+    """The route's strip reached 2 cm past what was taken off it: that got a gutter of its own."""
+    square = shapely.box(-4.0, 4.0, 4.0, 4.01)
+    route = np.array([shapely.box(x, -4, x + 4, 4) for x in range(-60, 60, 4)], object)
+    side = SimpleNamespace(xz=np.array([[0.0, 5.0], [0.0, 40.0]]), paved=True,
+                           start=("route", 1), end=("cut", 2))  # fmt: skip
+    corner = SimpleNamespace(node=1, xz=np.zeros(2), fillets=square)
+    curb = ROAD.difference(shapely.box(-61.0, 3.7, 61.0, 5.0))
+    net = SimpleNamespace(curbs=scan_of(curb), photo_pixels=None, intersections=[])
+    model = SimpleNamespace(centre=np.array([[-60.0, 0, 0], [60.0, 0, 0]]))
+    cut = network._no_swings(
+        net, [corner], [side], [shapely.Polygon()], route, model, [],
+        shapely.box(-61.0, 3.7, 61.0, 3.98), lambda again, cut: cut,
+    )  # fmt: skip
+    left = shapely.union_all(list(route)).difference(cut)
+    assert left.intersection(shapely.box(10.0, 3.9, 60.0, 5.0)).area < 0.01
+
+
 def test_a_small_step_in_the_routes_edge_is_evened_out_too():
     """Two readings that meet 20 cm apart: what evens it out is a sliver of less than 0.2 m²."""
     square = shapely.box(-4.0, 4.0, 4.0, 4.01)
