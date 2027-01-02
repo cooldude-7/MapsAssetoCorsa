@@ -55,6 +55,15 @@ def test_the_bulb_at_an_elbow_belongs_to_the_street():
     assert np.sort(turn)[-5] < 0.6  # (the street's two square ends have corners)
 
 
+def test_a_lane_that_is_only_two_metres_wider_in_its_bend():
+    """Its outer curb goes round at 9 m, the inner one at 6 m and not at 1 m."""
+    inner = shapely.Point(-10.0, 10.0).buffer(6.0)
+    real = shapely.Point(-5.0, 5.0).buffer(9.0).difference(shapely.box(-20, 5, -5, 20) | inner)
+    street, got = added(real)
+    want = real.difference(street).area
+    assert got is not None and got.area == pytest.approx(want, rel=0.5), want
+
+
 @pytest.mark.parametrize("extra", [
     shapely.Point(99.0, 99.0).buffer(1.0),  # nothing there
     shapely.box(-3.0, -30.0, 2.5, 0.0),  # a driveway

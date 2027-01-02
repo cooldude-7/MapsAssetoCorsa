@@ -69,6 +69,7 @@ OUT_LONG_M, OUT_LEAST_M, OUT_M, OUT_LIGHT = (4.0, 24.0), 2.5, 1.2, 1.25
 PALE, PALE_M, PALE_RUN_M = (0.06, 0.16), (1.2, 6.5), 6.0  # concrete level with the asphalt: so
 # much brighter, so far from the line, at least so long
 PALE_WIDE_M, PALE_FLAT = 0.3, 0.05  # ... and so wide; the asphalt before it is that even
+PALE_WALK, PALE_WALK_M = 1.15, 1.1  # a walk's concrete, as bright; a gutter is narrower
 PALE_ON = 0.4  # a painted line has asphalt behind it for more than the rest of its length
 FACE_M = 0.33  # gutter, between the asphalt and the curb's face
 
@@ -199,10 +200,13 @@ def before_a_ditch(patch: Patch, p: np.ndarray, normal: np.ndarray, lawn: np.nda
     return np.where(deep, np.minimum(edge, lawn), lawn)
 
 
-def read_pale(patch: Patch, p: np.ndarray, normal: np.ndarray) -> np.ndarray:
+def read_pale(
+    patch: Patch, p: np.ndarray, normal: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """How far (N,) the asphalt goes from `p` along `normal` to the concrete of a curb that is
     level with it (dropped for driveways all along), which shines back brighter in the scan;
-    NaN: no such edge there."""
+    NaN: no such edge there. And whether (N,) what begins there is as bright as concrete, not
+    only asphalt of another age."""
     n = len(p)
     wide, flat = int(round(PALE_WIDE_M / ACROSS_M)), int(round(0.6 / ACROSS_M))
     off = np.arange(0.0, PALE_M[1] + 1.0, ACROSS_M)
@@ -211,7 +215,7 @@ def read_pale(patch: Patch, p: np.ndarray, normal: np.ndarray) -> np.ndarray:
     many = _average(know.astype(float))
     middle = light[:, off < PALE_M[0]]
     if not np.isfinite(middle).any():
-        return np.full(n, np.nan)
+        return np.full(n, np.nan), np.zeros(n, bool)
     v = _average(np.where(know, light, 0.0)) / np.maximum(many, 1e-6)
     v = np.where(many > 0.3, v / max(float(np.nanmedian(middle)), 1e-3), np.nan)
     score = np.full(v.shape, -1.0)
@@ -230,12 +234,14 @@ def read_pale(patch: Patch, p: np.ndarray, normal: np.ndarray) -> np.ndarray:
     beyond = np.clip(path[:, None] + np.arange(4, 10), 0, len(off) - 1)
     with np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        pale = np.nanmedian(np.take_along_axis(v, beyond, axis=1), axis=1) > 1.0 + PALE[0]
+        behind = np.nanmedian(np.take_along_axis(v, beyond, axis=1), axis=1)
+        pale, concrete = behind > 1.0 + PALE[0], behind > PALE_WALK
     runs, count = label(seen)
     for k in range(1, count + 1):
         if pale[runs == k].mean() < PALE_ON:
             seen[runs == k] = False
-    return np.where(seen, off[path], np.nan)
+        concrete[runs == k] = concrete[runs == k].mean() > 0.5
+    return np.where(seen, off[path], np.nan), concrete
 
 
 def read_lawns(scan: CurbScan, p: np.ndarray, left: np.ndarray, green: Green | None,
@@ -278,9 +284,12 @@ def _or_lawn(curb: np.ndarray, lawn: np.ndarray) -> np.ndarray:
     return np.where(on, lawn + FACE_M, np.where(same, curb, np.nan))
 
 
-def _or_pale(edge: np.ndarray, pale: np.ndarray) -> np.ndarray:
-    """The level concrete (`read_pale`) where a side has no other `edge` for `PALE_RUN_M`."""
-    gap = binary_opening(np.isnan(edge) & np.isfinite(pale), np.ones(int(PALE_RUN_M / ROW_M), bool))
+def _or_pale(edge: np.ndarray, pale: np.ndarray, concrete: np.ndarray) -> np.ndarray:
+    """The level concrete (`read_pale`) where a side has no other `edge` for `PALE_RUN_M`, or one
+    only behind it: a walk level with the asphalt, and what rises at its far side."""
+    with np.errstate(invalid="ignore"):
+        gap = np.isfinite(pale) & (np.isnan(edge) | (concrete & (edge > pale + PALE_WALK_M)))
+    gap = binary_opening(gap, np.ones(int(PALE_RUN_M / ROW_M), bool))
     return np.where(gap, pale + FACE_M, edge)
 
 
@@ -432,6 +441,7 @@ def read_curbs(scan: CurbScan, p: np.ndarray, left: np.ndarray, want_l: np.ndarr
     where the grass begins, and where there is neither, the concrete level with the asphalt."""
     n = len(p)
     out, lawn, pale = (Curbs(np.full(n, np.nan), np.full(n, np.nan)) for _ in range(3))
+    walk = np.zeros((2, n), bool)
     size = int(PIECE_M / ROW_M)
     lap = int(12.0 / ROW_M)
     for a in range(0, n, size):
@@ -451,13 +461,14 @@ def read_curbs(scan: CurbScan, p: np.ndarray, left: np.ndarray, want_l: np.ndarr
                 for side, way in ((lawn.left, left[c]), (lawn.right, -left[c])):
                     got = read_lawn(patch, p[c], way, green)
                     side[a:b] = before_a_ditch(patch, p[c], way, got)[keep]
-                pale.left[a:b] = read_pale(patch, p[c], left[c])[keep]
-                pale.right[a:b] = read_pale(patch, p[c], -left[c])[keep]
+                for side, sure, way in ((pale.left, walk[0], left[c]),
+                                        (pale.right, walk[1], -left[c])):  # fmt: skip
+                    side[a:b], sure[a:b] = (v[keep] for v in read_pale(patch, p[c], way))
         if b == n:
             break
     if lawns:
         both = [_or_lawn(c, g) for c, g in ((out.left, lawn.left), (out.right, lawn.right))]
         of_lawn = (both[0] != out.left, both[1] != out.right)
-        both = [_or_pale(c, v) for c, v in ((both[0], pale.left), (both[1], pale.right))]
+        both = [_or_pale(*v) for v in zip(both, (pale.left, pale.right), walk, strict=True)]
         out = Curbs(*both, lawns=of_lawn)
     return out

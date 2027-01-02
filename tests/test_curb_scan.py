@@ -636,6 +636,20 @@ def test_a_street_whose_curb_is_level_with_it_ends_at_the_concrete():
     assert np.isnan(got.right).all()
 
 
+def test_a_walk_level_with_the_asphalt_is_no_part_of_the_road():
+    """The only step is behind the walk. Right paler asphalt reaches the curb: a parking lane."""
+    z = np.arange(0.0, 60.0, street_curbs.ROW_M)
+    p, left = np.stack([0 * z, z], axis=1), np.tile([1.0, 0.0], (len(z), 1))
+    want = np.full(len(z), 4.0)
+    ground = lambda x, z: CURB * ((x > 4.5) | (x < -4.5))  # noqa: E731
+    light = lambda x, z: np.select([x > 2.6, x < -2.6], [1.25 * DARK, 1.14 * DARK], DARK)  # noqa: E731
+    scan = curb_scan.CurbScan(Reader(ground, light))
+    grey = lambda q: np.full(len(q), 0.05)  # noqa: E731
+    got = street_curbs.read_curbs(scan, p, left, want, want, grey, lawns=True)
+    assert np.nanmedian(got.left) == pytest.approx(2.6 + street_curbs.FACE_M, abs=0.2)
+    assert np.nanmedian(got.right) == pytest.approx(4.5, abs=0.3)
+
+
 def test_a_road_ends_at_the_grass_also_in_the_shade_of_trees():
     """Right the asphalt ends at 4.5 m without any step; the scan is dim there, only the photo
     shows green. A curb seems to be 8.5 m out: the foot of a slope. Left a real curb, and a

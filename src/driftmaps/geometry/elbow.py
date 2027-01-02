@@ -22,7 +22,7 @@ PALE = 1.13  # times as bright as the street: concrete, grass
 RAISED_M = 0.07  # above the street: behind a curb
 LANE_M = 6.6  # what is narrower is a driveway
 HOLE_M = 1.6  # (a parked car is a hole in the scan)
-LEAST_M2, DEEP_M = 40.0, 2.0
+LEAST_M2, DEEP_M = 12.0, 1.0
 FILLED, MOST_M = 0.95, 9.0  # so much of it is asphalt; the furthest from the street's edge
 CORNER_M, ROUND_M = 5.0, 12.0  # its own radius; where the street's edge goes over into it
 
