@@ -267,6 +267,12 @@ def test_a_side_street_has_its_stop_sign_and_line(corner):
     check = intersections.intersections
     assert kinds(check(_at_corner(net, [sign], line))) == {}
     assert kinds(check(_at_corner(net, [sign]))) == {"stop_without_line": 1}
+    # A yellow line counts where the photo shows a yellow one (the exit of a lot), nowhere else.
+    for colour, found in (("yellow", {}), ("white", {"stop_without_line": 1})):
+        arm.stop_colour = colour
+        ctx = _at_corner(net, [sign])
+        ctx.tris = {**ASPHALT, "paint_yellow_net000": line}
+        assert kinds(check(ctx)) == found
     for a in net.intersections[0].arms:  # (the photo is clear there, and shows none)
         a.unlined = True
     assert kinds(check(_at_corner(net, [sign]))) == {}
