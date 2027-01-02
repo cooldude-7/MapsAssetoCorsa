@@ -116,6 +116,21 @@ def _corners_negative(p: np.ndarray) -> bool:
     return float(np.sum(x * np.roll(z, -1) - np.roll(x, -1) * z)) > 0
 
 
+def _cut_ends(net) -> list[tuple[np.ndarray, float]]:
+    """Where the map itself ends, a street is cut off square: (XZ, as far as its corners)."""
+    left, right = (np.asarray(c)[:, [0, 2]] for c in net.route_columns[:2])
+    out = [(0.5 * (left[k] + right[k]), 0.5 * float(np.hypot(*(left[k] - right[k]))) + CUT_ROOM_M)
+           for k in (0, -1)]  # fmt: skip
+    for sr in net.side_roads:
+        for (kind, _), k in ((sr.start, 0), (sr.end, -1)):
+            if kind == "cut":
+                out.append((sr.xz[k], float(sr.model.half_width[k]) + CUT_ROOM_M))
+    return out
+
+
+CUT_ROOM_M = 2.5
+
+
 def edges(ctx: Ctx) -> dict[str, list[dict]]:
     net = ctx.net
     if net is None or not net.intersections or "asphalt" not in net.polygons:
@@ -126,6 +141,7 @@ def edges(ctx: Ctx) -> dict[str, list[dict]]:
     solid = [net.polygons["asphalt"], net.polygons["islands"]]
     hits, curbs = [], getattr(net, "curbs", None)
     swings: list[dict] = []
+    cuts = _cut_ends(net)
     for x in net.intersections:
         if not any(a.public for a in x.arms):
             continue  # (parking lots)
@@ -151,6 +167,7 @@ def edges(ctx: Ctx) -> dict[str, list[dict]]:
         odd = [q for q in odd if np.hypot(*(q[0] - x.centre)) < NEAR_M]
         if curbs is None or curbs.patch(x.centre, 10.0) is None:
             odd += odd_corners(whole, x.centre)
+        odd = [q for q in odd if not any(np.hypot(*(q[0] - c)) < r for c, r in cuts)]
         for at, deg in odd:
             hits.append({**ctx.where(at), "degrees": round(deg), "node": x.nodes[0]})
     found = {"curb_kink": hits, "curb_wobble": swings}

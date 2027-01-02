@@ -323,6 +323,30 @@ def test_a_stop_line_beside_a_built_out_corner_is_seen(corner):
         assert (r["bar"] is not None) == seen
 
 
+def test_a_street_cut_off_by_the_maps_end_has_no_kinked_curb(corner):
+    import copy
+
+    from driftmaps.mapcheck import edges
+
+    net, arm = corner
+    short = copy.copy(net)  # the side street, cut off square 20 m from the intersection
+    past = shapely.box(80.0, 20.0, 120.0, 200.0)
+    short.polygons = {**net.polygons, "asphalt": net.polygons["asphalt"].difference(past)}
+    short.curbs = None
+    (sr,) = net.side_roads
+    k = int(np.argmin(np.abs(sr.xz[:, 1] - 20.0)))
+    model = sr.model
+    model = copy.copy(model)
+    for name in ("s", "centre", "half_width"):
+        setattr(model, name, getattr(model, name)[: k + 1])
+    for kind, kinked in (("end", True), ("cut", False)):
+        end = copy.copy(sr)
+        end.model, end.end = model, (kind, -1)
+        short.side_roads = [end]
+        found = edges.edges(_at_corner(short, [])).get("curb_kink", [])
+        assert any(abs(h["xz"][1] - 20.0) < 2.0 for h in found) == kinked
+
+
 def test_a_crosswalk_of_brick_is_one(corner):
     net, arm = corner
     n = np.array([-arm.axis[1], arm.axis[0]])
