@@ -59,7 +59,8 @@ def _photo_said(x, decided) -> None:
         if set(y.nodes) != set(x.nodes):
             continue
         for a in x.arms:
-            near = [b for b in y.arms if a.key & b.key and float(a.direction @ b.direction) > 0.9]
+            near = [b for b in y.arms if (a.key & b.key or a.key == b.key)  # (a lane has no name)
+                    and float(a.direction @ b.direction) > 0.9]
             if near:
                 b = max(near, key=lambda b: float(a.direction @ b.direction))
                 a.photo, a.stop_seen, a.unlined = b.photo, b.stop_seen, b.unlined

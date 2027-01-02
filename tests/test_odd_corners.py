@@ -92,7 +92,7 @@ def test_what_the_photo_showed_is_told_to_the_same_arm():
     def arm(key, way, **more):
         told = {"photo": None, "stop_seen": None, "unlined": False, "stop_colour": "white",
                 "lean": 0.0, **more}  # fmt: skip
-        return SimpleNamespace(key={key}, direction=np.array(way, float), **told)
+        return SimpleNamespace(key={key} if key else set(), direction=np.array(way, float), **told)
 
     east, south = arm(1, (1, 0)), arm(2, (0, 1))
     x = SimpleNamespace(nodes=(7, 8), arms=[east, south])
@@ -104,6 +104,11 @@ def test_what_the_photo_showed_is_told_to_the_same_arm():
     assert (east.photo, east.stop_seen) == ("brick", 9.0)
     assert (east.stop_colour, east.lean) == ("yellow", 0.3)
     assert south.photo is None and south.lean == 0.0  # (that one leads the other way)
+    lane, other = arm(None, (-1, 0)), arm(None, (0, 1))  # (two lanes without a name)
+    x = SimpleNamespace(nodes=(5,), arms=[lane, other])
+    told = SimpleNamespace(nodes=(5,), arms=[arm(None, (-1, 0), unlined=True)])
+    inspect_ix._photo_said(x, [told])
+    assert lane.unlined and not other.unlined
 
 
 def test_a_mouth_reaches_to_where_its_curves_end():
