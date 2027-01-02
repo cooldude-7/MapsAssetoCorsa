@@ -10,38 +10,34 @@ Files: **{{SETUP}}** (the installer), **{{ZIP}}** (portable copy, no install) an
 
 ## What's new in this version
 
-A repair version: it fixes problems found after 0.12.0 came out.
+**Intersections and curbs are built from the real ones.** The app now measures them in Ontario's laser scan and the aerial
+photo, instead of working them out from the map.
 
-**A correction first:** the notes for 0.12.0 said "no more wobbly roads". That was too much. Many streets still pinched or
-bulged, mostly at crossings where the map data splits a street in two for a few metres.
+**Intersections**
 
-**Roads and lines**
+- **Every intersection is inspected while your map is built.** The app compares each curb with the real one about every half
+  metre, fixes what is off, and measures again. What it can't fix goes on the list of things to check, with its place.
+- Corners, medians and islands have their real place, size and shape, also small islands between two lanes.
+- **Crosswalks come from the photo:** where they are, their angle, and their colour (brick and rainbow too). The same goes for
+  stop lines. No more crosswalks where there are none, as long as the photo shows the spot.
+- Parking lots and plazas meet the street the way they really do.
 
-- **Straighter streets.** Those short splits are now built as one street, with an island only where the photo shows one.
-  Much less wobble, but not none: some wide spots are left.
-- **Yellow lines no longer jump sideways.** Where a turn lane begins, the line moves over gradually, as in real life. It also
-  goes on where trees or shadows hide it in the photo.
-- **White lane lines** no longer have sharp kinks.
-- **Triangle islands** at right-turn lanes, where the photo shows them.
-- **Left-turn arrows** beside a median lie where the photo shows them.
-- **Bridges at the edge of a map** are real bridges, open underneath, instead of a wall of earth in the river. Street lights
-  on a bridge stand on it, not in the water.
-- **Driveways** lie flat on the edge of the road and no longer overlap each other.
+**Streets**
 
-**Signs, lights and the rest**
-
-- The traffic light on a median stands in the right median where the road bends.
-- Signs keep off driveways.
-- **Building colours:** a small step only. Snow, wet roads and shade in a photo mislead the app less often, but about one
-  wall in four still gets a clearly wrong colour.
-- **Railway tracks** stay visible where they cross a sidewalk.
-- A river takes on the lake's colour gradually where it flows into it.
+- **Smooth curbs:** straight lines and clean curves, without the wobble and the little nicks.
+- **One steady width** for a street, straight through its intersections. It only changes where both real edges do.
+- Streets that have no curb in real life no longer get one. They end at their grass or gravel, with their painted edge line.
+- Small streets, turning circles and wide bends follow the scan as well.
 
 **Good to know**
 
 - **Build your maps again** to get all this; maps you already have stay as they are.
-- Still not right: some drive-through lanes are too wide, and the building inside such a loop can be missing.
-- Some turn arrows are still missing, and a few are painted where there are none.
+- Where trees hide the ground from the photo and the scan, the app still has to guess.
+- Outside the area of the laser scan only the photo is used, and curbs are less exact there.
+- Lanes inside parking lots and drive-throughs are less exact than streets, and the building inside a drive-through loop can
+  be missing.
+- About one wall in four still has a clearly wrong colour. Some turn arrows are missing, and a few are painted where there are
+  none.
 
 ---
 
