@@ -589,7 +589,7 @@ def _erase(r: np.ndarray, tracks: list[Track], off: np.ndarray) -> np.ndarray:
 # Crosswalks
 # --------------------------------------------------------------------------------------------
 
-BAR_PERIODS_M = np.arange(0.9, 2.01, 0.1)
+BAR_PERIODS_M = np.arange(0.9, 1.61, 0.1)  # painted: 1.2; cars and bicycle signs: 1.7-2
 TILTS = np.arange(-4, 5) * 0.04  # a crosswalk is not always square to its road
 LADDER_MIN = 0.075  # mean swing (luminance) of the bars across the road
 LINES_MIN = 0.035
@@ -660,6 +660,8 @@ def _two_lines(lum: np.ndarray) -> tuple[float, int]:
 
 MOUTH_TILTS = np.arange(-8, 9) * 0.05
 BARS_MIN = 0.074  # the bars' swing, in the weakest third of their length ...
+BARS_PART, BARS_HALF = 0.076, 0.058  # ... or the best quarter and half of the road's width, ...
+BARS_PART_M = (1.05, 1.35)  # ... with the bars at their usual distance
 BARS_NONE = 0.045  # ... and what a car or a bike box reaches at most where there are none
 PAIR_MIN = 4.6  # two thin lines stand out of the scatter of the other rows by this ...
 PAIR_NONE = 3.0  # ... or by no more than this where there are none
@@ -826,11 +828,13 @@ def read_mouth(px: np.ndarray, rows: int = 210) -> Mouth:
     f = np.nan_to_num(px[..., :3]) / 255.0
     c = np.arange(w)
     bars, pair, band, stop = (0.0, 0), (0.0, 0), 0.0, (0.0, 0, 0.0)
+    part = (0.0, 0)
     for tilt in MOUTH_TILTS:
         i = np.clip(np.arange(t)[:, None] + np.round(tilt * (c - w / 2)).astype(int), 0, t - 1)
         g = f[i, c[None, :]]
         lum = g @ np.array([0.30, 0.59, 0.11])
-        bars = max(bars, _bars(lum[:rows]))
+        whole, some = _bars(lum[:rows])
+        bars, part = max(bars, whole), max(part, some)
         pair = max(pair, _pair(lum[:rows]))
         band = max(band, _band(g[:rows]))
         s, row = _stop_bar(lum)
@@ -838,8 +842,8 @@ def read_mouth(px: np.ndarray, rows: int = 210) -> Mouth:
     scores = (bars[0], pair[0], band, stop[0])
     out = Mouth(scores=scores, stop=stop[1] * COL_M if stop[0] > STOP_MIN else None)
     out.stop_lean = float(stop[2]) if out.stop is not None else 0.0
-    if bars[0] > BARS_MIN:
-        row, out.lean = _lean(f, bars[1], "ladder")
+    if bars[0] > BARS_MIN or part[0] > BARS_PART:  # (a car or a tree hides the rest)
+        row, out.lean = _lean(f, bars[1] if bars[0] > BARS_MIN else part[1], "ladder")
         out.kind, out.at = "ladder", row * COL_M
         return out
     kind, at, _ = read_crosswalk(px[:rows])
@@ -899,17 +903,18 @@ def _lean(f: np.ndarray, row: int, kind: str) -> tuple[float, float]:
     return a[1:] if a[0] > LEAN_BETTER * max(b[0], 1e-6) else (b[1], 0.0)
 
 
-def _bars(lum: np.ndarray) -> tuple[float, int]:
+def _bars(lum: np.ndarray) -> tuple[tuple[float, int], tuple[float, int]]:
     """(strength, row) of bars across the road that go on over 2.6 m along it, leaning or not:
-    the teeth of a bike box are shorter, a car is no regular pattern."""
+    the teeth of a bike box are shorter, a car is no regular pattern. And the same of the
+    clearest quarter of the road's width, for bars at the distance they are usually painted at."""
     t, w = lum.shape
     half = int(np.clip(w // 3, 30, 60))
     if w <= half or t < 30:
-        return 0.0, 0
+        return (0.0, 0), (0.0, 0)
     flat = lum - uniform_filter1d(lum, 21, axis=1, mode="nearest")
     band = np.clip(uniform_filter1d(flat, 8, axis=0, mode="nearest"), -0.12, 0.12)
     x = np.arange(w) * COL_M
-    best = (0.0, 0)
+    best = part = (0.0, 0)
     for p in BAR_PERIODS_M:
         wave = band * np.exp(-2j * np.pi * x / p)[None, :]
         cum = np.concatenate([np.zeros((t, 1)), np.cumsum(wave, axis=1)], axis=1)
@@ -918,10 +923,14 @@ def _bars(lum: np.ndarray) -> tuple[float, int]:
         one, two = third[1] * np.conj(third[0]), third[2] * np.conj(third[1])
         steady = ((np.abs(np.angle(one)) < 1.9) & (np.abs(np.angle(two)) < 1.9)
                   & (np.abs(np.angle(two * np.conj(one))) < 0.9))  # fmt: skip
-        v = np.median(np.where(steady, np.abs(third).min(axis=0), 0.0), axis=1)
-        i = int(np.argmax(v))
-        best = max(best, (float(v[i]), i + 9))
-    return best
+        v = np.where(steady, np.abs(third).min(axis=0), 0.0)
+        half_of, quarter = np.quantile(v, (0.5, 0.75), axis=1)
+        i = int(np.argmax(half_of))
+        k = int(np.argmax(np.where(half_of > BARS_HALF, quarter, 0.0)))
+        best = max(best, (float(half_of[i]), i + 9))
+        if BARS_PART_M[0] < p < BARS_PART_M[1] and half_of[k] > BARS_HALF:
+            part = max(part, (float(quarter[k]), k + 9))
+    return best, part
 
 
 def _pair(lum: np.ndarray) -> tuple[float, int]:

@@ -406,6 +406,23 @@ def test_crosswalk_bars_and_lines():
     assert read_crosswalk(_mouth(lambda px, t, a: None))[0] is None
 
 
+def test_worn_bars_half_under_a_car_are_a_crosswalk_and_two_bicycle_signs_are_none():
+    from driftmaps.geometry.photo_road import read_mouth
+
+    worn = np.array(ASPHALT, float) + 0.32 * (np.array(WHITE, float) - ASPHALT)
+
+    def bars(px, t, a):
+        px[np.ix_((t > 5) & (t < 8), (a % 1.2) < 0.6)] = worn
+        px[np.ix_((t > 4) & (t < 9), a > 6.8)] = ASPHALT  # (a car and its shadow)
+
+    def signs(px, t, a):  # 1.9 m apart, as wide as they are far from one another
+        px[np.ix_((t > 13) & (t < 16.5), (a % 1.9) < 0.95)] = 0.9 * worn + 0.1 * np.array(ASPHALT)
+
+    got = read_mouth(_mouth(bars))
+    assert got.kind == "ladder" and got.at == pytest.approx(6.5, abs=0.5)
+    assert read_mouth(_mouth(signs)).kind is None
+
+
 def test_stop_line_and_lane_lines_are_no_crosswalk():
     def approach(px, t, a):
         px[(t > 12) & (t < 12.5)] = WHITE

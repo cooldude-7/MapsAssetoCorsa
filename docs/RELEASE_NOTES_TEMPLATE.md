@@ -20,6 +20,8 @@ photo, instead of working them out from the map.
 - Corners, medians and islands have their real place, size and shape, also small islands between two lanes.
 - **Crosswalks come from the photo:** where they are, their angle, and their colour (brick and rainbow too). The same goes for
   stop lines. No more crosswalks where there are none, as long as the photo shows the spot.
+- **Stop-sign corners get their crosswalks too.** Most of them have two thin lines in front of the stop line, and the app left
+  those out.
 - Parking lots and plazas meet the street the way they really do.
 
 **Streets**
@@ -30,6 +32,7 @@ photo, instead of working them out from the map.
 - Small streets, turning circles and wide bends follow the scan as well.
 - On an A-to-B map the street beyond the start and the finish goes on where the real one does, instead of off across the grass.
 - No more thin blades of ground sticking up through the road beside driveways.
+- Fixed: a long map could run out of memory and stop close to the end.
 
 **Good to know**
 
