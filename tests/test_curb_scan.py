@@ -991,3 +991,32 @@ def test_a_clear_curb_near_the_maps_line_of_a_street_counts():
     now = built.union(more).difference(less)
     left = now.intersection(bite).difference(real.buffer(0.3)).area
     assert left < 1.0
+
+
+def test_a_round_island_is_whole_though_its_trees_hide_the_middle():
+    """Seen was a C: the ring round a spruce, open where its branches hang out over the curb."""
+    real = shapely.Point(0, 0).buffer(6.5)
+
+    def hidden(x, z):
+        return (np.hypot(x, z) < 4.3) | ((np.abs(x) < 1.5) & (z < 0) & (z > -8))
+
+    def ground(x, z):
+        return np.where(shapely.contains_xy(real, x, z), CURB, 0.0)
+
+    scan = curb_scan.CurbScan(Reader(ground, gone=hidden))
+    patch = scan.patch((0.0, 0.0), 20.0)
+    road = shapely.Point(0, 0).buffer(15.0)
+    found = curb_scan.standing(patch, road)[0]
+    (got,) = curb_scan.with_holes(patch, found, shapely.Polygon())
+    assert got.symmetric_difference(real).area < 0.15 * real.area
+    # The inspection misses what a C leaves out.
+    from driftmaps.mapcheck import photo_edge
+
+    (c,) = found
+    for built, missing in ((c, 1), (got, 0)):
+        net = SimpleNamespace(polygons={"islands": built})
+        assert len(photo_edge.islands_off(net, road, patch, (0.0, 0.0), 14.0)[0]) == missing
+    # Ground hidden beside a long median is a parked car's, and stays road.
+    median = shapely.Polygon([(-9, -1), (9, -1), (9, 1), (-9, 1)])
+    (same,) = curb_scan.with_holes(patch, [median], shapely.Polygon())
+    assert same.area < 1.3 * median.area

@@ -47,6 +47,7 @@ NEAR_M, FAR_M = 0.12, 0.5  # the ground is compared this far on either side of a
 CAR_M2, CAR_FOOT_M = 2.0, 0.45  # a hole in the ground as big as a car, and what is round it
 HOLE_M2, HOLE_BESIDE_M = (0.15, 15.0), 0.6  # a hole on an island, and how near it is to it
 HOLE_ROUNDS, HOLE_NEXT_M = 3, 1.2  # ... and how near one in line with a long island
+HOLE_ROUND_M2, ROUND_IN, ROUND = 120.0, 0.8, 0.8  # the trees in the middle of a round island
 HOLE_WIDE_M, HOLE_IN = 1.2, 0.6  # narrower than any car; or with so much of it in a median
 # An island's end that slopes down: so much longer than wide, up to so far, and over the lanes.
 IN_LINE = 0.97  # the cosine between two directions that are the same
@@ -434,22 +435,37 @@ def _in_one(islands: list[shapely.Polygon]) -> list[shapely.Polygon]:
     return out
 
 
+def roundness(p: shapely.Polygon) -> float:
+    """1 for a circle, 0.79 for a square, next to nothing for a median."""
+    return 4.0 * np.pi * p.area / max(p.length, 1e-9) ** 2
+
+
 def with_holes(
     patch: Patch, islands: list[shapely.Polygon], medians: shapely.Geometry
 ) -> list[shapely.Polygon]:
     """The `islands` with the holes that the scan has in them and at their ends: a signal's foot
-    or a sign on the nose. Such a hole is thinner than a car, or lies in one of the `medians`."""
+    or a sign on the nose. Such a hole is thinner than a car, or lies in one of the `medians`, or
+    a round island goes round it: the trees in its middle."""
     if not islands:
         return islands
     runs, _ = label(~np.isfinite(patch.height))
     x, z = patch.cells()
-    holes = []
+    holes, islands = [], list(islands)
+    hulls = [q.convex_hull for q in islands]
+    for q in hulls:
+        shapely.prepare(q)
     for j, box in enumerate(find_objects(runs), start=1):
         mask = runs[box] == j
         if HOLE_M2[0] < mask.sum() * CELL_M**2 < HOLE_M2[1]:
             at = np.stack([x[box][mask], z[box][mask]], axis=1)
             at = shapely.box(*(at - CELL_M / 2).T, *(at + CELL_M / 2).T)
             holes.append(shapely.union_all(at))
+        elif mask.sum() * CELL_M**2 < HOLE_ROUND_M2:
+            at = np.stack([x[box][mask], z[box][mask]], axis=1)
+            for k, hull in enumerate(hulls):  # (round it, all that can be seen stands)
+                if (shapely.contains_xy(hull, at).mean() > ROUND_IN and roundness(hull) > ROUND
+                        and islands[k].area > 0.3 * hull.area):  # fmt: skip
+                    islands[k] = tidy(hull)
     out, grown = list(islands), set()
     for _ in range(HOLE_ROUNDS):  # (behind one post on a nose stands the next)
         tree = shapely.STRtree(out)

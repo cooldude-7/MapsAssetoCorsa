@@ -19,7 +19,7 @@ import shapely.ops
 from scipy.ndimage import binary_closing
 
 from driftmaps.geometry.corner_fix import bends_more
-from driftmaps.geometry.curb_scan import standing, with_noses
+from driftmaps.geometry.curb_scan import standing, with_holes, with_noses
 from driftmaps.geometry.intersections import SIGNED
 from driftmaps.geometry.median_sides import openings
 from driftmaps.geometry.outline_photo import (
@@ -272,7 +272,8 @@ def islands_off(net, whole, scan, centre, reach_m: float) -> tuple[list, list]:
     disc = shapely.Point(centre).buffer(reach_m)
     area = shapely.Point(centre).buffer(reach_m + 12.0)
     road = _solid(whole.intersection(area))
-    found = with_noses(scan, standing(scan, road, area)[0], road)
+    found = with_holes(scan, standing(scan, road, area)[0], shapely.Polygon())
+    found = with_noses(scan, found, road)
     built = net.polygons.get("islands")
     mine = [] if built is None else [
         p for p in shapely.get_parts(built.intersection(area)) if p.geom_type == "Polygon"

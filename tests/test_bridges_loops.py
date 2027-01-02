@@ -71,15 +71,16 @@ def test_the_lawn_inside_a_small_loop_is_no_missing_island():
             return np.zeros(np.shape(at)[:-1])
 
     net = SimpleNamespace(polygons={"islands": None})
-    found = photo_edge.standing, photo_edge.with_noses
+    found = photo_edge.standing, photo_edge.with_noses, photo_edge.with_holes
     try:
         photo_edge.standing = lambda scan, road, area: ([lawn.buffer(-1)], [])
         photo_edge.with_noses = lambda scan, got, road: got
+        photo_edge.with_holes = lambda scan, got, medians: got
         assert photo_edge.islands_off(net, loop, Scan(), (0, 0), 30.0) == ([], [])
         paved = loop.union(lawn)
         assert len(photo_edge.islands_off(net, paved, Scan(), (0, 0), 30.0)[0]) == 1
     finally:
-        photo_edge.standing, photo_edge.with_noses = found
+        photo_edge.standing, photo_edge.with_noses, photo_edge.with_holes = found
 
 
 def test_a_medians_end_just_beyond_the_intersection_is_as_the_scan_has_it():

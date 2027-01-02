@@ -3685,7 +3685,8 @@ def _loops_apart(islands, stand, paved, curbs) -> list[tuple[shapely.Geometry, l
             continue
         disc = shapely.Point(mid).buffer(half)
         road = _union([isl, *paved[shapely.intersects(paved, disc)]]).buffer(0.1).buffer(-0.1)
-        out.append((disc, curb_scan.standing(patch, road, disc)[0]))
+        found = curb_scan.standing(patch, road, disc)[0]
+        out.append((disc, curb_scan.with_holes(patch, found, isl)))
     return out
 
 
