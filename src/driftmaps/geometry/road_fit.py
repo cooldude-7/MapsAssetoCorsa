@@ -1708,6 +1708,7 @@ def bike_sides(tags, along) -> np.ndarray:
 
 BIKE_ALIKE_M, BIKE_ALONG_M, BIKE_CURBS, BIKE_PAVED_M = 0.4, 120.0, 20, 1.8
 BIKE_PALE, BIKE_LINE_M = 0.15, 80.0
+BIKE_STEADY_M, BIKE_STEADY = 30.0, 0.7
 BIKE_WIDE_M = 1.3, 3.0  # what it may measure, from the middle of the edge line to the curb
 
 
@@ -1756,6 +1757,14 @@ def _bike_sides(read: RoadRead, s, bikes, curbed) -> None:
             near = known[np.abs(read.s[known] - read.s[k]) < BIKE_ALONG_M]
             if len(near) >= BIKE_CURBS:
                 wide[k] = np.median(room[near])
+        # A curb seen all along at one distance from the line is the road's, however near.
+        steady = np.zeros(len(v), bool)
+        for k in np.flatnonzero(pale):
+            near = pale & (np.abs(read.s - read.s[k]) < BIKE_STEADY_M)
+            if curb[near].mean() > BIKE_STEADY:
+                mid = np.median(room[near & curb])
+                steady[k] = np.mean(np.abs(room[near] - mid) < BIKE_ALIKE_M) > BIKE_STEADY
+        pale &= ~steady
         odd = pale & ~(np.abs(room - wide) < BIKE_ALIKE_M)
         setattr(read, side, np.where(odd, line + wide + back, edge))
         setattr(read, f"curb_{side}", curb | odd)
