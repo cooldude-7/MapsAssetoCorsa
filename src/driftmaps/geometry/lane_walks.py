@@ -153,6 +153,11 @@ def lane_past(
     return line[np.concatenate([[True], step > 0.05])], float(np.median(gap[run])) / 2.0
 
 
+def painted_at(xs: Sequence[Intersection], p: np.ndarray) -> bool:
+    """Whether a mapped crosswalk at `p` is one of the `lane_walks` of the intersections."""
+    return any(np.hypot(*(np.asarray(a.origin) - p)) < SAME_M for x in xs for a in x.lane_walks)
+
+
 def none_there(p: np.ndarray, way: np.ndarray, half: float, pixels) -> bool:
     """Whether the photo shows bare asphalt where the map has a crosswalk, at `p` on a road that
     runs along `way`, `half` as wide as it."""

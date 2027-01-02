@@ -1949,10 +1949,6 @@ def build_network(
     slits = _union([slits, _thin_holes(_union([paved_raw, slits]), islands_all,
                                        asphalt_q[~hidden_seg], route_cut)])  # fmt: skip
     box_fill, paved_raw = _union([box_fill, slits]), _union([paved_raw, slits])
-    if curbs is not None:
-        paved_raw, route_cut = _no_threads(
-            paved_raw, asphalt_q[~hidden_seg], route_cut, islands_all
-        )
     cover = _union([paved_raw, islands_all])
     if not route_cut.is_empty:  # (over the edge: the route's own curb ends there)
         cover = _union([cover, route_cut.buffer(0.3)])
@@ -2025,6 +2021,12 @@ def build_network(
     # (the corners' curves come with a point every few millimetres, which every later step and
     # the meshes would carry along; the strips of `_seam_strips` lie under what is left open)
     paved_all = only_areas(shapely.make_valid(paved_all.simplify(OUTLINE_M)))
+    if curbs is not None:
+        paved_all, route_cut = _no_threads(
+            paved_all, asphalt_q[~hidden_seg], route_cut, islands_all
+        )
+        if not route_cut.is_empty:
+            net.route_cut = route_cut
     unpaved = _union([c for c, sr in zip(carriage, sides, strict=True) if not sr.paved])
     paved_hard = _union(
         [
@@ -2829,15 +2831,22 @@ def _slits(
     return _union(out)
 
 
+SPECK_M2, SPECK_GAP_M = 1.0, 0.003  # road that small on its own is none
+
+
 def _no_threads(
     paved: shapely.Geometry, route_quads: np.ndarray, cut: shapely.Geometry,
     islands: shapely.Geometry,
 ) -> tuple[shapely.Geometry, shapely.Geometry]:  # fmt: skip
     """`paved` and the route's `cut` without the threads of road beside a curb
-    (`edge_swings.threads`), whichever of the pieces they are left of."""
+    (`edge_swings.threads`) and the specks in a sidewalk, whichever of the pieces they are left
+    of: each would get a curb and a gutter of its own."""
     route = _union(list(route_quads))
-    thin = edge_swings.threads(_union([paved, islands, route.difference(cut)]))
-    thin = thin.difference(islands)
+    # (a hair wider: pieces that only touch are one road)
+    whole = _union([paved, islands, route.difference(cut)]).buffer(SPECK_GAP_M)
+    specks = [p for p in shapely.get_parts(whole) if p.area < SPECK_M2]
+    thin = edge_swings.threads(whole.buffer(-SPECK_GAP_M))
+    thin = _union([thin, *specks]).difference(islands)
     if thin.is_empty:
         return paved, cut
     over = route.intersection(thin)

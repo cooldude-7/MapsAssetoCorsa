@@ -240,7 +240,7 @@ def area_furniture(
         m = r.model
         pl = fur._Planner(m, projection, r, (float(m.s[0]), float(m.s[-1])), ground, r.way_id,
                           options, coverage, r.lanes, r.urban, town_at)  # fmt: skip
-        pl.crossings_used = crossings
+        pl.crossings_used, pl.intersections = crossings, net.intersections
         pl.photo = net.photo_pixels  # (a mapped crosswalk has to be there)
         pl.add_mapillary(mly.get(k, []))
         if decided:

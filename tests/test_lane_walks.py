@@ -71,3 +71,29 @@ def test_a_mapped_crosswalk_that_the_photo_does_not_have():
     assert lane_walks.none_there(np.zeros(2), way, 4.0, asphalt)
     assert not lane_walks.none_there(np.zeros(2), way, 4.0, painted)
     assert not lane_walks.none_there(np.zeros(2), way, 4.0, lambda q: np.full((len(q), 4), np.nan))
+
+
+def test_a_mapped_crosswalk_is_not_painted_over_the_one_from_the_photo():
+    """The map had it 2 m beside the rainbow on the turn lane: white bars lay across that."""
+    from driftmaps.geo.project import LocalProjection
+    from driftmaps.geo.street_features import OsmNode, StreetFeatures
+    from driftmaps.geometry import furniture as fu
+
+    proj = LocalProjection(43.44, -79.82)
+    lon, lat = proj.from_xy(np.array([100.0, 0.0]))
+    node = OsmNode(5, lon, lat, {"highway": "crossing", "crossing": "marked"})
+    frame = SimpleNamespace(
+        project=lambda q: (q[:, 0], q[:, 1], np.ones(len(q), bool)), half=lambda s: 3.5,
+        point=lambda s, off: np.array([s, off]),
+        at=lambda s: (None, np.array([1.0, 0.0]), np.array([0.0, 1.0])),
+    )  # fmt: skip
+
+    def painted(walk):
+        x = signal([SimpleNamespace(origin=np.array(walk))])
+        pl = SimpleNamespace(proj=proj, frame=frame, crossings_used=set(), photo=None, items=[],
+                             markings=[], plan=fu.FurniturePlan(), intersections=[x])  # fmt: skip
+        fu._Planner.add_osm(pl, StreetFeatures(nodes=(node,)))
+        return [mk.kind for mk in pl.markings]
+
+    assert painted([102.0, 0.5]) == []
+    assert painted([140.0, 0.5]) == ["zebra"]  # that one is another crosswalk
