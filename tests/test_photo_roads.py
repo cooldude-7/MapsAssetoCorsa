@@ -988,6 +988,23 @@ def test_the_bike_lane_of_the_map_is_no_bare_ground(left):
         assert np.allclose(read.left, wide, atol=0.02)
 
 
+@pytest.mark.parametrize("even", [True, False])
+def test_a_curb_scanned_all_along_is_the_edge_beside_a_bike_lane_too(even):
+    """A curb right behind the edge line, at one distance all along: the pale strip behind it is
+    no lane, and the road ends at the curb. Readings here and there are no such curb."""
+    from driftmaps.geometry.road_fit import _bike_sides
+
+    s = np.arange(ROWS) * 0.5
+    none = np.zeros(ROWS, bool)
+    curb = np.ones(ROWS, bool) if even else s % 5.0 < 1.0
+    read = RoadRead(s, np.full(ROWS, 4.2), np.full(ROWS, 6.2), ~none,
+                    tracks=[line(0.0, colour="yellow"), line(3.62)], curb_left=curb)  # fmt: skip
+    read.verge_left = np.full(ROWS, 3.2)
+    _bike_sides(read, s, np.ones((ROWS, 2), bool), none)
+    assert np.allclose(read.left, 4.2 if even else 5.42, atol=0.35)
+    assert (np.ptp(read.left) < 0.01) and (read.left[0] < 4.3) == even
+
+
 def test_a_paler_lane_is_no_bare_ground():
     """Six metres from the yellow line the ground gets paler. With a lane line beyond, that is
     another lane (as worn lanes beside a fresh one are), else the bare ground beside the road."""

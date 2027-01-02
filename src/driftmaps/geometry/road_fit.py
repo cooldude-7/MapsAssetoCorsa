@@ -1708,7 +1708,7 @@ def bike_sides(tags, along) -> np.ndarray:
 
 BIKE_ALIKE_M, BIKE_ALONG_M, BIKE_CURBS, BIKE_PAVED_M = 0.4, 120.0, 20, 1.8
 BIKE_PALE, BIKE_LINE_M = 0.15, 80.0
-BIKE_STEADY_M, BIKE_STEADY = 30.0, 0.7
+BIKE_STEADY_M, BIKE_STEADY = 0.25, 0.5  # a curb so evenly, along so much of it, is the road's
 BIKE_WIDE_M = 1.3, 3.0  # what it may measure, from the middle of the edge line to the curb
 
 
@@ -1731,6 +1731,8 @@ def _bike_sides(read: RoadRead, s, bikes, curbed) -> None:
         if v is None:
             continue
         pale = np.isfinite(v) & read.bikes[:, i]
+        if _steady_curb(getattr(read, side) - v, getattr(read, f"curb_{side}"), pale):
+            continue  # (the pale strip is the gutter, or lies behind the curb)
         setattr(read, f"verge_{side}", np.where(pale, np.nan, v))
         if not pale.any():
             continue
@@ -1757,14 +1759,6 @@ def _bike_sides(read: RoadRead, s, bikes, curbed) -> None:
             near = known[np.abs(read.s[known] - read.s[k]) < BIKE_ALONG_M]
             if len(near) >= BIKE_CURBS:
                 wide[k] = np.median(room[near])
-        # A curb seen all along at one distance from the line is the road's, however near.
-        steady = np.zeros(len(v), bool)
-        for k in np.flatnonzero(pale):
-            near = pale & (np.abs(read.s - read.s[k]) < BIKE_STEADY_M)
-            if curb[near].mean() > BIKE_STEADY:
-                mid = np.median(room[near & curb])
-                steady[k] = np.mean(np.abs(room[near] - mid) < BIKE_ALIKE_M) > BIKE_STEADY
-        pale &= ~steady
         odd = pale & ~(np.abs(room - wide) < BIKE_ALIKE_M)
         setattr(read, side, np.where(odd, line + wide + back, edge))
         setattr(read, f"curb_{side}", curb | odd)
@@ -1777,6 +1771,16 @@ def _bike_sides(read: RoadRead, s, bikes, curbed) -> None:
         setattr(read, f"lined_{side}", pale)
         if out is not None:
             setattr(read, f"outside_{side}", np.where(odd, 0.0, out))
+
+
+def _steady_curb(room: np.ndarray, curb: np.ndarray | None, pale: np.ndarray) -> bool:
+    """Whether along most of the `pale` ground a curb was scanned at one distance (`room`) from
+    where it begins."""
+    if curb is None or not (on := pale & curb & np.isfinite(room)).any():
+        return False
+    at = np.sort(room[on])
+    most = np.searchsorted(at, at + 2.0 * BIKE_STEADY_M, side="right") - np.arange(len(at))
+    return float(most.max()) > BIKE_STEADY * pale.sum()
 
 
 def _steady_beyond(gap: np.ndarray, bare: np.ndarray, s: np.ndarray) -> np.ndarray:
