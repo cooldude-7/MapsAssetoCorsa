@@ -15,7 +15,13 @@ from itertools import product
 
 import numpy as np
 import shapely
-from scipy.ndimage import binary_opening, maximum_filter1d, median_filter, uniform_filter1d
+from scipy.ndimage import (
+    binary_opening,
+    label,
+    maximum_filter1d,
+    median_filter,
+    uniform_filter1d,
+)
 
 from driftmaps.geometry import walk_ends
 from driftmaps.geometry.aerial_ground import leafiness
@@ -122,6 +128,8 @@ class Edge:
             off = np.where(np.isfinite(self.seen) | np.isnan(self.missed), off, self.missed)
         off = np.clip(np.abs(off) - WRONG_M[0], 0.0, WRONG_M[1])
         return float((off * self.near).sum()) * ALONG_M
+
+LANE_CURB_M = 1.3  # a clear curb may be so much nearer to the middle of the street
 
 
 def middles(streets, disc: shapely.Geometry) -> shapely.Geometry | None:
@@ -300,6 +308,7 @@ def read_edges(
             if there.sum() * ALONG_M < 8.0 and (sure > 0.0).sum() * ALONG_M < 8.0:
                 continue
             step = across[path] - (behind_m - CURB_TOP_M)
+            clear_curb = curb[near].max(axis=1) > FIRM
             firm = _firm(scan, asphalt, p, normal, curb, across, step, curb[near].max(axis=1))
             there &= firm | ~_grass_before(scan, sample, asphalt, p, normal, step, wide=True)
             grassy = _grassy(scan, sample, asphalt, p, normal) & ~firm
@@ -344,6 +353,11 @@ def read_edges(
             to = p + normal * np.minimum(np.nan_to_num(seen), 0.0)[:, None]
             on = shapely.contains_xy(lanes, *to.T) & ~shut & ~lost
             on &= ~binary_opening(on, np.ones(int(LANE_LONG_M / ALONG_M), bool))
+            if scan is not None and on.any():  # (the map's line cuts the corner)
+                beside = on & there & clear_curb
+                beside[beside] = ~shapely.contains_xy(lanes.buffer(-LANE_CURB_M), *to[beside].T)
+                runs, many = label(on)
+                on &= np.bincount(runs, beside, many + 1)[runs] < 0.5 * np.bincount(runs)[runs]
             seen[on] = np.nan
             want = np.where(on, np.nan_to_num(home), want)
             sure = np.where(on, np.isfinite(home).astype(float), sure)

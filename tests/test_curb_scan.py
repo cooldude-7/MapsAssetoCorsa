@@ -953,3 +953,26 @@ def test_no_round_of_the_fit_takes_the_edge_off_a_real_curb():
 
     assert fitted(None).symmetric_difference(road).area > 5.0
     assert fitted(patch).symmetric_difference(road).area < 0.5
+
+
+def test_a_clear_curb_near_the_maps_line_of_a_street_counts():
+    """A one-way street's line in the map cuts the corner, 1.5 m from the real curb, and the
+    corner was built round that line: the curb was "in the middle of a street", and left alone."""
+    from driftmaps.geometry import outline_photo
+
+    real = shapely.box(-60, -4, 60, 4).union(shapely.box(-4, -4, 4, 60))
+    real = real.buffer(6.0).buffer(-6.0).intersection(shapely.box(-50, -50, 50, 50))
+    bite = real.buffer(13.0).buffer(-13.0).intersection(shapely.box(0, 0, 30, 30))
+    built = real.union(bite)  # wider by 3 m of lawn
+    shapely.prepare(real)
+    ground = lambda x, z: 0.01 * x + CURB * ~shapely.contains_xy(real, x, z)  # noqa: E731
+    patch = curb_scan.CurbScan(Reader(ground, lambda x, z: 0 * x + DARK)).patch((0.0, 0.0), 45.0)
+    disc = shapely.Point(0, 0).buffer(50.0)
+    line = np.array([[0.0, 40.0], [0.0, 13.0], [4.4, 4.4], [13.0, 0.0], [40.0, 0.0]])
+    lanes = outline_photo.middles([(line, np.full(5, 3.5))], disc)
+    read = partial(read_edges, None, centre=(0, 0), behind_m=0.52, full_m=24.0, none_m=36.0,
+                   scan=patch, first=built, lanes=lanes)  # fmt: skip
+    more, less = _until_it_fits(built, read(built), disc, read, outline_photo.TIMES, (), patch)
+    now = built.union(more).difference(less)
+    left = now.intersection(bite).difference(real.buffer(0.3)).area
+    assert left < 1.0
