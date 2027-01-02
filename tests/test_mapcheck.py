@@ -307,6 +307,23 @@ def test_a_stop_line_behind_a_slanted_crosswalk_is_seen(corner):
             assert 0.4 < r["bar"] - r["ends"] < 1.0
 
 
+@pytest.mark.parametrize("slant", [0.7, -0.7])
+def test_a_crosswalk_far_off_square_is_found_along_its_slant(corner, slant):
+    """Two lines and their stop line 35 degrees off square, where a street comes in at an angle."""
+    net, arm = corner
+    (leg,) = arm.legs
+    n = np.array([-arm.axis[1], arm.axis[0]])
+    h, lines = leg.half(arm.stop_t), []
+    for t0, t1 in ((4.0, 4.2), (6.8, 7.0), (7.8, 8.2)):
+        q = [arm.origin + arm.axis * (arm.clear_t + t + slant * b) + n * b
+             for t, b in ((t0, -h), (t0, h), (t1, h), (t1, -h))]  # fmt: skip
+        lines.append(np.array([(x, 0.01, z) for x, z in q])[[[0, 1, 2], [0, 2, 3]]])
+    paint = _at_corner(net, [], np.concatenate(lines)).locator(intersections.WHITE, up_only=False)
+    assert intersections.measure(leg, paint, arm.clear_t)["crosswalk"] is None
+    r = intersections.measure(leg, paint, arm.clear_t, lean=0.68)
+    assert r["crosswalk"] is not None and r["bar"] is not None
+
+
 def test_a_stop_line_beside_a_built_out_corner_is_seen(corner):
     """It may end before the road of the model does, as long as no lane is left beside it."""
     net, arm = corner

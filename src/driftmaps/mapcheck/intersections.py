@@ -163,29 +163,38 @@ def _crosswalk(ds, full, clear):
     return None
 
 
-def measure(leg, paint, clear, reach=REACH, islands=None, road=None):
+def measure(leg, paint, clear, reach=REACH, islands=None, road=None, lean=0.0):
     """What is painted on one leg: {"bar": d or None, "crosswalk": (d0, d1) or None,
     "skew": degrees off square of the paint, "middle": the
     crosswalk's (XZ, direction)}. Paint up to 26 degrees off square to the leg
     counts (a crosswalk is square to the road as a whole, not to a carriageway's bend); where
-    the route turns, to the straight street past the bend."""
+    the route turns, to the straight street past the bend. `lean`: how slanted the photo shows
+    the paint (a tangent): one that lies more aslant than that counts there."""
+    skews = _skews(lean)
     out = {"bar": None, "crosswalk": None, "skew": 0.0}
     if min(reach, leg.length) <= STEP:
         return out
-    out = _read(leg, _probe(leg, paint, reach=reach, islands=islands, road=road), clear)
+    out = _read(leg, _probe(leg, paint, reach=reach, islands=islands, road=road), clear, skews)
     if (leg.kind == "side" and not leg.oneway
             or out["crosswalk"] and (out["bar"] or not leg.approach)):  # fmt: skip
         return out
     for far in (clear + 6.0, clear + 14.0):
-        more = _read(leg, _probe(leg, paint, far, reach, islands, road), clear)
+        more = _read(leg, _probe(leg, paint, far, reach, islands, road), clear, skews)
         if bool(more["crosswalk"]) + bool(more["bar"]) > bool(out["crosswalk"]) + bool(out["bar"]):
             out = more
     return out
 
 
-def _read(leg, lattice, clear):
+def _skews(lean: float) -> list[float]:
+    if abs(lean) <= abs(SKEWS[-1]):
+        return SKEWS
+    beside = np.array([0.0, -0.035, 0.035, -0.07, 0.07])
+    return [*SKEWS, *(lean + beside), *(-lean - beside)]  # (the leg may run the other way)
+
+
+def _read(leg, lattice, clear, skews):
     out = {"bar": None, "crosswalk": None, "skew": 0.0}
-    for skew in SKEWS:
+    for skew in skews:
         ds, _, full = _shares(lattice, skew)
         cw = _crosswalk(ds, full, clear)
         if cw is not None:
@@ -195,7 +204,7 @@ def _read(leg, lattice, clear):
             break
     if not leg.approach:
         return out
-    for skew in SKEWS:
+    for skew in skews:
         ds, arrive, full = _shares(lattice, skew)
         # The crosswalk as it lies along this line: looked at square, a slanted one is so deep
         # that it reaches over its stop line.
@@ -314,15 +323,17 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
                or _node(it.ref) is None and own((it.position[0], it.position[2]), number)]
         for k, arm in enumerate(x.arms):
             legs = []
+            lean = float(arm.lean[0]) if arm.photo == "seen" else 0.0
             yellow = arm.stop_colour == "yellow"  # (at the exit of a lot)
             lines = ctx.locator(ANY_PAINT, up_only=False) if yellow else paint
             for lg in arm.legs:
                 clear = _clear(lg, crossed[k], gap)
                 reach = _until_next(lg, x.nodes, others)
-                r = measure(lg, lines, clear, min(REACH, reach), islands, road)
+                r = measure(lg, lines, clear, min(REACH, reach), islands, road, lean)
                 if r["crosswalk"] is None and arm.photo == "seen":
                     paved = ctx.locator(PAVED, up_only=False)
-                    whole = measure(lg, paved, clear, min(REACH, reach), islands, road)
+                    whole = measure(lg, paved, clear, min(REACH, reach), islands, road,
+                                    lean)
                     r.update({k: whole[k] for k in ("crosswalk", "middle") if k in whole})
                 beside = []
                 if lg.approach:
