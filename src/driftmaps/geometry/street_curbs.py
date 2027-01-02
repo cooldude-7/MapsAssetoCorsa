@@ -70,6 +70,7 @@ PALE, PALE_M, PALE_RUN_M = (0.06, 0.16), (1.2, 6.5), 6.0  # concrete level with 
 # much brighter, so far from the line, at least so long
 PALE_WIDE_M, PALE_FLAT = 0.3, 0.05  # ... and so wide; the asphalt before it is that even
 PALE_WALK, PALE_WALK_M = 1.15, 1.1  # a walk's concrete, as bright; a gutter is narrower
+PALE_WALK_MOST_M = 3.0  # ... and no walk so wide: cars park on that (walks: 1.2-2.4 m)
 PALE_ON = 0.4  # a painted line has asphalt behind it for more than the rest of its length
 FACE_M = 0.33  # gutter, between the asphalt and the curb's face
 
@@ -286,9 +287,11 @@ def _or_lawn(curb: np.ndarray, lawn: np.ndarray) -> np.ndarray:
 
 def _or_pale(edge: np.ndarray, pale: np.ndarray, concrete: np.ndarray) -> np.ndarray:
     """The level concrete (`read_pale`) where a side has no other `edge` for `PALE_RUN_M`, or one
-    only behind it: a walk level with the asphalt, and what rises at its far side."""
+    only behind it: a walk level with the asphalt, and what rises at its far side. (Concrete
+    wider than any walk before a curb is a parking lane, and the curb the street's.)"""
     with np.errstate(invalid="ignore"):
-        gap = np.isfinite(pale) & (np.isnan(edge) | (concrete & (edge > pale + PALE_WALK_M)))
+        walk = (edge > pale + PALE_WALK_M) & (edge < pale + PALE_WALK_MOST_M)
+        gap = np.isfinite(pale) & (np.isnan(edge) | (concrete & walk))
     gap = binary_opening(gap, np.ones(int(PALE_RUN_M / ROW_M), bool))
     return np.where(gap, pale + FACE_M, edge)
 
