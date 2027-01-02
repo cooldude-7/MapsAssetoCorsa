@@ -28,6 +28,8 @@ photo, instead of working them out from the map.
 - **One steady width** for a street, straight through its intersections. It only changes where both real edges do.
 - Streets that have no curb in real life no longer get one. They end at their grass or gravel, with their painted edge line.
 - Small streets, turning circles and wide bends follow the scan as well.
+- On an A-to-B map the street beyond the start and the finish goes on where the real one does, instead of off across the grass.
+- No more thin blades of ground sticking up through the road beside driveways.
 
 **Good to know**
 
