@@ -46,6 +46,7 @@ JOG_M, JOG_LONG_M, JOG_RUN_M = (1.0, 3.0), (2.0, 3.0, 4.5, 6.0, 8.0), 7.0
 JOG_STRAIGHT_M, JOG_ALONG, JOG_SEEN_M = 0.3, 0.985, 0.6
 END_LOOK_M, END_SURE = 1.8, 0.6
 HAIR_WIDE_M, HAIR_LONG_M = 0.5, 1.0
+THREAD_M, SLIT_M, THREAD_LONG_M = 0.05, 0.16, 0.2
 # A bend to and fro: degrees per half metre that are none, apart by so much they are two, the
 # least of each of the three, the straight between the first and the last of them, and how far
 # into these the edge is laid anew.
@@ -387,6 +388,27 @@ def hairs(road: shapely.Geometry) -> list[shapely.Polygon]:
     out = road.difference(road.buffer(-r).buffer(1.1 * r))
     return [p.buffer(0.01) for p in shapely.get_parts(out)
             if p.geom_type == "Polygon" and p.length > 2.0 * HAIR_LONG_M]  # fmt: skip
+
+
+def threads(road: shapely.Geometry) -> shapely.Geometry:
+    """What of the `road` is as thin as a thread: it lies beside an edge that was moved a few
+    centimetres, and would get a curb of its own."""
+    r = THREAD_M / 2.0
+    thick = road.buffer(-r, quad_segs=2).buffer(1.5 * r, quad_segs=2)
+    return _longer(road.difference(thick)).buffer(0.005, quad_segs=1)
+
+
+def slits(road: shapely.Geometry) -> shapely.Geometry:
+    """The cuts in the `road` and along its edges that are only some centimetres wide."""
+    r = SLIT_M / 2.0
+    shut = road.buffer(r, quad_segs=2).buffer(-r, quad_segs=2)
+    return _longer(shut.difference(road)).buffer(0.005, quad_segs=1)
+
+
+def _longer(thin: shapely.Geometry) -> shapely.Geometry:
+    parts = [p for p in shapely.get_parts(thin)
+             if p.geom_type == "Polygon" and p.length > 2.0 * THREAD_LONG_M]  # fmt: skip
+    return shapely.union_all(parts) if parts else shapely.Polygon()
 
 
 def kinks(road: shapely.Geometry, ends: np.ndarray | None = None) -> np.ndarray:

@@ -3180,7 +3180,7 @@ def _no_swings(
     ends = edge_swings.road_ends(model.centre[:, [0, 2]], sides, joints)
     stands, green = _union([p for p, _ in medians]), edge_swings.ndvi(net.photo_pixels)
 
-    def road(near: shapely.Geometry | None = None) -> shapely.Geometry:
+    def road(near: shapely.Geometry | None = None, shut_m: float = 0.1) -> shapely.Geometry:
         """All of it, or what lies round one place: that is asked for again and again."""
         parts = [g for g, r in zip(carriage, sides, strict=True) if r.paved]
         parts += [j.fillets for j in corners]
@@ -3191,7 +3191,8 @@ def _no_swings(
             quads = quads[shapely.intersects(quads, box)]
             off, on = off.intersection(box), on.intersection(box)
         whole = _union([*parts, *quads]).difference(off)
-        return _union([whole, on]).buffer(0.1).buffer(-0.1)
+        whole = _union([whole, on])
+        return whole.buffer(shut_m).buffer(-shut_m) if shut_m else whole
 
     def lay(more, less) -> None:
         nonlocal cut
@@ -3230,6 +3231,9 @@ def _no_swings(
             break
         more, less = edge_swings.even_out(now, uneven)
         lay(more, less.difference(stands))
+    # What lies beside the moved edges: first the threads, which make slits of what is no road.
+    lay(none, edge_swings.threads(road(shut_m=0.0)).difference(stands))
+    lay(edge_swings.slits(road(shut_m=0.0)), none)
     return cut
 
 

@@ -207,3 +207,16 @@ def test_corners_tapers_and_what_stands_in_the_road_are_no_wobble():
     ends = np.array([[-100.0, 0.0], [100.0, 0.0]])
     assert es.wobbles(road, ends)
     assert not es.wobbles(road, ends, notch)
+
+
+def test_threads_beside_a_moved_edge_and_the_slits_they_leave_are_gone():
+    road = shapely.box(0.0, 0.0, 60.0, 8.0)
+    thread = shapely.box(10.0, 8.07, 28.0, 8.08)  # left beside the edge when it was moved
+    slit = shapely.box(30.0, 4.0, 45.0, 4.06)  # between two pieces that should meet
+    left = shapely.union_all([road.difference(slit), thread])
+    left = left.difference(es.threads(left))
+    left = shapely.union_all([left, es.slits(left)])
+    assert left.symmetric_difference(road).area < 0.02
+    assert len(shapely.get_parts(left)) == 1 and not list(left.interiors)
+    bay = road.difference(shapely.box(20.0, 7.0, 30.0, 8.0))  # a real step stays
+    assert es.threads(bay).is_empty and es.slits(bay).area < 0.01

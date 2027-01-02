@@ -46,8 +46,10 @@ POINTS_LEAST = 5.0  # per square metre, or a curb cannot be told
 NEAR_M, FAR_M = 0.12, 0.5  # the ground is compared this far on either side of a place
 CAR_M2, CAR_FOOT_M = 2.0, 0.45  # a hole in the ground as big as a car, and what is round it
 HOLE_M2, HOLE_BESIDE_M = (0.15, 15.0), 0.6  # a hole on an island, and how near it is to it
+HOLE_ROUNDS, HOLE_NEXT_M = 3, 1.2  # ... and how near one in line with a long island
 HOLE_WIDE_M, HOLE_IN = 1.2, 0.6  # narrower than any car; or with so much of it in a median
 # An island's end that slopes down: so much longer than wide, up to so far, and over the lanes.
+IN_LINE = 0.97  # the cosine between two directions that are the same
 NOSE_LONG, NOSE_MOST_M, NOSE_LEAST_M, NOSE_BLUR_M = 2.0, 6.0, 0.6, 0.3
 NOSE_UP_M, NOSE_PALE = 0.015, 0.04
 STEP_NONE_M, STEP_SURE_M = 0.035, 0.09
@@ -265,7 +267,7 @@ CUT_M = 0.9  # two islands end to end and nearer than this are one
 ISLAND_THIN_M = 0.5
 ISLAND_FOOT_M = 0.15  # the outline found is this far inside the curb's foot
 HULL_SHARE = 0.62
-ROUND_M = 0.5
+ROUND_M, ROUND_LEAST_M, ROUND_LOST_M = 0.5, 0.1, 0.5
 SIDES_LONG_M, SIDES_SMOOTH_M = 14.0, 12.0  # a median's sides are lines fitted over so much
 FREE_SHARE = 0.6  # as much of an island lies in the road; land goes on beside it
 LAND_M = 0.10
@@ -439,32 +441,60 @@ def with_holes(
     or a sign on the nose. Such a hole is thinner than a car, or lies in one of the `medians`."""
     if not islands:
         return islands
-    tree = shapely.STRtree(islands)
-    holes, _ = label(~np.isfinite(patch.height))
-    more: dict[int, list] = {}
+    runs, _ = label(~np.isfinite(patch.height))
     x, z = patch.cells()
-    for j, box in enumerate(find_objects(holes), start=1):
-        mask = holes[box] == j
-        area = mask.sum() * CELL_M**2
-        if not HOLE_M2[0] < area < HOLE_M2[1]:
-            continue
-        at = np.stack([x[box][mask], z[box][mask]], axis=1)
-        k = int(tree.nearest(shapely.Point(at.mean(axis=0))))
-        if not islands[k].dwithin(shapely.MultiPoint(at), HOLE_BESIDE_M):
-            continue
-        hole = shapely.union_all(shapely.box(*(at - CELL_M / 2).T, *(at + CELL_M / 2).T))
-        inside = hole.intersection(medians).area if not medians.is_empty else 0.0
-        if inside > HOLE_IN * area or area < HOLE_WIDE_M * _long(hole):
-            more.setdefault(k, []).append(hole)
-    out = []
-    for k, q in enumerate(islands):
-        if k in more:
+    holes = []
+    for j, box in enumerate(find_objects(runs), start=1):
+        mask = runs[box] == j
+        if HOLE_M2[0] < mask.sum() * CELL_M**2 < HOLE_M2[1]:
+            at = np.stack([x[box][mask], z[box][mask]], axis=1)
+            at = shapely.box(*(at - CELL_M / 2).T, *(at + CELL_M / 2).T)
+            holes.append(shapely.union_all(at))
+    out, grown = list(islands), set()
+    for _ in range(HOLE_ROUNDS):  # (behind one post on a nose stands the next)
+        tree = shapely.STRtree(out)
+        more: dict[int, list] = {}
+        rest = []
+        for hole in holes:
+            k = int(tree.nearest(hole.centroid))
+            inside = hole.intersection(medians).area if not medians.is_empty else 0.0
+            narrow = hole.area < HOLE_WIDE_M * _long(hole)
+            wide = _as_wide(hole, out[k])
+            if out[k].dwithin(hole, HOLE_BESIDE_M):
+                if narrow or inside > HOLE_IN * hole.area:
+                    more.setdefault(k, []).append(wide)
+            elif wide is not hole and out[k].dwithin(hole, HOLE_NEXT_M):
+                on = shapely.union_all([out[k], wide]).buffer(HOLE_NEXT_M).buffer(-HOLE_NEXT_M)
+                more.setdefault(k, []).append(on)
+            else:
+                rest.append(hole)
+        for k, found in more.items():
             size = HOLE_BESIDE_M
-            whole = shapely.union_all([q, *more[k]]).buffer(size).buffer(-size)
+            whole = shapely.union_all([out[k], *found]).buffer(size).buffer(-size)
             whole = max(shapely.get_parts(whole), key=lambda g: g.area)
-            q = tidy(shapely.Polygon(whole.exterior).buffer(-ISLAND_FOOT_M))
-        out.append(q)
-    return out
+            out[k] = shapely.Polygon(whole.exterior)
+            grown.add(k)
+        if not more or not rest:
+            break
+        holes = rest
+    return [tidy(p.buffer(-ISLAND_FOOT_M)) if k in grown else p for k, p in enumerate(out)]
+
+
+def _as_wide(hole: shapely.Geometry, island: shapely.Polygon) -> shapely.Geometry:
+    """A narrow `hole` in line with a long `island`, as wide as that: what hides a median from
+    the laser stands in the middle of it, and its curbs run on beside."""
+    along, long, _ = _axes(island)
+    wide = _width(island)
+    if long < NOSE_LONG * wide:
+        return hole
+    way, far, thin = _axes(hole)
+    at = np.asarray(hole.centroid.coords[0]) - np.asarray(island.centroid.coords[0])
+    aside = abs(float(at[0] * along[1] - at[1] * along[0]))
+    if far < NOSE_LONG * thin or abs(float(way @ along)) < IN_LINE or aside > wide:
+        return hole
+    middle = np.asarray(hole.centroid.coords[0])
+    ends = np.stack([middle - 0.5 * far * way, middle + 0.5 * far * way])
+    return hole.union(shapely.LineString(ends).buffer(0.5 * wide, cap_style="flat"))
 
 
 def with_noses(
@@ -510,9 +540,18 @@ def _nosed(patch: Patch, p: shapely.Polygon, road: shapely.Geometry) -> shapely.
     if len(parts) == 1:
         return p
     out = shapely.union_all(parts).buffer(0.2).buffer(-0.2)
-    size = min(ROUND_M, 0.45 * wide)
-    out = out.buffer(-size).buffer(size, quad_segs=6)
-    return shapely.Polygon(max(shapely.get_parts(out), key=lambda g: g.area).exterior)
+    return shapely.Polygon(_rounded(out, min(ROUND_M, 0.45 * wide)).exterior)
+
+
+def _rounded(p: shapely.Geometry, size: float) -> shapely.Polygon:
+    """The shape `p` with round corners of `size`, or smaller ones where it is too narrow for
+    them in places: all of it has to be there still."""
+    while True:
+        out = p.buffer(-size).buffer(size, quad_segs=6)
+        out = max(shapely.get_parts(out), key=lambda g: g.area, default=p)
+        if size < ROUND_LEAST_M or (not out.is_empty and _long(out) > _long(p) - ROUND_LOST_M):
+            return out if not out.is_empty else p
+        size *= 0.75
 
 
 def _axes(p: shapely.Geometry) -> tuple[np.ndarray, float, float]:
@@ -537,9 +576,7 @@ def tidy(island: shapely.Polygon) -> shapely.Polygon:
     hull = grown.convex_hull
     if grown.area < HULL_SHARE * hull.area:  # a long one in a bend
         hull = grown.buffer(1.5).buffer(-1.5).simplify(0.15)
-    size = min(ROUND_M, 0.45 * _width(hull))
-    out = hull.buffer(-size).buffer(size, quad_segs=6)
-    out = max(shapely.get_parts(out), key=lambda p: p.area, default=hull)
+    out = _rounded(hull, min(ROUND_M, 0.45 * _width(hull)))
     return shapely.Polygon(out.exterior).simplify(0.03) if not out.is_empty else hull
 
 
@@ -569,9 +606,7 @@ def _long_sides(p: shapely.Polygon) -> shapely.Polygon | None:
     side = [savgol_filter(median_filter(v, min(n, 9), mode="nearest"), n, 1) for v in lo_hi.T]
     ring = [mid + v[:, None] * across for v in side]
     out = shapely.Polygon(np.concatenate([ring[0], ring[1][::-1]])).buffer(0)
-    size = min(ROUND_M, 0.45 * _width(out))
-    out = max(shapely.get_parts(out.buffer(-size).buffer(size, quad_segs=6)),
-              key=lambda g: g.area, default=out)  # fmt: skip
+    out = _rounded(out, min(ROUND_M, 0.45 * _width(out)))
     return shapely.Polygon(out.exterior).simplify(0.03) if not out.is_empty else None
 
 

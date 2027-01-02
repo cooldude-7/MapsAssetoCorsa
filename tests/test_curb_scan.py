@@ -311,6 +311,24 @@ def test_a_hole_on_a_medians_nose_is_part_of_it_and_a_car_beside_it_is_not():
     assert curb_scan.with_holes(patch, [], median) == []
 
 
+def test_signs_in_a_row_on_a_narrow_median_do_not_shorten_it():
+    n = 260
+    patch = curb_scan.Patch(np.zeros(2), np.zeros((n, n)), np.ones((n, n)))
+    x, z = patch.cells()
+    for lo, hi in ((15.2, 17.6), (18.5, 20.0)):  # what stands on it, thinner than the median
+        patch.height[(abs(x - 15) < 0.25) & (z > lo) & (z < hi)] = np.nan
+    (got,) = curb_scan.with_holes(patch, [shapely.box(14.5, 3, 15.5, 15)], shapely.Polygon())
+    assert got.bounds[1] < 3.4 and got.bounds[3] > 19.6
+    end = got.intersection(shapely.box(0, 16, 30, 17))
+    assert 0.8 < end.area < 1.2
+
+
+def test_an_island_with_a_narrow_end_keeps_it():
+    wedge = shapely.Polygon([(0, 0), (10, 0.8), (10, 1.2), (0, 2)])
+    got = curb_scan.tidy(wedge)
+    assert got.bounds[2] > 9.5 and got.area > 0.9 * wedge.area
+
+
 def test_an_intersections_side_without_a_curb_ends_at_the_grass_not_at_the_wall_behind():
     """East: no curb, a verge, the sidewalk in it for a while, and a garden's bank behind. West:
     a curb behind a parking lane of new, brighter asphalt."""
