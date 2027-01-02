@@ -604,7 +604,9 @@ class AreaNetwork:
             out.append((piece, netmod._side_paint(piece, right_hand)))
         return out
 
-    def side_lines(self, sr: SideRoad, parts, carriage, others, side_cut, height, batch) -> None:
+    def side_lines(
+        self, sr: SideRoad, parts, carriage, others, side_cut, height, batch, mates=()
+    ) -> None:
         """`network._side_lines` for each of the `side_paint` pieces, tested only against what
         is near the street."""
         if not parts:
@@ -619,7 +621,7 @@ class AreaNetwork:
         local = [c if k in near else shapely.Polygon() for k, c in enumerate(carriage)]
         block = clip_box(others, *lo, *hi)
         for piece, plines in parts:
-            netmod._side_lines(piece, plines, local, block, side_cut, height, batch)
+            netmod._side_lines(piece, plines, local, block, side_cut, height, batch, mates)
 
 
 def _centre_line(tags: Mapping[str, str], oneway: int, m: RoadModel) -> bool:

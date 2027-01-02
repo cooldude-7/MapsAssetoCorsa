@@ -2238,19 +2238,20 @@ def build_network(
         stop_paint += _side_arrows(x, net.photo_arrows)
     if options.stop_bars:
         stop_paint += bay_paint
+    stopped = {n for x in net.intersections if x.kind in ("signal", "all_way") for n in x.nodes}
+    mates, passed = _straight_past(junctions, here, sides, stopped)
     others_for_lines = _union(
         [
             route_kept,
             route_sh_kept,
-            *(j.fillets for j in junctions),
+            *(j.fillets for j in junctions if j.node not in passed),
             islands_all,
             *(p.pavement for p in rb_parts),
         ]
     ).buffer(0.3)
     shapely.prepare(others_for_lines)
-    stopped = {n for x in net.intersections if x.kind in ("signal", "all_way") for n in x.nodes}
     for j in junctions:  # the through road's centre line carries on across the junction
-        if j.node in stopped:
+        if j.node in stopped or j.node in passed:
             continue
         legs = _legs(j, here)
         line, style = _crossing_line(
@@ -2274,13 +2275,16 @@ def build_network(
     # One surface for all of it: crosswalks and stop lines of two legs (a divided road's
     # carriageways, a turn lane) can overlap, and two coplanar copies flicker.
     raised_all = _union([p for p, _ in raised])
-    stop_paint = _union(stop_paint).difference(raised_all)  # nothing under a curbed median
+    # Nothing under a curbed median, nor past the curbs (they have moved since to the real ones).
+    on_road = _union([asphalt, *asphalt_q[~hidden_seg], *(p.pavement for p in rb_parts)])
+    on_road = _union([on_road.difference(route_cut), *bay_paint]).buffer(0.01)
+    stop_paint = _union(stop_paint).intersection(on_road).difference(raised_all)
     add("paint_white", stop_paint, lift=PAINT_LIFT_M + 0.004, tile=1.0)
-    stop_yellow = _union(stop_yellow).difference(raised_all)
+    stop_yellow = _union(stop_yellow).intersection(on_road).difference(raised_all)
     add("paint_yellow", stop_yellow, lift=PAINT_LIFT_M + 0.004, tile=1.0)
     stop_paint = _union([stop_paint, stop_yellow])
     for key, walk, *lie in paved_walks:
-        for poly in _polygons(walk.difference(raised_all), MIN_PIECE_M2):
+        for poly in _polygons(walk.intersection(on_road).difference(raised_all), MIN_PIECE_M2):
             mesh = mesh_polygon(poly, height, cell_m=options.cell_m, lift=PAINT_LIFT_M + 0.004)
             batch.add(key, _along_walk(mesh, *lie))
     for p in rb_parts:
@@ -2291,11 +2295,15 @@ def build_network(
     turn_lines = _union(net.turn_lines)
     shapely.prepare(turn_lines)
     shapely.prepare(raised_all)
-    # A driveway or a parking lot's entrance does not interrupt a street's lines.
+    # A driveway or a parking lot's entrance does not interrupt a street's lines, nor does a
+    # turn lane that leaves it.
     streets = [shapely.Polygon() if sr.highway == "service" else c
                for sr, c in zip(sides, carriage, strict=True)]  # fmt: skip
+    straight = [shapely.Polygon() if sr.highway.endswith("_link") else c
+                for sr, c in zip(sides, streets, strict=True)]  # fmt: skip
     for sr in sides:
-        others = carriage if sr.highway == "service" else streets
+        others = (carriage if sr.highway == "service" else
+                  streets if sr.highway.endswith("_link") else straight)  # fmt: skip
         ends = {group.get(sr.start[1], -1), group.get(sr.end[1], -2)}
         cuts = side_cut
         if len(ends) == 1 and sr.length <= INSIDE_INTERSECTION_M:
@@ -2307,10 +2315,13 @@ def build_network(
             part.model.s, part.xz, _left_xz(part.model), raised_all))
             for part, lines in side_paint[sr.index]]  # fmt: skip
         if options.area is not None:  # free roam
-            options.area.side_lines(sr, parts, others, others_for_lines, cuts, height, batch)
+            options.area.side_lines(
+                sr, parts, others, others_for_lines, cuts, height, batch, mates[sr.index]
+            )
             continue
         for part, lines in parts:
-            _side_lines(part, lines, others, others_for_lines, cuts, height, batch)
+            _side_lines(part, lines, others, others_for_lines, cuts, height, batch,
+                        mates[sr.index])  # fmt: skip
     forks = _into_forks(sides, side_paint, _union([raised_all, stop_paint.buffer(0.3),
                                                    route_kept, route_sh_kept]))  # fmt: skip
     forks = only_areas(_union(forks)).intersection(asphalt)
@@ -3131,7 +3142,7 @@ def _photo_outline(
                         verges=verges, lanes=lanes, ends=ends, open_=small,
                         theirs=theirs_)  # fmt: skip
         times = op.TIMES if scan is not None else 1
-        more, less = _until_it_fits(whole, edges, disc, again, times, medians)
+        more, less = _until_it_fits(whole, edges, disc, again, times, medians, scan)
         more = _union([more, slit.difference(less)]) if slit else more
         if scan is not None and not between:
             road = _road_and_islands(whole.union(more).difference(less), medians, disc)
@@ -3471,11 +3482,12 @@ def _off_their_curbs(
 
 
 def _until_it_fits(
-    whole, edges, disc, read, times: int = 3, medians=()
+    whole, edges, disc, read, times: int = 3, medians=(), scan=None
 ) -> tuple[shapely.Geometry, shapely.Geometry]:
     """What to add to the road `whole` and to take off it until its edges lie where they are
     seen: moved, `read` again from there (`times`: once for the photo alone, which is vague),
-    and at last without spurs and dents."""
+    and at last without spurs and dents. Never off a curb that the `scan` has, to where it has
+    none: a round that fits better as a whole had bowed a corner out into the road."""
     from driftmaps.geometry import outline_photo as op
 
     best = None
@@ -3485,7 +3497,12 @@ def _until_it_fits(
             edges = read(whole, steep=steep)
         for k in range(times):
             more, less = op.redrawn(now, edges)
-            now = _clean(_union([now, more]).difference(less))
+            old, now = now, _clean(_union([now, more]).difference(less))
+            back = [] if scan is None else edge_swings.off_their_curbs(old, now, scan)
+            if back:
+                back = _union(back)
+                now = _clean(_union([now.difference(back), old.intersection(back)]))
+                more, less = _clean(more.difference(back)), _clean(less.difference(back))
             moved = max((float(np.abs(e.move).max()) for e in edges), default=0.0)
             if times == 1:
                 best = (0.0, now, more, less, 1)
@@ -5127,6 +5144,30 @@ def _offset_line(xz: np.ndarray, off: float) -> np.ndarray:
     return xz + off * left
 
 
+def _straight_past(
+    junctions: Sequence[Junction], here: _RoadsHere, sides: Sequence[SideRoad], stopped: set[int]
+) -> tuple[dict[int, set[int]], set[int]]:
+    """The junctions where only a turn lane or a driveway leaves a street, whose lines go on as
+    if it was not there: for each side road the pieces it runs on into, and those nodes."""
+    mates: dict[int, set[int]] = defaultdict(set)
+    nodes = set()
+    for j in junctions:
+        if j.route_s is not None or j.node in stopped:
+            continue
+        legs = _legs(j, here)
+        through = _through(legs)
+        minor = [lg.highway == "service" or lg.highway.endswith("_link") for lg in legs]
+        if through is None or minor.count(False) != 2 or any(minor[k] for k in through):
+            continue
+        a, b = (legs[k].road for k in through)
+        if a == b or sides[a].oneway or sides[b].oneway:
+            continue
+        mates[a].add(b)
+        mates[b].add(a)
+        nodes.add(j.node)
+    return mates, nodes
+
+
 def _crossing_line(
     j: Junction,
     legs: Sequence[Leg],
@@ -5280,13 +5321,14 @@ def _side_lines(
     side_cut: Mapping[tuple[int, str], float],
     height: HeightField,
     batch: Batcher,
+    mates: Collection[int] = (),
 ) -> None:
     """The lines `plines` of one side road, left out where another road or a junction takes over
-    and before its stop bars."""
+    (not its own street's next pieces, `mates`) and before its stop bars."""
     if not plines:
         return
     m = sr.model
-    other_roads = _union([c for k, c in enumerate(carriage) if k != sr.index])
+    other_roads = _union([c for k, c in enumerate(carriage) if k != sr.index and k not in mates])
     block = _union([others, other_roads.buffer(0.3)])
     shapely.prepare(block)
     own = None

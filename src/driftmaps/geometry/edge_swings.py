@@ -257,6 +257,48 @@ def _curbed(patch, p: np.ndarray, normal: np.ndarray) -> np.ndarray:
     return curb_of_road(rise, ACROSS_M)[:, np.abs(across) < NEAR_M].max(axis=1) > CURB_SURE
 
 
+LEFT_M2, LEFT_WIDE_M, LEFT_LONG_M, LEFT_APART_M = 0.3, 0.35, 1.5, 0.5
+LEFT_WAS, LEFT_IS = 0.7, 0.3  # shares of a curb along the old edge and the new one
+
+
+def off_their_curbs(
+    before: shapely.Geometry, now: shapely.Geometry, patch
+) -> list[shapely.Polygon]:
+    """Where the edge of the road `before` ran along a real curb, and that of the same road
+    `now` runs somewhere without one: the ground between the two."""
+    out = []
+    for p in shapely.get_parts(before.symmetric_difference(now)):
+        if p.geom_type != "Polygon" or p.area < LEFT_M2:
+            continue
+        if p.buffer(-0.5 * LEFT_WIDE_M).is_empty:
+            continue
+        was = _curb_share(before, now, p.buffer(0.02), patch)
+        now_ = _curb_share(now, before, p.buffer(0.02), patch)
+        if was is not None and now_ is not None and was >= LEFT_WAS and now_ <= LEFT_IS:
+            out.append(p)
+    return out
+
+
+def _curb_share(road, other, near, patch) -> float | None:
+    """Along how much of the `road`'s edge in `near` there is a real curb, where that of the
+    `other` road is not beside it; None: no such edge."""
+    edge = shapely.line_merge(shapely.union_all(road.boundary.intersection(near)))
+    seen = []
+    for g in shapely.get_parts(edge):
+        if g.geom_type != "LineString" or g.length < LEFT_LONG_M:
+            continue
+        at = np.arange(0.0, g.length, ALONG_M)
+        p = shapely.get_coordinates(shapely.line_interpolate_point(g, at))
+        t = np.gradient(gaussian_filter1d(p, 2.0, axis=0, mode="nearest"), axis=0)
+        n = np.stack([t[:, 1], -t[:, 0]], axis=1) / np.maximum(np.hypot(*t.T)[:, None], 1e-9)
+        if shapely.contains_xy(road, *(p + 0.2 * n).T).mean() > 0.5:
+            n = -n
+        apart = shapely.distance(shapely.points(p), other.boundary) > LEFT_APART_M
+        seen.append(_curbed(patch, p, n)[apart])
+    seen = [v for v in seen if len(v)]
+    return float(np.concatenate(seen).mean()) if seen else None
+
+
 def _lawn(patch, p: np.ndarray, normal: np.ndarray, green=None) -> np.ndarray:
     """(N,) whether the ground beside the edge is grass: brighter to the laser than the road and,
     with a photo, `green` in that."""

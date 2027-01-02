@@ -914,3 +914,42 @@ def test_the_island_of_a_loop_far_from_any_intersection_is_read_too():
     (got,) = _loops_as_scanned([drawn], stand)
     assert got.symmetric_difference(real).area < 0.1 * real.area
     assert not _loops_apart([drawn], [(shapely.box(-30, -30, 30, 30), [])], paved, scan)
+
+
+def test_no_round_of_the_fit_takes_the_edge_off_a_real_curb():
+    """A later round fitted better elsewhere, and bowed a corner 1.5 m out into the road."""
+    from driftmaps.geometry import edge_swings
+
+    patch = curb_scan.CurbScan(Reader(street)).patch((0.0, 0.0), 30.0)
+    road = shapely.box(-HALF, -25, HALF, 25)
+    bow = shapely.Polygon([(HALF + 0.1, z) for z in (-6, 6)]
+                          + [(HALF - 1.5 * np.cos(z / 12 * np.pi), z) for z in range(6, -7, -1)])
+    bowed = road.difference(bow)
+    (gone,) = edge_swings.off_their_curbs(road, bowed, patch)
+    assert gone.area == pytest.approx(road.difference(bowed).area, rel=0.05)
+    assert edge_swings.off_their_curbs(bowed, road, patch) == []  # onto the curb: that is right
+    wide = shapely.box(-HALF, -25, HALF + 1.5, 25)
+    assert edge_swings.off_their_curbs(wide, road, patch) == []
+
+    class Edge:
+        """A reader that finds the bow right, and wants the edge there."""
+
+        def __init__(self, now):
+            off = now.symmetric_difference(bowed).area
+            self.ring = shapely.get_coordinates(shapely.segmentize(now.exterior, 0.5))[:-1]
+            self.normal = np.tile([1.0, 0.0], (len(self.ring), 1))
+            on = (self.ring[:, 0] > 0) & (abs(self.ring[:, 1]) < 6)
+            to = HALF - 1.5 * np.cos(self.ring[:, 1] / 12 * np.pi) - self.ring[:, 0]
+            self.move = self.seen = np.where(on, to, 0.0)
+            self.missed, self.near, self.wrong, self.sure = None, 1.0, off, np.ones(len(self.ring))
+            self.soft = np.zeros(len(self.ring), bool)
+
+    def read(now, steep=None):
+        return [Edge(max(shapely.get_parts(now), key=lambda g: g.area))]
+
+    def fitted(scan):
+        more, less = _until_it_fits(road, read(road), road.buffer(20), read, 3, (), scan)
+        return road.union(more).difference(less)
+
+    assert fitted(None).symmetric_difference(road).area > 5.0
+    assert fitted(patch).symmetric_difference(road).area < 0.5

@@ -116,6 +116,7 @@ FLUSH_M, FLUSH_RUN_M = (-0.4, 2.2), 12.0  # a sidewalk so near the edge may touc
 CURB_FAR_M = 5.0  # a curb is not looked for further from the edge expected
 CURB_SHARE = 0.25
 CURB_BACK_M = 0.55  # gutter and curb, seen from the air, between the asphalt and the grass
+THROUGH_CLEAR_M, THROUGH_EASE = 8.0, 4.0  # where only a turn lane or a driveway joins; stations
 NODE_CLEAR_M = 20.0  # the corners' curves widen the road this near a junction
 EDGE_WINDOW_M = 24.0
 KEEP_OUT_M, DECK_SIDE_M = 5.0, 60.0
@@ -267,6 +268,31 @@ class RoadFit:
                        r(self.n_left), r(self.n_right), r(self.edge_right), r(self.edge_left),
                        r(self.pin), r(self.bare_right), r(self.bare_left),
                        r(self.lined_right), r(self.lined_left))  # fmt: skip
+
+
+def _take_lines(fit: RoadFit, geo, whole: RoadFit, line: np.ndarray, left: np.ndarray) -> bool:
+    """Gives a piece of street (`geo`: stations, points, directions, left) the painted lines and
+    lanes of the `whole` street, read along `line` (N, 2). Whether the photo shows them there."""
+    _, xz, _, side = geo
+    mid = xz + side * fit.shift[:, None]
+    i = cKDTree(line).query(mid)[1]
+    use = whole.use[i]
+    if use.mean() < 0.5 or whole.lo is None:
+        return False
+    same = float(np.median((side * left[i]).sum(axis=1))) > 0
+    k = 1.0 if same else -1.0
+    off = ((line[i] + left[i] * whole.shift[i, None] - mid) * side).sum(axis=1)
+    seg = np.minimum(np.minimum(i[:-1], i[1:]), len(line) - 2)
+    fit.use = use.copy()
+    fit.lines = [PaintLine(p.colour, off + k * p.offset[i], p.width, p.keep[seg], p.role)
+                 for p in whole.lines if p.keep[seg].any()]  # fmt: skip
+    a, b = (1, 0) if k < 0 else (0, 1)
+    sides = (whole.lo, whole.hi), (whole.c_lo, whole.c_hi)
+    (fit.lo, fit.hi), (fit.c_lo, fit.c_hi) = (
+        (off + k * v[a][i], off + k * v[b][i]) for v in sides)  # fmt: skip
+    lanes = whole.n_right, whole.n_left
+    fit.n_right, fit.n_left = lanes[a][i], lanes[b][i]
+    return True
 
 
 def join_fits(parts: Sequence[tuple[RoadFit | None, int, int]], keep: np.ndarray) -> RoadFit:
@@ -2689,7 +2715,7 @@ class PhotoRoads:
         from driftmaps.geometry.network import side_road_width
 
         fits: list[RoadFit | None] = []
-        geo, again = [], []
+        geo, again, alone = [], [], {}
         if self.scan is not None:  # all at once: the blocks are read side by side
             near = [street_curbs.beside(np.asarray(r["xz"], float)) for r in raw
                     if graph.ways[int(r["ways"][0])].tags.get("highway")
@@ -2729,6 +2755,7 @@ class PhotoRoads:
                 if r["end"][0] in ("ring", "route", "road"):
                     clear &= s < s[-1] - near
                 fit = self.read(s, xz, left, half, curbed, ow, clear, hw)
+                alone[len(fits)] = (half, curbed, hw)
                 if fit is not None and curbed.mean() > 0.5 and not ow.any():
                     again.append((len(fits), tags[len(tags) // 2].get("name"),
                                   (s, xz, left, half, np.zeros(len(s), bool), ow, clear, hw)))
@@ -2745,9 +2772,63 @@ class PhotoRoads:
                                   (s, r["xz"], left)))
             fits.append(fit)
         self._without_curbs(fits, again)
+        self._lines_through(raw, fits, geo, alone, graph)
         self._meet(raw, fits, geo, graph, route_tree, graph.ring_nodes)
         pts = np.concatenate([np.zeros((0, 2)), *self._used])
         self.known = cKDTree(pts) if len(pts) else None
+
+    def _lines_through(self, raw, fits, geo, alone, graph) -> None:
+        """The painted lines of a street's short pieces between two junctions, too little of a
+        street to tell its lines by (`alone`: how each was read): from the street read in one,
+        through the junctions where only a turn lane or a side street leaves it."""
+        ends = defaultdict(list)
+        for k, r in enumerate(raw):
+            for e, (kind, node) in ((0, r["start"]), (-1, r["end"])):
+                if kind in ("ring", "route", "road"):
+                    ends[node].append((k, e))
+        ok = [k in alone and fits[k] is not None for k in range(len(raw))]
+        split = [any(lanes_mod.is_oneway(graph.ways[w].tags) for w in r["ways"].tolist())
+                 for r in raw]  # fmt: skip
+        for chain in _streets(fits, geo, ends, split, ok):
+            short = [k for k, _ in chain if fits[k].use.mean() < 0.5]
+            if len(chain) < 2 or not short:
+                continue
+            first, xz, own, hw = [], [], [[], []], []
+            for k, turned in chain:
+                d = slice(None, None, -1) if turned else slice(None)
+                first.append(sum(map(len, xz)))
+                xz.append((geo[k][1] + geo[k][3] * fits[k].shift[:, None])[d])
+                for to, v in zip(own, alone[k][:2], strict=True):
+                    to.append(np.asarray(v)[d])
+                hw += list(alone[k][2])[d]
+            xz = np.concatenate(xz)
+            step = np.linalg.norm(np.diff(xz, axis=0), axis=1)
+            at = np.concatenate([[0.0], np.cumsum(np.maximum(step, 1e-3))])  # (may be one point)
+            n = max(int(round(at[-1])), 1) + 1
+            s = np.linspace(0.0, at[-1], n)
+            line = np.stack([np.interp(s, at, xz[:, i]) for i in (0, 1)], axis=1)
+            line = gaussian_filter1d(line, THROUGH_EASE, axis=0, mode="nearest")
+            t = np.gradient(line, axis=0)
+            t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-9)
+            left = np.stack([t[:, 1], -t[:, 0]], axis=1)
+            half = np.interp(s, at, np.concatenate(own[0]))
+            curbed = np.interp(s, at, np.concatenate(own[1]).astype(float)) > 0.5
+            near = np.round(np.interp(s, at, np.arange(len(at)))).astype(int)
+            clear = np.minimum(s, s[-1] - s) > NODE_CLEAR_M
+            for (k, turned), a in zip(chain[1:], first[1:], strict=True):
+                kind, node = raw[k]["end" if turned else "start"]
+                here = {q for q, _ in ends[node]} - {q for q, _ in chain}
+                minor = kind == "road" and all(
+                    graph.ways[int(raw[q]["ways"][0])].tags.get("highway", "").endswith(
+                        ("_link", "service")) for q in here)  # fmt: skip
+                clear &= np.abs(s - at[a]) > (THROUGH_CLEAR_M if minor else NODE_CLEAR_M)
+            whole = self.read(s, line, left, half, curbed, np.zeros(n), clear,
+                              [hw[i] for i in near])  # fmt: skip
+            if whole is None:
+                continue
+            for k in short:
+                if _take_lines(fits[k], geo[k], whole, line, left):
+                    self.stats["through_km"] += float(geo[k][0][-1]) / 1000.0
 
     def _without_curbs(self, fits, again) -> None:
         """Finds the streets without curbs and reads the larger ones once more as such (`again`:
