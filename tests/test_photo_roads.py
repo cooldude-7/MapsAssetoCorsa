@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from types import SimpleNamespace
 
 import numpy as np
@@ -1059,3 +1060,50 @@ def test_asphalt_goes_to_the_grass_where_no_curb_is(monkeypatch):
         assert read.left == pytest.approx(np.full(ROWS, want))
         assert read.right == pytest.approx(np.full(ROWS, 3.3))
         assert curbed.any() or (read.lawn_left[0] and not read.lawn_left[60])
+
+
+def test_a_route_that_turns_keeps_each_street_between_its_own_curbs():
+    """A wide street, and a narrow one that the route turns into: read as one the wide one is
+    narrow long before the turn, and both lie beside their curbs."""
+    bend = np.linspace(0.0, np.pi / 2.0, 13)[1:-1]
+    xz = np.concatenate([
+        np.stack([np.arange(0.0, 88.0), np.zeros(88)], axis=1),
+        np.stack([88.0 + 12.0 * np.sin(bend), 12.0 - 12.0 * np.cos(bend)], axis=1),
+        np.stack([np.full(88, 100.0), np.arange(12.0, 100.0)], axis=1),
+    ])  # fmt: skip
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xz, axis=0).T))]
+    left, n = _left(xz), len(s)
+    flat = lambda q: np.insert(q, 1, 0.0, axis=1)  # noqa: E731
+    first = xz[:, 1] < 6.0
+    # Curbs at z = -6.4 and 8.0, then at x = 95.4 and 104.6.
+    to_left = np.where(first, 6.4, 4.6)  # (left is north, then east)
+    to_right = np.where(first, 8.0, 4.6)
+    curve = (xz[:, 0] > 82) & (xz[:, 1] < 18)  # across it: the far side of the intersection
+    to_left, to_right = np.where(curve, 11.0, to_left), np.where(curve, 2.5, to_right)
+
+    class Photo(PhotoRoads):
+        def read(self, at, line, _left, half, *_rest):
+            c = np.searchsorted(s, at)
+            no = np.zeros(len(c), int)
+            return RoadFit(
+                half.copy(), np.zeros(len(c)), no == 0, no == 0, [], -half, half.copy(), 0.0 * half,
+                0.0 * half, no, no, to_left[c], to_right[c], None, no > 0, no > 0, no > 0, no > 0,
+            )  # fmt: skip
+
+    @dataclasses.dataclass
+    class Model:
+        s: np.ndarray
+        centre: np.ndarray
+        left: np.ndarray
+        half_width: np.ndarray
+        bridge: np.ndarray
+
+    geo = SimpleNamespace(model=Model(s, flat(xz), flat(left), np.full(n, 5.5), np.zeros(n, bool)))
+    photo = Photo(None, route_nodes_s=np.array([float(s[len(s) // 2])]))
+    photo.fit_route(geo, np.ones(n, bool), [{}] * n, ["secondary"] * n, np.zeros(n, int),
+                    np.full(n, 1e3))  # fmt: skip
+    before, after = (s > 30) & (xz[:, 0] < 84), (s < s[-1] - 30) & (xz[:, 1] > 16)
+    assert geo.model.half_width[before] == pytest.approx(7.2, abs=0.1)
+    assert geo.model.half_width[after] == pytest.approx(4.6, abs=0.1)
+    assert geo.model.centre[before, 2] == pytest.approx(0.8, abs=0.15)
+    assert geo.model.centre[after, 0] == pytest.approx(100.0, abs=0.15)

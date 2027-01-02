@@ -161,6 +161,10 @@ WEAR_SHARE, WEAR_LANE_M = 0.45, 2.3  # a stripe of wear: height against its neig
 WEAR_HEIGHT, WEAR_FAINT_SHARE = 0.06, 0.6  # ... of a stripe this faint
 GAP_ROWS = 40
 STEP_EASE_M = 6.0
+# Where a route turns into another street: so sharp, seen over so much of both; it is on neither
+# where it runs so far off their direction. Less than so much of a street is not read on its own.
+TURN_DEG, TURN_LEG_M, TURN_OFF_DEG, TURN_APART_M = 35.0, 35.0, 8.0, 30.0
+TURN_NODE_M, TURN_CORNER_M = 15.0, 10.0
 LINE_HOLD_M = 120.0
 MID_ROWS = 241  # (120 m)
 PALE_EDGE_M = 0.42  # a real edge line has more ground beside it
@@ -278,6 +282,36 @@ def join_fits(parts: Sequence[tuple[RoadFit | None, int, int]], keep: np.ndarray
         cols.append([v[skip:] for v in c])
     v = [np.concatenate(x)[keep] for x in zip(*cols, strict=True)]
     return RoadFit(v[0], v[1], v[2], v[3], [], *v[4:])
+
+
+def route_turns(
+    s: np.ndarray, xz: np.ndarray, nodes_s: np.ndarray
+) -> list[tuple[int, int, int]]:
+    """Where the route turns off a street into another one, at an intersection (`nodes_s`) and
+    by more than a street bends there: the stations where it leaves the one, is half round, and
+    is on the other. Stretches too short to read stay whole."""
+    out: list[tuple[int, int, int]] = []
+    way = np.unwrap(np.arctan2(*np.gradient(xz, axis=0).T[::-1]))
+    for at in np.sort(np.asarray(nodes_s, float)):
+        legs = [(s >= at - TURN_LEG_M) & (s < at - 0.5 * TURN_LEG_M),
+                (s > at + 0.5 * TURN_LEG_M) & (s <= at + TURN_LEG_M)]  # fmt: skip
+        if at - TURN_LEG_M < s[0] or at + TURN_LEG_M > s[-1]:
+            continue
+        one, two = (float(np.median(way[leg])) for leg in legs)
+        if np.degrees(abs(two - one)) < TURN_DEG:
+            continue
+        near = np.flatnonzero(np.abs(s - at) <= TURN_LEG_M)
+        off = [np.flatnonzero(np.abs(way[near] - w) > np.radians(TURN_OFF_DEG))
+               for w in (one, two)]  # fmt: skip
+        half = np.abs(way[near] - one) > 0.5 * abs(two - one)
+        k = int(near[max(int(half.argmax()), 1)])
+        if abs(s[k] - at) > TURN_NODE_M:  # (another intersection, near the one where it turns)
+            continue
+        a, b = min(int(near[off[0][0]]), k - 1), max(int(near[off[1][-1]]) + 1, k + 1)
+        last = s[out[-1][2]] if out else s[0]
+        if min(s[a] - last, s[-1] - s[b]) >= TURN_APART_M:
+            out.append((a, k, b))
+    return out
 
 
 def _joined_fit(fits: Sequence[tuple[RoadFit | None, int, int]], half: np.ndarray) -> RoadFit:
@@ -2372,6 +2406,12 @@ class PhotoRoads:
         small &= self.scan is not None
         ok = (ok | small) & (keep_out > KEEP_OUT_M)
         free = np.clip((np.asarray(keep_out, float) - KEEP_OUT_M) / 30.0, 0.0, 1.0)
+        # Where the route turns into another street each of the two is read on its own: read as
+        # one, the wider street bulged into the other, and both lay beside their curbs.
+        turns = route_turns(s, xz, self.route_nodes_s)
+        for a, _, b in turns:  # (the curve is no wiggle)
+            past = np.maximum(np.maximum(s[a] - s, s - s[b]) - TURN_CORNER_M, 0.0)
+            free = free * np.clip(past / TURN_CORNER_M, 0.0, 1.0)
         level = free * straighten(xz, left)
         xz = xz + left * level[:, None]
         near = np.full(len(s), np.inf)
@@ -2380,7 +2420,8 @@ class PhotoRoads:
         ow = np.asarray(oneway)
         # Read in stretches: against a one-way road as its own traffic sees it.
         against = ow < 0
-        kind = against.astype(int) + 2 * small
+        part = np.searchsorted([k for _, k, _ in turns], np.arange(len(s)), side="right")
+        kind = against.astype(int) + 2 * small + 4 * part
         cuts = [0, *(np.flatnonzero(np.diff(kind)) + 1).tolist(), len(s)]
         fits = []
         for a, b in zip(cuts[:-1], cuts[1:], strict=True):
@@ -2426,14 +2467,33 @@ class PhotoRoads:
         far = np.minimum(s - s[0], s[-1] - s) < SIDES_END_M
         fit.half, fit.shift = half, shift
         fit.pin = ~ok & (deck | (keep_out <= KEEP_OUT_M))
-        fit.edge_left = np.where(ok, fit.edge_left + level, np.nan)
-        fit.edge_right = np.where(ok, fit.edge_right - level, np.nan)
+        # Nothing across the curve is the street's edge, nor where its corners open out to it.
+        round_it, clear = np.zeros(len(s), bool), ok.copy()
+        for a, _, b in turns:
+            round_it[a:b] = True
+            clear &= (s < s[a] - TURN_CORNER_M) | (s > s[b] + TURN_CORNER_M)
+        fit.edge_left = np.where(clear, fit.edge_left + level, np.nan)
+        fit.edge_right = np.where(clear, fit.edge_right - level, np.nan)
         width, sure = _seen_width(fit)
-        r = np.linspace(s[0], s[-1], max(int(round((s[-1] - s[0]) / STREET_STEP_M)), 1) + 1)
-        width = steady_width(np.interp(r, s, width), np.interp(r, s, sure), STREET_STEP_M)
-        half = fit.half = 0.5 * np.interp(s, r, width)
-        side = middle_of(m.centre[:, [0, 2]] + left * shift[:, None], left, s, 2.0 * half,
-                         fit.edge_left - shift, fit.edge_right + shift, far | fit.pin)  # fmt: skip
+        side = np.zeros(len(s))
+        starts, stops = [0, *(b for _, _, b in turns)], [*(a for a, _, _ in turns), len(s)]
+        for a, b in zip(starts, stops, strict=True):
+            c, q = slice(a, b), s[a:b]
+            r = np.linspace(q[0], q[-1], max(int(round((q[-1] - q[0]) / STREET_STEP_M)), 1) + 1)
+            steady = steady_width(
+                np.interp(r, q, width[c]), np.interp(r, q, sure[c]), STREET_STEP_M
+            )
+            half[c] = 0.5 * np.interp(q, r, steady)
+            side[c] = middle_of(
+                (m.centre[:, [0, 2]] + left * shift[:, None])[c], left[c], q, 2.0 * half[c],
+                (fit.edge_left - shift)[c], (fit.edge_right + shift)[c], (far | fit.pin)[c],
+                (a == 0, b == len(s)),
+            )  # fmt: skip
+        if turns:  # (along the curve from the one street to the other)
+            whole, legs = shift + side, ~round_it
+            half[round_it] = np.interp(s[round_it], s[legs], half[legs])
+            side[round_it] = np.interp(s[round_it], s[legs], whole[legs]) - shift[round_it]
+        fit.half = half
         fit.moved(side)
         shift = fit.shift
         geo.model = dataclasses.replace(

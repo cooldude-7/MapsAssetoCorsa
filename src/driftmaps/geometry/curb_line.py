@@ -162,11 +162,12 @@ def wider_in_bends(
 def middle_of(
     xz: np.ndarray, left: np.ndarray, s: np.ndarray, width: np.ndarray,
     edge_left: np.ndarray, edge_right: np.ndarray, fixed: np.ndarray,
+    ends: tuple[bool, bool] = (True, True),
 ) -> np.ndarray:  # fmt: skip
     """How far the middle line `xz` (N, 2) of a street has to move to the left at its stations
     `s` so that a street of `width` (N,) lies between its edges as seen (distances to the left
     and to the right, NaN: not seen; one of them is enough), as a smooth line. Where `fixed` it
-    stays."""
+    stays, and at those of its `ends` that are to; past the others the street goes straight on."""
     total = float(s[-1] - s[0])
     n = int(round(total / STREET_STEP_M)) + 1
     if n < 12:
@@ -176,14 +177,15 @@ def middle_of(
     p, lf = (np.stack([np.interp(r, s, v[:, k]) for k in (0, 1)], axis=1) for v in (xz, left))
     lf /= np.maximum(np.hypot(*lf.T), 1e-9)[:, None]
     stay = np.interp(r, s, np.asarray(fixed, float)) > 0.0
-    stay[:2] = stay[-2:] = True
+    stay[:2] |= ends[0]
+    stay[-2:] |= ends[1]
 
     def lay(want: np.ndarray) -> np.ndarray:
         know = np.isfinite(want)
         seen = np.interp(r, s, know.astype(float)) > 0.99
         to = np.interp(r, s, np.where(know, want, 0.0))
         first, last = np.flatnonzero(seen)[[0, -1]] if seen.any() else (n, 0)
-        gap = (np.arange(n) > first) & (np.arange(n) < last)
+        gap = ((np.arange(n) > first) | (not ends[0])) & ((np.arange(n) < last) | (not ends[1]))
         weight = np.where(seen, 1.0, np.where(gap, UNSEEN_BETWEEN, UNSEEN))
         return np.interp(s, r, as_laid(to, weight, p, lf, total / (n - 1),
                                        hold=END_HOLD * stay, stiff=STIFF_STREET,
