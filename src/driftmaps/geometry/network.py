@@ -2197,6 +2197,7 @@ def build_network(
     keep_off = _union([paved_all, shoulder_all, *route_hard,
                        *(g for k, g in bands.items() if k not in ("boulevard", "front"))])
     shapely.prepare(keep_off)
+    medians_up = ix.medians_of(_union([p for p, _ in raised]))
     for x in net.intersections:
         items += _intersection_items(x, sides, right_hand, keep_off, route_urban)
         _intersection_lines(x, model, side_cut, centre_off)
@@ -2222,7 +2223,8 @@ def build_network(
                 other = [g for a, g in walks if a is not arm]
                 corners = [j.fillets for j in junctions if j.node in x.nodes]
                 pave = _union([*(lg.poly for lg in arm.legs), nose_fill, *corners])
-                bar = _beside(ix.stop_line_polygons(arm, right_hand, pave, painted), other)
+                bar = ix.stop_line_polygons(arm, right_hand, pave, painted)
+                bar = _beside(ix.this_side(bar, arm, medians_up, right_hand), other)
                 (stop_yellow if arm.stop_colour == "yellow" else stop_bars).extend(bar)
         for arm in x.lane_walks:
             lane = shapely.Point(arm.origin).buffer(15.0)
@@ -2233,10 +2235,11 @@ def build_network(
             else:
                 stop_paint += walk
         if photo_roads is not None:
-            arrows = _seen_arrows(x, photo_roads.brightness, net.photo_arrows, sides, right_hand)
+            arrows = _seen_arrows(x, photo_roads.brightness, net.photo_arrows, sides, right_hand,
+                                  medians_up)  # fmt: skip
             stop_paint += arrows
             net.turn_paint += arrows
-        stop_paint += _side_arrows(x, net.photo_arrows)
+        stop_paint += _side_arrows(x, net.photo_arrows, medians_up, right_hand)
     if options.stop_bars:
         stop_paint += bay_paint
     stopped = {n for x in net.intersections if x.kind in ("signal", "all_way") for n in x.nodes}
@@ -4875,8 +4878,9 @@ ARROWS_TO_M = 70.0  # a left-turn lane's arrows are looked for this far back
 
 
 def _seen_arrows(
-    x: Intersection, look, photo_arrows: list, sides: Sequence[SideRoad], right_hand: bool = True
-) -> list[shapely.Geometry]:
+    x: Intersection, look, photo_arrows: list, sides: Sequence[SideRoad],
+    right_hand: bool = True, medians: Sequence = (),
+) -> list[shapely.Geometry]:  # fmt: skip
     """The left-turn arrows the photo shows in the lanes that arrive next to the middle of the
     road. They go to `photo_arrows` too: the rule paints no others beside them."""
     out = []
@@ -4893,6 +4897,7 @@ def _seen_arrows(
                 # (its shaft, and how `arrow_pieces` puts that beside the middle of the whole)
                 c += ARROW_MIDDLE_M
                 base = base - ARROW_BACK_M * ahead + c * np.array([ahead[1], -ahead[0]])
+                base = _over_median(base, ahead, medians, right_hand)
                 if not ix.arrow_seen(photo_arrows, base, ahead, along=8.0):
                     photo_arrows.append((base, ahead))
                     out += ix.arrow_polygons("left", base, ahead)
@@ -4962,10 +4967,28 @@ def _lane_goes_on(lanes, i: int, c: float) -> float:
     return c + 0.5 * (a + b) if 2.2 < b - a < 5.0 else math.nan
 
 
-def _side_arrows(x: Intersection, seen: Sequence = ()) -> list[shapely.Geometry]:
+ARROW_BESIDE_M = 1.7  # from a median to the middle of the lane beside it
+
+
+def _over_median(
+    base: np.ndarray, ahead: np.ndarray, medians: Sequence, right_hand: bool
+) -> np.ndarray:
+    """The place `base` of an arrow for drivers who go `ahead`, moved into the lane beside the
+    median where the lanes as mapped reach past the real one."""
+    right = np.array([-ahead[1], ahead[0]]) * (1.0 if right_hand else -1.0)
+    over = ix.past_median(base, right, medians)
+    return base + right * (over + ARROW_BESIDE_M) if over > 0.0 else base
+
+
+def _side_arrows(
+    x: Intersection, seen: Sequence = (), medians: Sequence = (), right_hand: bool = True
+) -> list[shapely.Geometry]:
     """Turn arrows on the side roads' arriving lanes (`turn:lanes`), as on the route; `seen`: the
     left-turn arrows painted already, where the photo shows them."""
     from driftmaps.geometry.furniture import arrow_kind
+
+    def wrong_side(at: np.ndarray, ahead: np.ndarray) -> bool:
+        return _over_median(at, ahead, medians, right_hand) is not at
 
     out = []
     for arm in x.arms:
@@ -4990,6 +5013,8 @@ def _side_arrows(x: Intersection, seen: Sequence = ()) -> list[shapely.Geometry]
                 kind = arrow_kind(turn)
                 if kind == "arrow:left" and ix.arrow_seen(seen, p + n * c, -t):
                     continue
+                if np.isfinite(c) and wrong_side(p + n * c, -t):
+                    continue
                 if kind and np.isfinite(c):
                     out += ix.arrow_polygons(kind.split(":")[1], p + n * c, -t)
             d1 = d0 + ix.ARROW_REPEAT_M  # as on the route (`furniture._Planner.arrows`)
@@ -5006,6 +5031,8 @@ def _side_arrows(x: Intersection, seen: Sequence = ()) -> list[shapely.Geometry]
             for turn, c in zip(turns, centres, strict=True):
                 kind = arrow_kind(turn)
                 if kind == "arrow:left" and ix.arrow_seen(seen, p + n * c, -t):
+                    continue
+                if np.isfinite(c) and wrong_side(p + n * c, -t):
                     continue
                 if kind in ("arrow:left", "arrow:right") and np.isfinite(c):
                     out += ix.arrow_polygons(kind.split(":")[1], p + n * c, -t)

@@ -289,7 +289,8 @@ class Arm:
     ctrl: str | None = None
     all_way: bool = False
     source: str = "rule"
-    photo: str | None = None  # "seen" or "none": the photo decided on the crosswalk
+    # "seen" or "none": the photo decided on the crosswalk; "map": a mapper saw what it does not.
+    photo: str | None = None
     crosswalk: str | None = None  # what `lay_out` painted: "ladder", "zebra" or "lines"
     axis: np.ndarray | None = None  # unit XZ away from the intersection, square to the paint
     origin: np.ndarray | None = None
@@ -775,13 +776,15 @@ def lay_out(
             sure = "ladder"  # mappers call both styles that; at signals bars have border lines
         # The map names the pattern itself; the photo, where it shows one, knows better.
         if sure is not None and not arm.link and arm.photo != "seen":
-            kind = sure
+            kind, arm.photo = sure, "map" if arm.photo == "none" else arm.photo
         t_stop = arm.clear_t + STOP_BAR_SETBACK_M
         if kind is not None:
             t_std = arm.clear_t + CROSSWALK_EDGE_M + CROSSWALK_LEN_M / 2
             t_far = max(t_std, float(np.median(at))) if at else t_std
             if arm.photo == "seen":
                 back = BRICK_BACK_M if kind in PAVED_WALKS else 1.0 if x.kind == "signal" else 3.0
+                # (one that leans goes on past the crossed road's line at its near end)
+                back = max(back, abs(photo.lean) * (strip[-1] - strip[0]) / 2)
                 t_far = float(np.clip(photo.at, t_std - back, t_std + 14.0))
             elif photo is not None and photo.stop is not None:  # right before its stop line
                 back = STOP_LINE_SETBACK_M + (CROSSWALK_LEN_M + STOP_BAR_WIDTH_M) / 2
@@ -1087,6 +1090,47 @@ def _over_bay(arm: Arm, a: list[float], end: int, w: float, bays: shapely.Geomet
             if top > a[end] * way:
                 a = [a[0], top * way] if end else [top * way, a[1]]
     return a
+
+
+MEDIAN_LONG_M, MEDIAN_WIDE_M = 8.0, 3.5
+
+
+def medians_of(islands: shapely.Geometry) -> list[shapely.Geometry]:
+    """The long narrow ones of the raised `islands`: traffic goes the other way past them (past
+    a corner's island it turns)."""
+    out = []
+    for p in shapely.get_parts(islands):
+        if p.geom_type != "Polygon" or p.area < 1.0:
+            continue
+        long = 0.5 * float(p.exterior.length)
+        if long > MEDIAN_LONG_M and p.area / long < MEDIAN_WIDE_M:
+            out.append(p)
+    return out
+
+
+def past_median(p: np.ndarray, right: np.ndarray, medians: Sequence, reach: float = 7.0) -> float:
+    """How far to the drivers' `right` of `p` the far side of a median lies, 0 without one in
+    the way: what is painted there is on the wrong side of it."""
+    ray = shapely.LineString([p, np.asarray(p, float) + np.asarray(right, float) * reach])
+    hits = [shapely.get_coordinates(ray.intersection(m)) for m in medians if m.intersects(ray)]
+    return max((float(((h - p) @ right).max()) for h in hits if len(h)), default=0.0)
+
+
+def this_side(bars: Sequence, arm: Arm, medians: Sequence, right_hand: bool = True) -> list:
+    """An arm's stop lines without what lies past its median."""
+    right = np.array([arm.axis[1], -arm.axis[0]]) * (1.0 if right_hand else -1.0)
+    out = []
+    for bar in bars:
+        near = [m for m in medians if m.intersects(bar)]
+        if not near:
+            out.append(bar)
+            continue
+        parts = [g for g in shapely.get_parts(bar.difference(shapely.union_all(near).buffer(0.1)))
+                 if g.geom_type == "Polygon" and g.area > 0.05]  # fmt: skip
+        mine = [g for g in parts
+                if not past_median(shapely.get_coordinates(g.centroid)[0], right, near, 15.0)]
+        out += mine or parts
+    return out
 
 
 def nose_cut(arm: Arm) -> shapely.Geometry:

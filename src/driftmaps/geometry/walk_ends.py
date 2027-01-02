@@ -22,7 +22,7 @@ PALE_BEYOND = 0.25  # of what the bars stand out by: the sidewalk behind the cur
 def of_arm(arm, look: Callable[[np.ndarray], np.ndarray]) -> list[tuple[float, float, bool]]:
     """The ends of the crosswalk on an `intersections.Arm`, if its bars are seen: x, z, and whether
     it is sure."""
-    if arm.photo == "none" or arm.crosswalk != "ladder" or arm.crosswalk_t is None:
+    if arm.photo in ("none", "map") or arm.crosswalk != "ladder" or arm.crosswalk_t is None:
         return []
     side = np.array([-arm.axis[1], arm.axis[0]])
     a = np.arange(arm.span[0] - BESIDE_M, arm.span[1] + BESIDE_M, CELL_M)

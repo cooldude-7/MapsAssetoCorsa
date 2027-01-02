@@ -20,6 +20,7 @@ REACH = 42.0
 NEXT_M = 4.0  # an intersection's own half: what is this near to it is not the last one's
 WHITE = r"^paint_white|^marks_"
 PAVED = r"^paint_(brick|rainbow)"  # crosswalks in one piece
+LINE_FAR_M = 25.0  # what lies farther out than this past the crossing road is another's
 ANY_PAINT = WHITE + r"|^paint_yellow"
 
 
@@ -65,7 +66,7 @@ def _photo_said(x, decided) -> None:
                 a.stop_colour, a.lean = b.stop_colour, b.lean
 
 
-SKEWS = sorted(np.tan(np.radians(np.arange(-16.0, 16.1, 2.0))), key=abs)
+SKEWS = sorted(np.tan(np.radians(np.arange(-26.0, 26.1, 2.0))), key=abs)
 
 
 def _along(leg, ds):
@@ -149,7 +150,7 @@ def _crosswalk(ds, full, clear):
 def measure(leg, paint, clear, reach=REACH, islands=None, road=None):
     """What is painted on one leg: {"bar": d or None, "crosswalk": (d0, d1) or None,
     "skew": degrees off square of the paint, "middle": the
-    crosswalk's (XZ, direction)}. Paint up to 16 degrees off square to the leg
+    crosswalk's (XZ, direction)}. Paint up to 26 degrees off square to the leg
     counts (a crosswalk is square to the road as a whole, not to a carriageway's bend); where
     the route turns, to the straight street past the bend."""
     out = {"bar": None, "crosswalk": None, "skew": 0.0}
@@ -185,7 +186,7 @@ def _read(leg, lattice, clear):
         cw = out["crosswalk"] and (_crosswalk(ds, full, clear) or out["crosswalk"])
         for a, b in _runs(arrive > 0.8):
             mid = 0.5 * (ds[a] + ds[b])
-            if not 0.25 <= ds[b] - ds[a] + STEP <= 0.9 or mid < clear - 3.0:
+            if not 0.25 <= ds[b] - ds[a] + STEP <= 0.9 or not -3.0 < mid - clear < LINE_FAR_M:
                 continue
             if cw is not None and cw[0] - 0.4 <= mid <= cw[1] + 0.4:
                 continue
@@ -195,15 +196,20 @@ def _read(leg, lattice, clear):
     return out
 
 
-def _signs(leg, items, xz, reach=30.0, road=None):
+def _signs(leg, items, xz, reach=30.0, road=None, nodes=None):
     """The control signs (at `xz`) of a leg's arriving drivers: beside it, facing them. Where a
-    wide corner has moved the curb away from the lane, beside what is paved (`road`)."""
+    wide corner has moved the curb away from the lane, beside what is paved (`road`).
+    A sign the network put at another intersection than that of the junctions `nodes` is not
+    theirs."""
     ds = np.arange(0.0, min(reach, leg.length), 0.5)
     if not len(ds) or not len(items):
         return []
     pts, dirs, _, half = _along(leg, ds)
     out = []
     for i in np.flatnonzero(np.hypot(*(xz - pts[0]).T) <= reach + 12.0):
+        whose = str(getattr(items[i], "ref", "") or "").partition("junction:")[2]
+        if nodes is not None and whose.isdigit() and int(whose) not in nodes:
+            continue
         k = int(np.argmin(np.linalg.norm(pts - xz[i], axis=1)))
         t = dirs[k]
         f = np.asarray(items[i].facing, float)
@@ -303,7 +309,7 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
                     r.update({k: whole[k] for k in ("crosswalk", "middle") if k in whole})
                 beside = []
                 if lg.approach:
-                    beside = _signs(lg, control, control_xz, min(30.0, reach), road)
+                    beside = _signs(lg, control, control_xz, min(30.0, reach), road, x.nodes)
                 r.update(clear=clear, leg=lg, signs=beside)
                 legs.append(r)
             rows.append((arm, legs))

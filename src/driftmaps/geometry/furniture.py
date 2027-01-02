@@ -95,6 +95,8 @@ from driftmaps.geometry.intersections import (
     ARROW_SETBACK_M,
     arrow_pieces,
     arrow_seen,
+    medians_of,
+    past_median,
     seen_turns,
     turn_mids,
 )
@@ -654,6 +656,17 @@ class _Planner:
         rough = dict(left=5.0, along=45.0) if mk.source == "mapillary" else {}
         return arrow_seen(seen, at, d * np.asarray(self.frame.at(mk.s)[1]), **rough)
 
+    def _past_median(self, mk: Marking, medians) -> bool:
+        """Whether the arrow `mk` lies on the wrong side of a median: the lanes as mapped can
+        reach past the real one."""
+        if not mk.kind.startswith("arrow:"):
+            return False
+        at = self.frame.point(mk.s, 0.5 * (mk.l0 + mk.l1))
+        way = np.asarray(self.frame.at(mk.s)[1], float) * (1.0 if mk.forward else -1.0)
+        right = np.array([-way[1], way[0]])
+        right = right if getattr(self.lanes, "right_hand", True) else -right
+        return past_median(np.asarray(at, float), right, medians) > 0.0
+
     def _speed_at(self, s: float) -> int | None:
         return parse_speed(self._tags_at(s).get("maxspeed"))
 
@@ -930,6 +943,9 @@ class _Planner:
         seen = getattr(net, "photo_arrows", ())
         if seen:
             self.markings = [mk for mk in self.markings if not self._photographed(mk, seen)]
+        medians = medians_of(shapely.union_all(list(getattr(net, "islands", None) or [])))
+        if medians:
+            self.markings = [mk for mk in self.markings if not self._past_median(mk, medians)]
         ends = [c["s"] for c in self.plan.controls if c["control"] in ("stop", "signal")]
         self.markings = [mk for mk in self.markings if mk.source != "mapillary"
                          or mk.kind not in ("stop_bar", "zebra")

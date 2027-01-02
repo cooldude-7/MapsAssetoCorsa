@@ -659,6 +659,7 @@ def _two_lines(lum: np.ndarray) -> tuple[float, int]:
 # --------------------------------------------------------------------------------------------
 
 MOUTH_TILTS = np.arange(-8, 9) * 0.05
+WIDER_TILTS = (-0.5, -0.45, 0.45, 0.5)  # of two lines, from an island to the far corner
 BARS_MIN = 0.074  # the bars' swing, in the weakest third of their length ...
 BARS_PART, BARS_HALF = 0.076, 0.058  # ... or the best quarter and half of the road's width, ...
 BARS_PART_M = (1.05, 1.35)  # ... with the bars at their usual distance
@@ -851,6 +852,10 @@ def read_mouth(px: np.ndarray, rows: int = 210) -> Mouth:
         band = max(band, _band(g[:rows]))
         s, row = _stop_bar(lum)
         stop = max(stop, (s, row + tilt * (0.22 * w - w / 2), tilt))
+    for tilt in WIDER_TILTS:
+        i = np.arange(min(rows, t))[:, None] + np.round(tilt * (c - w / 2)).astype(int)
+        i = np.clip(i, 0, t - 1)
+        pair = max(pair, _pair(f[i, c[None, :]] @ np.array([0.30, 0.59, 0.11])))
     scores = (bars[0], pair[0], band, stop[0])
     out = Mouth(scores=scores, stop=stop[1] * COL_M if stop[0] > STOP_MIN else None)
     out.stop_lean = float(stop[2]) if out.stop is not None else 0.0
@@ -874,7 +879,7 @@ def read_mouth(px: np.ndarray, rows: int = 210) -> Mouth:
     return out
 
 
-LEANS = np.arange(-40, 41) * 0.0125
+LEANS = np.arange(-48, 49) * 0.0125
 LEAN_BETTER = 1.12  # a leaning crosswalk fits this much better than a square one
 
 

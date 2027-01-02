@@ -155,6 +155,42 @@ def test_a_stop_line_lies_parallel_to_its_crosswalk_and_clear_of_it():
     assert bar.distance(shapely.union_all(walk)) > 0.3
 
 
+def test_a_stop_line_and_an_arrow_stay_on_their_side_of_the_median():
+    """The lanes as mapped can reach past the real median."""
+    from driftmaps.geometry.network import _over_median
+
+    arm = ix.Arm([], axis=np.array([0.0, 1.0]), origin=np.zeros(2))  # they arrive going north
+    median, corner = shapely.box(-1.5, 11, 0, 40), shapely.box(-8, 8, 3, 16)
+    bar = shapely.box(-4, 12, 5, 12.45)  # their right is east
+    (one,) = ix.medians_of(shapely.union_all([median, shapely.box(20, 0, 32, 12)]))
+    assert one.equals(median)
+    assert ix.medians_of(corner) == []  # a corner's island: they turn past it
+    (left,) = ix.this_side([bar], arm, [median])
+    assert left.bounds == pytest.approx((0.1, 12, 5, 12.45), abs=0.01)
+    (other,) = ix.this_side([bar], arm, [median], right_hand=False)
+    assert other.bounds[2] < -1.5
+    assert ix.this_side([bar], arm, []) == [bar]
+    north = np.array([0.0, -1.0])
+    assert _over_median(np.array([-3.0, 20.0]), north, [median], True) == pytest.approx(
+        [1.7, 20.0])
+    kept = np.array([2.0, 20.0])
+    assert _over_median(kept, north, [median], True) is kept
+
+
+def test_a_mapped_pattern_wins_over_a_photo_that_shows_nothing():
+    cw = NetNode(77, (0.0, 10.0), {"highway": "crossing", "crossing:markings": "lines"})
+    x = _only(_signalised_divided(crossings=[cw]))
+    roads = {k: shapely.Polygon() for k in range(len(x.arms))}
+    k = next(k for k, a in enumerate(x.arms) if a.crosswalk == "lines" and a.photo is None)
+    arm, bare = x.arms[k], Mouth(clear=True, likely_clear=True, scores=(0.05, 2.0, 0.0, 0.0))
+    ix.lay_out(x, roads)
+    lg = arm.legs[0]
+    there = lg.at((lg.clear_s - lg.s0) * lg.sgn)[0] + arm.axis * 2.0
+    ix.lay_out(x, roads, [(77, there, "lines", "lines")],
+               seen=lambda a: bare if a is arm else Mouth(kind="lines", at=8.0))
+    assert arm.crosswalk == "lines" and arm.photo == "map"
+
+
 def test_a_rainbow_crosswalk_of_an_intersection_is_no_brick():
     """Its red half stands out like brick. Red lies where it does in the photo."""
     from driftmaps.geometry import network

@@ -335,6 +335,9 @@ def test_a_stop_sign_beside_a_wide_corner_belongs_to_its_street(corner):
     found = intersections._signs(leg, sign, xz, 30.0, wide)
     assert [s["edge"] < 2.0 for s in found] == [True]
     assert intersections._signs(leg, sign, xz, 30.0, narrow) == []
+    sign[0].ref = "junction:7"  # the next intersection's
+    assert len(intersections._signs(leg, sign, xz, 30.0, wide, [7])) == 1
+    assert intersections._signs(leg, sign, xz, 30.0, wide, [8]) == []
 
 
 def test_a_stop_line_ends_at_the_real_curb_where_the_street_narrows(corner):

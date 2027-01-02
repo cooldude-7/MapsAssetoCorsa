@@ -391,6 +391,19 @@ def _mouth(draw):
     return gaussian_filter(px, (1.0, 1.0, 0)) + rng.normal(0, 2.0, px.shape)
 
 
+def test_a_crosswalk_from_an_island_to_the_far_corner_leans_a_lot():
+    """Its two lines lie 26 degrees off square to the street."""
+    from driftmaps.geometry.photo_road import read_mouth
+
+    def draw(px, t, a):
+        for at in (8.0, 11.0):
+            px[np.abs(t[:, None] - 0.49 * (a[None] - 6.0) - at) < 0.13] = WHITE
+
+    read = read_mouth(_mouth(draw))
+    assert read.kind == "lines" and read.lean == pytest.approx(0.49, abs=0.04)
+    assert read.at == pytest.approx(9.5, abs=0.4)
+
+
 def test_crosswalk_bars_and_lines():
     def ladder(px, t, a):
         px[np.ix_((t > 8) & (t < 11), (a % 1.1) < 0.5)] = WHITE
