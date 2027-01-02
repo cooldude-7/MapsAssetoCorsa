@@ -977,6 +977,7 @@ def test_the_bike_lane_of_the_map_is_no_bare_ground(left):
     read.verge_left = np.where(gap, np.nan, 3.5)
     _bike_sides(read, s, np.ones((ROWS, 2), bool), none)
     assert np.allclose(read.left, 5.42, atol=0.02)
+    assert read.bare_left.all() and read.lined_left.all() and not read.bare_right.any()
     # Curbs at the same distance all along say how wide it is, the sidewalk's back does not.
     for at, wide in ((5.9, 5.9), (9.5, 5.42)):
         curb = s % 4.0 < 1.0

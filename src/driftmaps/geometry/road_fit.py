@@ -1759,6 +1759,13 @@ def _bike_sides(read: RoadRead, s, bikes, curbed) -> None:
         odd = pale & ~(np.abs(room - wide) < BIKE_ALIKE_M)
         setattr(read, side, np.where(odd, line + wide + back, edge))
         setattr(read, f"curb_{side}", curb | odd)
+        # (what reads the outlines again leaves it there, also past the side streets)
+        for other in ("left", "right"):
+            for name in ("bare", "lined"):
+                if getattr(read, f"{name}_{other}") is None:
+                    setattr(read, f"{name}_{other}", np.zeros(len(v), bool))
+        setattr(read, f"bare_{side}", pale)
+        setattr(read, f"lined_{side}", pale)
         if out is not None:
             setattr(read, f"outside_{side}", np.where(odd, 0.0, out))
 
@@ -2372,9 +2379,10 @@ class PhotoRoads:
             setattr(read, f"curb_{side}", here if curb is None else curb | here)
             if out is not None:
                 setattr(read, f"outside_{side}", np.where(here, 0.0, out))
-            setattr(read, f"bare_{side}", here)
-            setattr(read, f"lined_{side}", here | _long_runs(lined[side], read.s,
-                                                            VERGE_LINE_LONG_M))  # fmt: skip
+            bare, line = (getattr(read, f"{k}_{side}") for k in ("bare", "lined"))
+            setattr(read, f"bare_{side}", here if bare is None else bare | here)
+            long = here | _long_runs(lined[side], read.s, VERGE_LINE_LONG_M)
+            setattr(read, f"lined_{side}", long if line is None else line | long)
             self.stats["verge_km"] += 0.5 * float(here.mean()) * (s[-1] - s[0]) / 1000.0
 
     def _lay_edge_lines(self, read: RoadRead, s, xz, left, curbed) -> None:
