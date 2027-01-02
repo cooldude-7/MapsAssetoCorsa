@@ -21,6 +21,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from driftmaps.app.settings import app_version
+
 __all__ = [
     "HISTORY_FILE",
     "Eta",
@@ -36,6 +38,7 @@ log = logging.getLogger(__name__)
 HISTORY_FILE = "build_times.json"
 MAX_RECORDS = 12  # builds remembered (newest last)
 STUCK_AFTER_S = 180.0  # a step this far over its usual time gets the advice to restart it
+SAME_FOR_ALL = 0.04  # the share of a build's time that does not grow with the map
 MIN_STEP_S = 3.0  # steps shorter than this say nothing about the computer's speed
 ROUGH_AFTER_S, ROUGH_AFTER_P = 60.0, 0.25  # first map: a rough figure only after this much
 _COUNT_RE = re.compile(r"\((?:[a-z]+ )?(\d+) of (\d+)\)")  # "(photo 3 of 40)"
@@ -143,14 +146,15 @@ def _steps(rec: dict) -> list[tuple[str, float, float]]:
 
 
 def _ratio(size: float | None, rec: dict) -> float:
-    """How much longer this map is than the record's (1 when either size is unknown)."""
+    """How much longer this map takes than the record's by its size (1 when either size is
+    unknown): a part of the time is the same for any map."""
     try:
         other = float(rec.get("size") or 0.0)
     except (TypeError, ValueError):
         other = 0.0
     if not size or other <= 0:
         return 1.0
-    return min(4.0, max(0.25, size / other))
+    return min(4.0, SAME_FOR_ALL + (1.0 - SAME_FOR_ALL) * size / other)
 
 
 def _same_kind(history: list[dict], kind: str) -> list[dict]:
@@ -182,6 +186,10 @@ class Eta:
         self.guess = not self.history and kind == "route"
         if self.guess:
             self.history = [starter_record()]
+        # Another version of the app may take much longer, or less, for the same map.
+        self.older = not self.guess and bool(self.history) and not any(
+            h.get("version") == app_version() for h in self.history
+        )
         self._clock = clock
         self._t0 = clock()
         self._lock = threading.Lock()
@@ -218,6 +226,7 @@ class Eta:
             "kind": self.kind,
             "size": self.size,
             "detail": self.detail,
+            "version": app_version(),
             "marks": marks,
             "total": round(now, 1),
             "when": int(time.time()),
@@ -231,6 +240,7 @@ class Eta:
         sums: dict[str, list[float]] = {}
         for age, rec in enumerate(reversed(self.history)):
             weight = 0.7**age * (2.0 if rec.get("detail") == self.detail else 1.0)
+            weight *= 4.0 if rec.get("version") == app_version() else 1.0
             ratio = _ratio(self.size, rec)
             per: dict[str, float] = {}
             for label, _p, took in _steps(rec):
@@ -321,5 +331,10 @@ class Eta:
             out["text"] = str(out["text"]).replace("about ", "roughly ")
             out["note"] = out["note"] or (
                 "A first guess: the app learns this computer's speed from its first map."
+            )
+        elif self.older:
+            out["text"] = str(out["text"]).replace("about ", "roughly ")
+            out["note"] = out["note"] or (
+                "A guess from maps an older version built: this one may be quicker or slower."
             )
         return out

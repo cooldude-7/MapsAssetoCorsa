@@ -7,6 +7,7 @@ import json
 
 from driftmaps.app import eta
 from driftmaps.app.jobs import Job
+from driftmaps.app.settings import app_version
 
 
 class Clock:
@@ -21,7 +22,7 @@ def record(scale=1.0, size=5.0, kind="route", detail="normal"):
     marks = [[0.0, 0.0, "Get ready"], [0.1, 60.0, "Download"], [0.4, 120.0, "Shape"],
              [0.8, 420.0, "Write"]]  # fmt: skip
     return {
-        "kind": kind,
+        "version": app_version(), "kind": kind,
         "size": size,
         "detail": detail,
         "marks": [[p, t * scale, label] for p, t, label in marks],
@@ -101,6 +102,25 @@ def test_a_slower_build_and_a_longer_road_stretch_what_is_left():
     assert long.snapshot()["text"] == "about 20 minutes left"
 
 
+def test_a_short_map_after_long_ones_is_not_given_a_quarter_of_their_time():
+    clock = Clock()
+    e = eta.Eta([record(scale=10.0, size=11.3)], size=1.0, clock=clock)  # that took 100 minutes
+    e.mark("Get ready", 0.0)
+    assert 9 * 60 < e.snapshot()["left_s"] < 15 * 60
+
+
+def test_times_of_an_older_version_are_called_a_guess():
+    clock, old = Clock(), record() | {"version": "0.9.0"}
+    e = eta.Eta([old], size=5.0, clock=clock)
+    e.mark("Get ready", 0.0)
+    snap = e.snapshot()
+    assert snap["text"] == "roughly 10 minutes left" and "older version" in snap["note"]
+    # One map of this version, and that counts most.
+    e = eta.Eta([old, record(scale=2.0), old], size=5.0, clock=clock)
+    e.mark("Get ready", 0.0)
+    assert e.snapshot()["left_s"] > 14 * 60 and "about" in e.snapshot()["text"]
+
+
 def test_one_slow_download_does_not_stretch_the_rest():
     clock = Clock()
     e = eta.Eta([record()], size=5.0, clock=clock)
@@ -149,7 +169,7 @@ def test_history_file_round_trip_and_damage(tmp_path):
     eta.save_record(path, e.record())
     (rec,) = eta.load_history(path)
     assert rec["total"] == 100.0 and [m[2] for m in rec["marks"]] == ["Get ready", "Shape"]
-    assert eta.typical_total_s([rec], "route", 6.0) == 200.0
+    assert eta.typical_total_s([rec], "route", 6.0) == 196.0
     assert eta.typical_total_s([rec], "area") == 0.0
     for _ in range(30):
         eta.save_record(path, e.record())
