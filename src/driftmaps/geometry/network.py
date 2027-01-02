@@ -49,7 +49,6 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
-from itertools import repeat
 from types import SimpleNamespace
 
 import numpy as np
@@ -127,6 +126,7 @@ from driftmaps.geometry.streetscape import (
     section_width,
 )
 from driftmaps.geometry.surface_check import TriangleField
+from driftmaps.parallel import on_threads
 from driftmaps.rows import unique_rows
 
 __all__ = [
@@ -1711,10 +1711,10 @@ def build_network(
             p = m.centre[0 if end == "start" else -1, [0, 2]]
             d = m.forward[0 if end == "start" else -1, [0, 2]] * (1.0 if end == "start" else -1.0)
             d = d / max(np.linalg.norm(d), 1e-9)
-            dist, i = route_tree.query(p)
-            reach = float(dist + 1.0)  # to just past the route's centre line
+            _, i = route_tree.query(p)
             hw = float(m.half_width[0 if end == "start" else -1])
-            ext = shapely.LineString([p - d * reach, p]).buffer(hw, cap_style="flat")
+            at_end = i in (0, len(model.centre) - 1)
+            ext = _back_to_the_route(p, d, hw, model.centre[i, [0, 2]], at_end)
             carriage[sr.index] = _union([carriage[sr.index], ext])
 
     # ---- Junctions ----------------------------------------------------------------------
@@ -3122,10 +3122,11 @@ def _photo_outline(
                 continue
         roads.append(n)
     todo = [todo[n] for n in roads]
-    places = [(at, none + op.SCAN_REACH_M + 0.5) for at, *_, none, _ in todo]
-    scans = curbs.patches(places) if curbs is not None else repeat(None)
-    for n, place, scan in zip(roads, todo, scans, strict=False):
-        centre, arms, mine, full, none, behind = place
+
+    def look(job: tuple[int, tuple]) -> tuple | None:
+        """What is added and taken at one place, and the islands there. Changes nothing."""
+        n, (centre, _, _, full, none, behind) = job
+        scan = None if curbs is None else curbs.patch(centre, none + op.SCAN_REACH_M + 0.5)
         disc = shapely.Point(centre).buffer(none + 14.0)
         whole, at, quads, fills = _roads_in(disc, sides, carriage, route_quads, corners, cut)
         slit = _clefts(whole)
@@ -3138,7 +3139,7 @@ def _photo_outline(
         edges = op.read_edges(pixels, whole, centre, behind, full, none, scan, verges=verges,
                               lanes=lanes, ends=ends, open_=small, theirs=theirs_)  # fmt: skip
         if not edges and scan is None:
-            continue
+            return None
         again = partial(op.read_edges, pixels, centre=centre, behind_m=behind,
                         full_m=full, none_m=none, scan=scan, first=whole,
                         verges=verges, lanes=lanes, ends=ends, open_=small,
@@ -3146,13 +3147,14 @@ def _photo_outline(
         times = op.TIMES if scan is not None else 1
         more, less = _until_it_fits(whole, edges, disc, again, times, medians, scan)
         more = _union([more, slit.difference(less)]) if slit else more
+        islands = None
         if scan is not None and not between:
             road = _road_and_islands(whole.union(more).difference(less), medians, disc)
             found, land = curb_scan.standing(scan, road, disc)
             found = curb_scan.with_holes(scan, found, _union([m for m in medians
                                                               if m.intersects(disc)]))  # fmt: skip
             found = curb_scan.with_noses(scan, found, road)
-            stand[n] = (shapely.Point(centre).buffer(full), found)
+            islands = (shapely.Point(centre).buffer(full), found)
             land = _no_crossing(land, [sides[k].xz for k in at])
             if land:  # up to the edge, with the gap between
                 gap = curb_scan.BESIDE_M + 0.2
@@ -3166,15 +3168,58 @@ def _photo_outline(
                 round_off = _rounded(_union([whole, more]).difference(less), land, disc)
                 more = _clean(_union([more, round_off[0]]).difference(round_off[1]))
                 less = _clean(_union([less, round_off[1]]).difference(round_off[0]))
-        over = _lay(more, less, at, carriage, quads, fills, mine, arms)
-        if over or more.intersects(cut):
-            cut = _clean(_union([cut, *over]).difference(more))
-        if left is not None:
-            now = _roads_in(disc, sides, carriage, route_quads, corners, cut)[0]
-            left[n] = now.intersection(shapely.Point(centre).buffer(full))
+        return more, less, at, quads, fills, islands
+
+    # Those far enough apart do not see what the others change: several at a time.
+    jobs = list(zip(roads, todo, strict=True))
+    discs = [shapely.Point(at).buffer(none + 14.0) for at, _, _, _, none, _ in todo]
+    for wave in _waves(discs):
+        for k, got in zip(wave, on_threads(look, [jobs[k] for k in wave]), strict=True):
+            if got is None:
+                continue
+            n, (centre, arms, mine, full, none, _) = jobs[k]
+            more, less, at, quads, fills, islands = got
+            if islands is not None:
+                stand[n] = islands
+            over = _lay(more, less, at, carriage, quads, fills, mine, arms)
+            if over or more.intersects(cut):
+                cut = _clean(_union([cut, *over]).difference(more))
+            if left is not None:
+                now = _roads_in(discs[k], sides, carriage, route_quads, corners, cut)[0]
+                left[n] = now.intersection(shapely.Point(centre).buffer(full))
     _close_gaps(sides, before, carriage, [*(j.fillets for j in corners), *route_quads],
                 list(zip(corners, rounded, strict=True)))  # fmt: skip
     return cut, stand
+
+
+def _back_to_the_route(
+    p: np.ndarray, d: np.ndarray, hw: float, to: np.ndarray, at_end: bool
+) -> shapely.Geometry:
+    """The pavement of a side road (half width `hw`) that begins at `p` in the direction `d`, on
+    to just past the route, whose nearest point is `to`: straight back. But where the route ends
+    short of `p` (`at_end`: a pin between two nodes of the street), to its end: straight back, a
+    street with a bend there lay over the lawn beside it."""
+    way = p - to
+    dist = float(np.hypot(*way))
+    if not at_end or dist <= hw:
+        return shapely.LineString([p - d * (dist + 1.0), p]).buffer(hw, cap_style="flat")
+    line = shapely.LineString([to - way / dist, p, p + d])
+    return line.buffer(hw, cap_style="flat", join_style="round")
+
+
+def _waves(discs: Sequence[shapely.Geometry]) -> list[list[int]]:
+    """The numbers of the `discs` in groups to be done one after the other: none meets another of
+    its group, nor one of a later group that comes before it in order."""
+    if not discs:
+        return []
+    at = np.zeros(len(discs), int)
+    near: list[set[int]] = [set() for _ in discs]
+    for a, b in shapely.STRtree(discs).query(discs, predicate="intersects").T.tolist():
+        if b < a:
+            near[a].add(b)
+    for k, before in enumerate(near):
+        at[k] = max((at[j] + 1 for j in before), default=0)
+    return [np.flatnonzero(at == w).tolist() for w in range(int(at.max()) + 1)]
 
 
 def _nearer_to_others(n: int, places: Sequence[tuple[np.ndarray, float]]) -> shapely.Geometry:

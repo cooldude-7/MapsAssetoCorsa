@@ -139,3 +139,29 @@ def test_a_thin_hole_between_two_pieces_of_road_is_road_and_a_real_island_is_not
     assert abs(got.area - 1.6) < 0.5 and got.bounds[0] > -0.1 and got.bounds[2] < 4.1
     thin = shapely.box(-30, 5, -20, 5.4)  # a narrow median of concrete
     assert _thin_holes(paved.difference(thin), thin, route, cut).intersection(thin).is_empty
+
+
+def test_intersections_are_read_side_by_side_only_where_they_do_not_meet():
+    from driftmaps.geometry.network import _waves
+
+    discs = [shapely.Point(x, 0).buffer(10.0) for x in (0, 15, 100, 30, 115, 200)]
+    waves = _waves(discs)
+    assert waves == [[0, 2, 5], [1, 4], [3]]
+    assert _waves([]) == []
+    for wave in waves:  # none of a group meets another of it
+        assert not any(discs[a].intersects(discs[b]) for a in wave for b in wave if a != b)
+
+
+def test_a_road_beyond_the_routes_end_is_joined_to_that_end():
+    """The pin lies between two nodes of the street and the street bends at the second."""
+    from driftmaps.geometry.network import _back_to_the_route
+
+    p, d, end = np.zeros(2), np.array([-0.91, -0.41]), np.array([20.0, 19.0])
+    got = _back_to_the_route(p, d, 4.0, end, True)
+    assert shapely.LineString([end, p]).buffer(3.9, cap_style="flat").difference(got).area < 0.2
+    assert not got.intersects(shapely.Point(-d * 28.0).buffer(4.0))
+    # A road that turns off along the route goes straight back through its node, as ever.
+    got = _back_to_the_route(p, d, 4.0, np.array([3.0, 2.0]), True)
+    assert got.contains(shapely.Point(-d * 4.5))
+    got = _back_to_the_route(p, d, 4.0, end, False)
+    assert got.contains(shapely.Point(-d * 28.0))
