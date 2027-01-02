@@ -258,3 +258,21 @@ def test_the_edge_of_a_lane_through_a_paved_lot_says_nothing():
     assert not es.same_ground(patch(0.7), p, out)
     assert not es.same_ground(patch(0.5, step=0.14), p, out)
     assert not es.same_ground(patch(0.5), p, out, lambda q: np.full(len(q), 0.3))
+
+
+def test_a_small_step_in_the_routes_edge_is_evened_out_too():
+    """Two readings that meet 20 cm apart: what evens it out is a sliver of less than 0.2 m²."""
+    square = shapely.box(-4.0, 4.0, 4.0, 4.01)
+    route = np.array([shapely.box(x, -4, x + 4, 4) for x in range(-60, 60, 4)], object)
+    side = SimpleNamespace(xz=np.array([[0.0, 5.0], [0.0, 40.0]]), paved=True,
+                           start=("route", 1), end=("cut", 2))  # fmt: skip
+    corner = SimpleNamespace(node=1, xz=np.zeros(2), fillets=square)
+    net = SimpleNamespace(curbs=scan_of(ROAD), photo_pixels=None, intersections=[])
+    model = SimpleNamespace(centre=np.array([[-60.0, 0, 0], [60.0, 0, 0]]))
+    step = shapely.Polygon([(20, 4.01), (20, 3.8), (24, 3.97), (24, 4.01)])
+    cut = network._no_swings(
+        net, [corner], [side], [shapely.Polygon()], route, model, [], step, lambda again, cut: cut
+    )
+    road = shapely.union_all([*route, corner.fillets]).difference(cut)
+    assert es.wobbles(ROAD.difference(step), ENDS) and not es.wobbles(road, ENDS)
+    assert cut.difference(step).intersection(shapely.box(15, 3, 30, 4)).area > 0.1

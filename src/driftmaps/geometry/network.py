@@ -3150,10 +3150,16 @@ def _nearer_to_others(n: int, places: Sequence[tuple[np.ndarray, float]]) -> sha
     return _union(out)
 
 
-def _lay(more, less, at, carriage, quads, fills, mine, arms=()) -> list[shapely.Polygon]:
+def _lay(
+    more, less, at, carriage, quads, fills, mine, arms=(), fine=False
+) -> list[shapely.Polygon]:  # fmt: skip
     """Gives the junctions `mine` the pavement `more` and takes `less` off the side roads `at`
     and the corners `fills`. Changes those; returns what the route's surface `quads` has too
-    much."""
+    much. `fine`: small pieces count too. (What evens out a step of 25 cm between two readings is
+    a wedge of 0.1 m²: without those the step stayed.)"""
+    crumb, scrap, least = (
+        (0.01, 0.01, LEAST_MOVE_M) if fine else (0.3, 0.05, ROUTE_CUT_LEAST_M)
+    )  # fmt: skip
     over = []
     if not less.is_empty:
         for k in at:
@@ -3170,9 +3176,9 @@ def _lay(more, less, at, carriage, quads, fills, mine, arms=()) -> list[shapely.
         thin = 0.5 * ROUTE_CUT_TIP_M
         wide = _clean(_union(list(quads))).intersection(less).buffer(-thin).buffer(thin)
         over = [p for p in _polygons(wide, 0.0)
-                if p.area > 0.3 and not p.buffer(-0.5 * ROUTE_CUT_LEAST_M).is_empty]  # fmt: skip
+                if p.area > crumb and not p.buffer(-0.5 * least).is_empty]  # fmt: skip
     new: dict[int, list] = defaultdict(list)
-    for p in _polygons(more, 0.05):
+    for p in _polygons(more, scrap):
         new[min(range(len(mine)), key=lambda k: p.distance(shapely.Point(mine[k].xz)))].append(p)
     for k, ps in new.items():
         mine[k].fillets = _clean(_union([mine[k].fillets, *ps]).buffer(0.02).buffer(-0.02))
@@ -3212,7 +3218,7 @@ def _no_swings(
         here = _union([more, less])
         at = [k for k, g in enumerate(carriage) if sides[k].paved and g.intersects(here)]
         quads = route_quads[shapely.intersects(route_quads, here)]
-        over = _lay(more.difference(stands), less, at, carriage, quads, corners, corners)
+        over = _lay(more.difference(stands), less, at, carriage, quads, corners, corners, fine=True)
         cut = _clean(_union([cut, *over]).difference(more))
 
     none = shapely.Polygon()
