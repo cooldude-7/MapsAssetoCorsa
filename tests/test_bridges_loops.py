@@ -98,3 +98,20 @@ def test_a_medians_end_just_beyond_the_intersection_is_as_the_scan_has_it():
     bit = shapely.box(22, -1, 24, 1)
     got = _islands_as_scanned([(drawn, "raised_grass")], [(disc, [bit])], none, none, None)
     assert got[0][0].equals(drawn)
+
+
+def test_a_long_median_that_two_intersections_share_stays_whole():
+    """The first one's scan shows its west half, which the drawn one only just touches: it was
+    left out as a second island on the same spot."""
+    from driftmaps.geometry.network import _islands_as_scanned
+
+    none = shapely.Polygon()
+    drawn = shapely.box(-2, -1, 100, 1)
+    west, east = shapely.box(-32, -1, 1, 1), shapely.box(18, -1, 100, 1)
+    stand = [(shapely.Point(-38, 0).buffer(30.0), [west]),
+             (shapely.Point(60, 0).buffer(30.0), [east])]  # fmt: skip
+    for places in (stand, stand[::-1]):
+        ((got, kind),) = _islands_as_scanned([(drawn, "raised_concrete")], places, none, none, None)
+        assert kind == "raised_concrete"
+        got = got.intersection(shapely.box(-99, -9, 85, 9))  # (its far end is another place's)
+        assert got.symmetric_difference(shapely.box(-32, -1, 85, 1)).area < 1.0

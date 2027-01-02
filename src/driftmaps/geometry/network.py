@@ -3673,6 +3673,14 @@ def _islands_as_scanned(
             whole = _union([rest, *now]).buffer(0.4).buffer(-0.8).buffer(0.4)
             after += [(_without_jog(q, at), k) for q in _polygons(whole, 0.05)
                       if q.area >= SCAN_ISLAND_LEAST_M2]  # fmt: skip
+        # A long median of which another place has the rest, and that hardly overlaps with this.
+        for q in [q for q in found if q.intersects(disc)]:
+            k = next((k for k, (p, _) in enumerate(after) if p.intersects(q)), None)
+            if k is not None and q.difference(after[k][0]).area > SCAN_ISLAND_LEAST_M2:
+                both = _union([after[k][0], q]).buffer(0.4).buffer(-0.8).buffer(0.4)
+                after[k : k + 1] = [(g, after[k][1]) for g in
+                                    _polygons(both, SCAN_ISLAND_LEAST_M2)]  # fmt: skip
+                sure.append(q.buffer(0.6).intersection(disc.buffer(-1.0)))
         have = _union([p for p, _ in after]).buffer(0.3)
         after += [(q, kind_of(q, lanes, ground)) for q in found
                   if q.intersects(disc) and not q.intersects(have)]  # fmt: skip
