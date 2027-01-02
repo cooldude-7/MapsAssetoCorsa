@@ -303,6 +303,8 @@ def test_a_stop_line_behind_a_slanted_crosswalk_is_seen(corner):
             leg, ctx.locator(intersections.WHITE, up_only=False), arm.clear_t
         )
         assert r["crosswalk"] is not None and (r["bar"] is not None) == seen
+        if seen:  # (0.7 m behind it, not over it)
+            assert 0.4 < r["bar"] - r["ends"] < 1.0
 
 
 def test_a_stop_line_beside_a_built_out_corner_is_seen(corner):

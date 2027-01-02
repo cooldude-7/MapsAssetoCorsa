@@ -207,6 +207,7 @@ def _read(leg, lattice, clear):
             if cw is not None and cw[0] - 0.4 <= mid <= cw[1] + 0.4:
                 continue
             out["bar"] = float(mid)
+            out["ends"] = cw and cw[1]  # (the crosswalk, measured along the same slant)
             out["skew"] = round(float(np.degrees(np.arctan(skew))), 0)
             return out
     return out
@@ -395,7 +396,7 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
                     ):
                         flag("stop_far_from_line", road=road, m=round(s["d"] - r["bar"], 1))
                 if r["bar"] is not None:
-                    back = r["bar"] - max(r["clear"], r["crosswalk"][1] if r["crosswalk"] else 0)
+                    back = r["bar"] - max(r["clear"], r.get("ends") or 0.0)
                     if back < 0.4 or back > 8.0 and not arm.stop_seen:
                         flag("line_misplaced", road=road, m=round(back, 1))
                 if (not is_signal and arm.photo == "seen" and r["crosswalk"] is None
