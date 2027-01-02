@@ -360,6 +360,9 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
                     back = r["bar"] - max(r["clear"], r["crosswalk"][1] if r["crosswalk"] else 0)
                     if back < 0.4 or back > 8.0 and not arm.stop_seen:
                         flag("line_misplaced", road=road, m=round(back, 1))
+                if (not is_signal and arm.photo == "seen" and r["crosswalk"] is None
+                        and lg.length > r["clear"] + 7.0):  # fmt: skip
+                    flag("crosswalk_only_in_photo", road=road)
                 if is_signal and arm.public and not arm.link:
                     if lg.length < r["clear"] + 7.0:
                         continue

@@ -99,6 +99,17 @@ def test_the_photo_places_the_stop_line_at_a_stop_sign_or_shows_that_there_is_no
     # A crosswalk is not painted at a stop sign because something there looks like one.
     laid(kind="lines", at=6.0)
     assert x.arms[k].crosswalk is None
+    laid(kind="ladder", at=6.0, stop=8.8, scores=(0.08, 2.7, 0.0, 0.2), line=StopLine(8.8))  # a car
+    assert x.arms[k].crosswalk is None
+    # One with a clear stop line right behind it is: most such streets in Oakville have one.
+    for kind, bars in (("lines", 0.008), ("ladder", 0.13)):
+        laid(kind=kind, at=6.4, stop=9.2, lean=0.1, stop_lean=0.1, scores=(bars, 5.0, 0.01, 0.2),
+             line=StopLine(9.2, strength=0.2))  # fmt: skip
+        arm = x.arms[k]
+        assert (arm.crosswalk, arm.photo) == (kind, "seen")
+        assert arm.crosswalk_t == pytest.approx(6.4, abs=0.1)
+        assert arm.stop_t == pytest.approx(9.2, abs=0.1)
+        assert arm.lean[0] == pytest.approx(0.1)
 
 
 def test_a_crossing_minor_road_stops_on_both_sides_when_one_sign_is_mapped():

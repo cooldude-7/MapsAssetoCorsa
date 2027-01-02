@@ -300,6 +300,14 @@ def test_a_stop_line_ends_at_the_real_curb_where_the_street_narrows(corner):
     assert kinds(intersections.intersections(_at_corner(narrow, [sign], line))) == {}
 
 
+def test_a_crosswalk_of_the_photo_has_to_be_there_at_a_stop_sign_too(corner, monkeypatch):
+    net, arm = corner
+    missing = "crosswalk_only_in_photo"
+    assert missing not in kinds(intersections.intersections(_at_corner(net, [])))
+    monkeypatch.setattr(arm, "photo", "seen")
+    assert kinds(intersections.intersections(_at_corner(net, [])))[missing] == 1
+
+
 def test_every_approach_at_signals_needs_two_heads_of_its_own(corner):
     """Heads count for the junction in their pole's name, past the stop line, facing the
     approach; those of the next street's lights do not make this corner a signal."""

@@ -639,13 +639,31 @@ def _no_crosswalk(reads: Sequence[object | None]) -> list[bool]:
 LOCAL_STREETS = frozenset(("residential", "living_street", "unclassified", "service"))
 
 
-def _only_the_stop_line(read, local: bool):
-    """What the photo showed (`photo_road.Mouth`) at a stop sign's street, where marked
-    crosswalks are rare and only mapped ones are laid: its stop line, or that it has none.
-    Where a tree hides it, there is one unless all are `local` streets: hardly any has."""
+STOP_WALK_SURE, STOP_WALK_BARS = 0.13, 0.10  # of `photo_road.Mouth.scores`: its stop line, its bars
+STOP_WALK_M = (1.9, 4.0)  # from the crosswalk's middle to the stop line behind it
+
+
+def _walk_before_the_line(read) -> bool:
+    """Whether the crosswalk in the photo (`photo_road.Mouth`) of a stop sign's street is one:
+    a clear stop line stands right behind it. What else looks like two lines there (the gutter of
+    the crossed road, a driveway's edge, a car) has none, or not in that place."""
+    if read.kind is None or read.at is None or read.stop is None:
+        return False
+    if read.kind == "ladder" and read.scores[0] < STOP_WALK_BARS:
+        return False
+    lo, hi = STOP_WALK_M
+    return read.scores[3] >= STOP_WALK_SURE and lo <= read.stop - read.at <= hi
+
+
+def _as_at_a_stop(read, local: bool):
+    """What the photo showed (`photo_road.Mouth`) at a stop sign's street: its crosswalk, if that
+    is sure, and its stop line, or that it has none. Where a tree hides the line, there is one
+    unless all are `local` streets: hardly any has."""
     if read is None:
         return None
     line = StopLine() if read.line is None and local else read.line
+    if _walk_before_the_line(read):
+        return dataclasses.replace(read, brick=None)
     return dataclasses.replace(
         read, kind=None, at=None, lean=0.0, brick=None, stop=line.at if line else None,
         stop_lean=line.lean if line else 0.0, likely_clear=line is not None,
@@ -666,7 +684,7 @@ def lay_out(
     farther out (a big corner radius). At signals every arm has one, in the pattern known of the
     others where nothing shows its own, unless the photo shows that it has none. `seen(arm)`:
     what the aerial photo shows (`photo_road.Mouth`, along the arm's axis), at signals and
-    all-way stops.
+    where drivers stop.
 
     The paint is square to the arm's axis (or leans as in the photo), at one distance for both
     carriageways of a divided road: the farther of their two clear points."""
@@ -698,7 +716,7 @@ def lay_out(
         if seen is not None and x.kind in ("signal", "all_way") and not arm.link:
             photo = seen(arm)
         elif seen is not None and arm.ctrl is not None and arm.approach and not arm.link:
-            photo = _only_the_stop_line(seen(arm), local)
+            photo = _as_at_a_stop(seen(arm), local)
             line = photo.line if photo is not None else None
             arm.stop_colour = "white" if line is None else line.colour
         placed.append((arm, ds, o, axis, side, photo))
@@ -740,7 +758,7 @@ def lay_out(
             t_std = arm.clear_t + CROSSWALK_EDGE_M + CROSSWALK_LEN_M / 2
             t_far = max(t_std, float(np.median(at))) if at else t_std
             if arm.photo == "seen":
-                back = BRICK_BACK_M if kind in PAVED_WALKS else 1.0
+                back = BRICK_BACK_M if kind in PAVED_WALKS else 1.0 if x.kind == "signal" else 3.0
                 t_far = float(np.clip(photo.at, t_std - back, t_std + 14.0))
             elif photo is not None and photo.stop is not None:  # right before its stop line
                 back = STOP_LINE_SETBACK_M + (CROSSWALK_LEN_M + STOP_BAR_WIDTH_M) / 2
