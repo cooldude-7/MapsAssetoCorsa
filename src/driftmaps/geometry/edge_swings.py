@@ -667,10 +667,7 @@ def road_ends(route: np.ndarray, sides, joints) -> np.ndarray:
 
 
 def ndvi(pixels):
-    """The photo's NDVI at points; None without a photo."""
+    """How green the photo is at points; None without a photo."""
+    from driftmaps.geometry.aerial_ground import leafiness
 
-    def green(q: np.ndarray) -> np.ndarray:
-        px = np.asarray(pixels(q), float)
-        return (px[:, 3] - px[:, 0]) / (px[:, 3] + px[:, 0] + 1.0)
-
-    return green if pixels is not None else None
+    return None if pixels is None else lambda q: leafiness(pixels(q))

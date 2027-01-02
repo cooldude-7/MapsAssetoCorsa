@@ -151,6 +151,20 @@ def _smoothstep(a: float, b: float, x: np.ndarray) -> np.ndarray:
     return t * t * (3 - 2 * t)
 
 
+SHADE = 200.0  # (red and infrared together; a street in the sun 260, in the shade 110)
+
+
+def leafiness(px: np.ndarray) -> np.ndarray:
+    """(N,) how green the ground is, from (N, 4) red, green, blue and infrared, 0-255: the NDVI,
+    pavement 0.04-0.11 and a lawn 0.15-0.5. What the haze adds is most of what the photo has of
+    a shadow, and of asphalt in a tree's shade it made a lawn; so there the infrared has to be
+    more by itself."""
+    px = np.asarray(px, float)
+    if px.shape[1] < 4:
+        return np.full(len(px), np.nan)
+    return (px[:, 3] - px[:, 0]) / np.maximum(px[:, 3] + px[:, 0], SHADE)
+
+
 def _ndvi(rgbn: np.ndarray) -> np.ndarray:
     f = rgbn.astype(np.float32) / 255.0
     return (f[..., 3] - f[..., 0]) / (f[..., 3] + f[..., 0] + 1e-3)

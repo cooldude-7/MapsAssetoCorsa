@@ -860,3 +860,14 @@ def test_an_island_cut_in_two_by_a_signs_foot_is_one_and_two_with_a_way_through_
     assert curb_scan._in_one(way) == way
     beside = [shapely.box(0, 0, 1.4, 12), shapely.box(2.0, 0, 3.4, 12)]  # a narrow slot
     assert curb_scan._in_one(beside) == beside
+
+
+def test_asphalt_in_a_trees_shade_is_no_lawn():
+    """What the photo has there, as it was in the one where a curb went 3 m out into the road."""
+    from driftmaps.geometry.aerial_ground import leafiness
+
+    road, shade, lawn, lawn_in_shade = leafiness(np.array(
+        [[119, 113, 100, 139], [43, 50, 52, 63], [79, 83, 68, 192], [36, 41, 45, 75]]
+    ))  # fmt: skip
+    assert road < 0.12 and shade < 0.12
+    assert lawn > 0.3 and lawn_in_shade > 0.15

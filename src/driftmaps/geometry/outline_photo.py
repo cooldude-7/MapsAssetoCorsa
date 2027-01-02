@@ -18,6 +18,7 @@ import shapely
 from scipy.ndimage import binary_opening, maximum_filter1d, median_filter, uniform_filter1d
 
 from driftmaps.geometry import walk_ends
+from driftmaps.geometry.aerial_ground import leafiness
 from driftmaps.geometry.clip import only_areas
 from driftmaps.geometry.corner_photo import like_road_here
 from driftmaps.geometry.curb_line import as_laid
@@ -477,7 +478,7 @@ def _grassy(scan, sample, asphalt, p, normal) -> np.ndarray:
     with np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         light = np.nanmean(scan.lights(at), axis=1) / np.nanmedian(scan.lights(grid))
-        leaf = np.nanmean(_green(sample(at.reshape(-1, 2))).reshape(at.shape[:2]), axis=1)
+        leaf = np.nanmean(leafiness(sample(at.reshape(-1, 2))).reshape(at.shape[:2]), axis=1)
         return out | ((light > GRASS) & (leaf > GRASS_GREEN))
 
 
@@ -517,7 +518,7 @@ def _grass_before(scan, sample, asphalt, p, normal, step, wide=False) -> np.ndar
         ratio /= level(beside, size)
         out = (ratio > GRASS_ALONE) & bright
         if sample is not None:
-            leaf = level(_green(sample(at.reshape(-1, 2))).reshape(at.shape[:2]),
+            leaf = level(leafiness(sample(at.reshape(-1, 2))).reshape(at.shape[:2]),
                          int(AVERAGE_M / ALONG_M))  # fmt: skip
             # (a parking lane of new asphalt or a bus stop's concrete shines as bright, and has
             # its curb; the sidewalk behind a verge has the verge before and after it)
@@ -531,7 +532,7 @@ def _grass_before(scan, sample, asphalt, p, normal, step, wide=False) -> np.ndar
             far /= level(np.where(on, scan.lights(road), np.nan), size)
             out &= ~(far < VERGE_LIGHT)
             if sample is not None:
-                leaf = level(_green(sample(at.reshape(-1, 2))).reshape(at.shape[:2]),
+                leaf = level(leafiness(sample(at.reshape(-1, 2))).reshape(at.shape[:2]),
                              int(AVERAGE_M / ALONG_M))  # fmt: skip
                 out &= ~(leaf < GRASS_GREEN)
     return out
@@ -548,7 +549,7 @@ def _bare_sides(scan, sample, asphalt, p, normal, shut, there) -> tuple[np.ndarr
     order = np.roll(np.arange(n), -first)
     ends = np.flatnonzero(np.diff(np.r_[1, shut[order].astype(int), 1]))
     size = int(BARE_LONG_M / ALONG_M)
-    green = None if sample is None else (lambda q: _green(sample(q)))
+    green = None if sample is None else (lambda q: leafiness(sample(q)))
     for a, b in ends.reshape(-1, 2):
         k = order[a:b]
         share = uniform_filter1d(there[k].astype(float), size, mode="reflect")
@@ -607,7 +608,7 @@ def _nearer_asphalt(scan, sample, p, normal, edge) -> np.ndarray:
     right here, if that is nearer to the outline `p`."""
     from driftmaps.geometry.edge_swings import asphalt_ends
 
-    here = asphalt_ends(scan, p, normal, None if sample is None else lambda q: _green(sample(q)))
+    here = asphalt_ends(scan, p, normal, None if sample is None else lambda q: leafiness(sample(q)))
     with np.errstate(invalid="ignore"):
         return np.where(np.abs(here) < np.abs(edge), here, edge)
 
@@ -638,13 +639,6 @@ def _on_to_the_corner(p, normal, verge, known, grass, curb) -> np.ndarray:
                     break
                 out[i] = off
     return out
-
-
-def _green(px: np.ndarray) -> np.ndarray:
-    px = np.asarray(px, float)
-    if px.shape[1] < 4:
-        return np.full(len(px), np.nan)
-    return (px[:, 3] - px[:, 0]) / (px[:, 3] + px[:, 0] + 1e-3)
 
 
 def _between(v: np.ndarray) -> np.ndarray:
@@ -733,7 +727,7 @@ def _pale_edge(scan, sample, p, normal, across) -> np.ndarray:
         ok = out - inner > PALE_STEP[0] * road
     if sample is not None:
         q = p[:, None] + normal[:, None] * (across[None, ::4, None] + 0.7)
-        leaf = _along(_green(sample(q.reshape(-1, 2))).reshape(q.shape[:2]))
+        leaf = _along(leafiness(sample(q.reshape(-1, 2))).reshape(q.shape[:2]))
         ok &= ~(np.repeat(leaf, 4, axis=1)[:, : len(across)] > PALE_LEAF)
     v = np.clip((rise - PALE_STEP[0]) / (PALE_STEP[1] - PALE_STEP[0]), 0.0, 1.0)
     side = np.pad(rise, ((0, 0), (1, 1)), constant_values=-np.inf)

@@ -2288,8 +2288,9 @@ class PhotoRoads:
             self.stats["flush_km"] += float(on.mean()) * (s[-1] - s[0]) / 1000.0
 
     def _green(self, xz: np.ndarray) -> np.ndarray:
-        px = np.asarray(self.ground.sample_at(xz, RES_M), float)
-        return (px[:, 3] - px[:, 0]) / (px[:, 3] + px[:, 0] + 1.0)
+        from driftmaps.geometry.aerial_ground import leafiness
+
+        return leafiness(self.ground.sample_at(xz, RES_M))
 
     def read_small(self, s, xz, left, half) -> RoadFit | None:
         """A small street between its curbs: the photo is no witness there (trees, parked cars),
