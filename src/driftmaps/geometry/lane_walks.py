@@ -63,6 +63,18 @@ def read_rainbow(px: np.ndarray) -> tuple[float, float, float] | None:
     return (on[0] + on[-1] + 1) / 2.0, slope, float(np.clip(on[-1] - on[0] + 5, 22, 45))
 
 
+def red_first(px: np.ndarray, row: float, lean: float, wide: float) -> bool:
+    """Whether the rainbow that `read_rainbow` found in the strip `px` starts with red and ends
+    with violet along the lane; the other way round otherwise."""
+    f = np.nan_to_num(px[..., :3]) / 255.0
+    t, w = f.shape[:2]
+    c = np.round(lean * (np.arange(w) - (w - 1) / 2.0))
+    off = np.arange(t)[:, None] - c[None] - row  # rows from the crosswalk's middle
+    red = f[..., 0] - f[..., 2]
+    near, far = (off < -1) & (off > -wide / 2), (off > 1) & (off < wide / 2)
+    return not (near.any() and far.any()) or red[near].mean() >= red[far].mean()
+
+
 def find(
     xs: Sequence[Intersection], sides: Sequence, pixels: Callable[[np.ndarray], np.ndarray]
 ) -> list[tuple[Intersection, Arm]]:
@@ -179,7 +191,10 @@ def _in_lane(xz: np.ndarray, half: float, pixels, end_m: float) -> Arm | None:
         return None
     kind, row, lean, wide = got
     i = int(np.clip(round(row), 0, len(p) - 1))
-    arm = Arm([], axis=way[i], origin=p[i], span=(-half, half), lean=(lean, 0.0))
+    # Painted from the axis' near side on, and there it is red.
+    turned = kind == "rainbow" and not red_first(px, row, lean, wide)
+    axis = -way[i] if turned else way[i]
+    arm = Arm([], axis=axis, origin=p[i], span=(-half, half), lean=(lean, 0.0))
     arm.crosswalk, arm.crosswalk_t, arm.photo = kind, 0.0, "seen"
     arm.crosswalk_wide = wide * COL_M
     return arm

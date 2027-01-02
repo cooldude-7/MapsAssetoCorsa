@@ -3,9 +3,10 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import shapely
 
-from driftmaps.geometry import lane_walks
+from driftmaps.geometry import lane_walks, network
 
 ISLAND = shapely.Polygon([(10, 10), (20, 11), (11, 20)])
 # The road's surface goes 5 m past the island's long side.
@@ -14,7 +15,7 @@ STRIPES = [(200, 60, 60), (220, 130, 60), (220, 200, 70), (70, 160, 80), (60, 90
            (120, 60, 160)]  # fmt: skip
 
 
-def photo(walk_at):
+def photo(walk_at, stripes=STRIPES):
     """Asphalt with a rainbow crosswalk square to the lane, `walk_at` metres along it."""
     along, out = np.array([-1.0, 1.0]) / np.sqrt(2), np.array([1.0, 1.0]) / np.sqrt(2)
 
@@ -23,7 +24,7 @@ def photo(walk_at):
         a, b = (q - [15.5, 15.5]) @ along - walk_at, (q - [15.5, 15.5]) @ out
         on = (np.abs(a) < 1.5) & (b > 0.0) & (b < 6.0)
         k = np.clip(((a + 1.5) / 0.5).astype(int), 0, 5)
-        px[on, :3] = np.array(STRIPES, float)[k[on]]
+        px[on, :3] = np.array(stripes, float)[k[on]]
         return px
 
     return sample
@@ -50,6 +51,18 @@ def test_a_rainbow_crosswalk_there():
     # Not a second time where the map's own lane had it, and none that the photo does not show.
     assert not lane_walks.find_beside([signal([found[0][1]])], [ISLAND], ROAD, photo(1.0))
     assert not lane_walks.find_beside([x], [ISLAND], ROAD, photo(99.0))
+
+
+def test_its_colours_run_the_way_they_do_in_the_photo():
+    """Painted red first from the axis' near side on: the axis turns with the photo's colours."""
+    along = np.array([-1.0, 1.0]) / np.sqrt(2)
+    for stripes, want in ((STRIPES, 1.0), (STRIPES[::-1], -1.0)):
+        [(_, arm)] = lane_walks.find_beside([signal()], [ISLAND], ROAD, photo(1.0, stripes))
+        assert arm.crosswalk == "rainbow"
+        assert arm.axis @ along == pytest.approx(want, abs=0.05)
+        start, _, across, _ = network._walk_axes(arm)
+        assert across @ along * want > 0.9  # from the red side to the violet one
+        assert (start - arm.origin) @ along * want < -1.0
 
 
 def test_a_median_has_no_lane_past_it():
