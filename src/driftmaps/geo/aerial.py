@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import io
 import math
+import os
 import threading
 import time
 import urllib.error
@@ -211,7 +212,7 @@ class AerialSource:
         self.bytes += len(data)
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(f".{threading.get_ident()}.part")
+            tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
             tmp.write_bytes(data)
             tmp.replace(path)
         if self.notify is not None:

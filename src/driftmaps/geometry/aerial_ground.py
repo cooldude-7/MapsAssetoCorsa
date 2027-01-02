@@ -70,6 +70,7 @@ map's geometry. Boulevard widths and channelizing islands are not changed.
 
 from __future__ import annotations
 
+import copy
 import functools
 import math
 import queue
@@ -240,6 +241,17 @@ class AerialGround:
         self._lock = threading.Lock()
         self._busy: dict[tuple[float, int, int], threading.Event] = {}  # being read right now
         self.probe_res = 0.2 if self.o.quality == "high" else 0.4
+
+    def __getstate__(self) -> dict:
+        """For another process: without the blocks, which it reads from the cache itself."""
+        keep = {k: v for k, v in self.__dict__.items() if k not in ("_lock", "_busy", "_blocks")}
+        src = keep["src"] = copy.copy(self.src)
+        src.notify = None
+        return keep
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        self._blocks, self._lock, self._busy = OrderedDict(), threading.Lock(), {}
 
     # -- blocks -----------------------------------------------------------------------------
 
@@ -1093,3 +1105,33 @@ def side_width_fn(ground: AerialGround, fix: EdgeFix) -> Callable:
         return np.maximum(half + c, 0.6 * half)
 
     return fn
+
+
+PIXELS_MANY = 50_000  # from so many on, what `Pixels` read is kept a while
+
+
+class Pixels:
+    """The photo's RGBN at (K, 2) places, as a build's roads are measured in it (`res` metres per
+    pixel); NaN where it cannot be read."""
+
+    def __init__(self, ground, res: float) -> None:
+        self.ground, self.res = ground, res
+        self._last: dict[int, np.ndarray] = {}
+
+    def __getstate__(self) -> dict:
+        return {"ground": self.ground, "res": self.res, "_last": {}}
+
+    def __call__(self, xz: np.ndarray) -> np.ndarray:
+        # (an intersection's outline is read again and again on the same grid)
+        key = hash(np.ascontiguousarray(xz).tobytes()) if len(xz) > PIXELS_MANY else None
+        got = self._last.get(key) if key is not None else None
+        if got is None:
+            try:
+                got = np.array(self.ground.sample_at(xz, self.res), float)
+            except AerialError:
+                return np.full((len(xz), 4), np.nan)
+            if key is not None:
+                while len(self._last) > 3:
+                    self._last.pop(next(iter(self._last)), None)
+                self._last[key] = got
+        return got.copy()

@@ -41,6 +41,12 @@ def _no_mapillary_token(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_processes(monkeypatch):
+    """Work stays in the tests' own process (`test_parallel.py` asks for others)."""
+    monkeypatch.setenv("DRIFTMAPS_PROCESSES", "0")
+
+
+@pytest.fixture(autouse=True)
 def _no_aerial_network(monkeypatch: pytest.MonkeyPatch):
     """No test downloads aerial photos: the opener fails at once (tests bring their own)."""
     from driftmaps.geo import aerial
