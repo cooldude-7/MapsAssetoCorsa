@@ -267,7 +267,7 @@ def test_threads_of_any_piece_of_the_road_go_at_the_end():
     island = shapely.box(-10.0, -0.01, 10.0, 0.01)
     route = np.array([shapely.box(x, -4, x + 4, 4).difference(island) for x in range(-60, 60, 4)])
     cut = shapely.union_all([shapely.box(-40, 3.7, 40, 3.98), shapely.box(-40, -4, 40, -3.7)])
-    speck = shapely.box(20.0, 6.0, 20.1, 6.1)  # in the sidewalk
+    speck = shapely.box(20.0, 6.0, 20.8, 6.8)  # in the sidewalk
     paved = shapely.union_all([shapely.box(50, 0, 56, 30), shapely.box(-30, -4.1, 30, -4.08),
                                speck])  # fmt: skip
     left, off = network._no_threads(paved, route, cut, island)
