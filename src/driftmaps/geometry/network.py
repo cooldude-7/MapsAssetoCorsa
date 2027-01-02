@@ -3483,13 +3483,16 @@ def _off_their_curbs(
     return out
 
 
+OFF_CURB_WRONG = 4.0
+
+
 def _until_it_fits(
     whole, edges, disc, read, times: int = 3, medians=(), scan=None
 ) -> tuple[shapely.Geometry, shapely.Geometry]:
     """What to add to the road `whole` and to take off it until its edges lie where they are
     seen: moved, `read` again from there (`times`: once for the photo alone, which is vague),
-    and at last without spurs and dents. Never off a curb that the `scan` has, to where it has
-    none: a round that fits better as a whole had bowed a corner out into the road."""
+    and at last without spurs and dents. To leave a curb that the `scan` has for where it has
+    none counts as far off: what fitted better as a whole had bowed a corner into the road."""
     from driftmaps.geometry import outline_photo as op
 
     best = None
@@ -3499,12 +3502,7 @@ def _until_it_fits(
             edges = read(whole, steep=steep)
         for k in range(times):
             more, less = op.redrawn(now, edges)
-            old, now = now, _clean(_union([now, more]).difference(less))
-            back = [] if scan is None else edge_swings.off_their_curbs(old, now, scan)
-            if back:
-                back = _union(back)
-                now = _clean(_union([now.difference(back), old.intersection(back)]))
-                more, less = _clean(more.difference(back)), _clean(less.difference(back))
+            now = _clean(_union([now, more]).difference(less))
             moved = max((float(np.abs(e.move).max()) for e in edges), default=0.0)
             if times == 1:
                 best = (0.0, now, more, less, 1)
@@ -3513,6 +3511,9 @@ def _until_it_fits(
             edges = read(now, steep=steep)
             # (always by the same measure: a line that may go anywhere finds itself right)
             wrong = sum(e.wrong for e in (edges if steep == op.STEEP[0] else read(now)))
+            if scan is not None:
+                left = edge_swings.off_their_curbs(whole, now, scan)
+                wrong += OFF_CURB_WRONG * sum(p.area for p in left)
             if best is None or wrong < best[0] - op.BETTER_M2:
                 best = (wrong, now, more, less, k + 1)
             if moved < op.AGAIN_M:
@@ -3520,6 +3521,10 @@ def _until_it_fits(
         if best[0] < op.BETTER_M2:
             break
     _, now, more, less, moves = best
+    left = [] if scan is None else edge_swings.off_their_curbs(whole, now, scan)
+    if left:  # (every time: there it stays as it was)
+        left = _union(left)
+        now, moves = _clean(_union([now.difference(left), whole.intersection(left)])), 2
     if times > 1:  # (with a scan)
         right = corner_fix.put_right(now, read)
         if right is not now:
