@@ -3285,6 +3285,9 @@ def _lay(
     return over
 
 
+SWING_BESIDE_M, ROAD_NEAR_M = 4.0, 5.0
+
+
 def _no_swings(
     net, junctions, sides, carriage, route_quads, model, medians, cut, rebuilt
 ) -> shapely.Geometry:  # fmt: skip
@@ -3299,18 +3302,15 @@ def _no_swings(
     ends = edge_swings.road_ends(model.centre[:, [0, 2]], sides, joints)
     stands, green = _union([p for p, _ in medians]), edge_swings.ndvi(net.photo_pixels)
 
-    def road(near: shapely.Geometry | None = None, shut_m: float = 0.1) -> shapely.Geometry:
-        """All of it, or what lies round one place: that is asked for again and again."""
+    def road(near: shapely.Geometry, shut_m: float = 0.1, room_m: float = ROAD_NEAR_M):
+        """What lies round one place."""
+        box = shapely.box(*near.bounds).buffer(room_m, join_style="mitre")
         parts = [g for g, r in zip(carriage, sides, strict=True) if r.paved]
         parts += [j.fillets for j in corners]
-        quads, off, on = route_quads, cut, stands
-        if near is not None:
-            box = shapely.box(*near.bounds).buffer(ROAD_NEAR_M, join_style="mitre")
-            parts = [g.intersection(box) for g in parts if g.intersects(box)]
-            quads = quads[shapely.intersects(quads, box)]
-            off, on = off.intersection(box), on.intersection(box)
-        whole = _union([*parts, *quads]).difference(off)
-        whole = _union([whole, on])
+        parts = np.array(parts, object)
+        quads = route_quads[shapely.intersects(route_quads, box)]
+        whole = _union([*shapely.intersection(parts[shapely.intersects(parts, box)], box), *quads])
+        whole = _union([whole.difference(cut.intersection(box)), stands.intersection(box)])
         return whole.buffer(shut_m).buffer(-shut_m) if shut_m else whole
 
     def lay(more, less) -> None:
@@ -3321,12 +3321,40 @@ def _no_swings(
         over = _lay(more.difference(stands), less, at, carriage, quads, corners, corners, fine=True)
         cut = _clean(_union([cut, *over]).difference(more))
 
+    # Looked at tile by tile, each with enough round it to see its own edges as they are: all of
+    # a long map at once takes gigabytes, and many times as long.
+    tiles = _tiles([*(g for g, r in zip(carriage, sides, strict=True) if r.paved),
+                    *(j.fillets for j in corners), *route_quads, stands])  # fmt: skip
+
+    def each(look, shut_m: float = 0.1) -> list:
+        """`look(its road, whether points lie in it, the tile)` of every tile, in order."""
+        def one(tile):
+            x0, z0, x1, z1 = tile.bounds
+            within = lambda p: (x0 <= p[0] < x1) and (z0 <= p[1] < z1)  # noqa: E731
+            return look(road(tile, shut_m, TILE_ROOM_M), within, tile)
+
+        return on_threads(one, tiles)
+
+    def evened(find) -> tuple[list, list]:
+        """(what to add, what to take off) for what `find` has of the edges of each tile."""
+        def one(now, within, _tile):
+            found = [w for w in find(now) if within(w.at)]
+            return edge_swings.even_out(now, found) if found else None
+
+        got = [g for g in each(one) if g is not None]
+        return [a for a, _ in got], [b for _, b in got]
+
+    def swings() -> list:
+        return [f for got in each(lambda now, within, _tile: [
+            f for f in edge_swings.find(now, net.curbs, green, ends) if within(f.middle)
+        ]) for f in got]  # fmt: skip
+
     none = shapely.Polygon()
-    found = edge_swings.find(road(), net.curbs, green, ends)
+    found = swings()
     if found:
         again = [(f.middle, f.half_m + SWING_BESIDE_M) for f in found if not f.jog]
         cut = rebuilt(again, cut) if again else cut
-        for f in edge_swings.find(road(), net.curbs, green, ends):
+        for f in swings():
             here = f.piece.buffer(0.02)
             if f.jog:  # (two readings that disagree: a long taper between them)
                 now = road(here)
@@ -3335,36 +3363,55 @@ def _no_swings(
                 lay(here, none)
             elif not any(shapely.LineString(r.xz).crosses(here) for r in sides):
                 lay(none, here)
-    thin = edge_swings.hairs(road())
-    if thin:
-        lay(none, _union(thin).difference(stands))
+    thin = _union(each(
+        lambda now, _within, tile: _union(edge_swings.hairs(now)).intersection(tile)))  # fmt: skip
+    if not thin.is_empty:
+        lay(none, thin.difference(stands))
+
+    def curves(now, within, _tile):
+        at = edge_swings.kinks(now, ends)
+        return edge_swings.without_kinks(now, at[[within(p) for p in at]] if len(at) else at)
+
     for _ in range(2):
-        now = road()
-        more, less = edge_swings.without_kinks(now, edge_swings.kinks(now, ends))
+        got = each(curves)
+        more, less = ([g for both in got for g in both[k]] for k in (0, 1))
         if not more and not less:
             break
         lay(_union(more), _union(less).difference(stands))
-    loose = edge_swings.unheld(now := road(), net.curbs, green, ends, stands)
-    if loose:
-        more, less = edge_swings.even_out(now, loose)
-        lay(more, less.difference(stands))
+    more, less = evened(lambda now: edge_swings.unheld(now, net.curbs, green, ends, stands))
+    if more:
+        lay(_union(more), _union(less).difference(stands))
     for _ in range(2):
-        uneven = edge_swings.wobbles(now := road(), ends, stands)
-        if not uneven:
+        more, less = evened(lambda now: edge_swings.wobbles(now, ends, stands))
+        if not more:
             break
-        more, less = edge_swings.even_out(now, uneven)
-        lay(more, less.difference(stands))
+        lay(_union(more), _union(less).difference(stands))
     # What lies beside the moved edges: first the threads, which make slits of what is no road.
-    thin = edge_swings.threads(road(shut_m=0.0)).difference(stands)
+    thin = _union(each(lambda now, _within, tile: edge_swings.threads(now).intersection(tile), 0.0))
+    thin = thin.difference(stands)
     lay(none, thin)
     if not thin.is_empty:  # (thinner than anything that is taken off the route on its own)
         over = _union(list(route_quads[shapely.intersects(route_quads, thin)]))
         cut = _clean(_union([cut, over.intersection(thin).buffer(0.002)]))
-    lay(edge_swings.slits(road(shut_m=0.0)), none)
+    lay(_union(each(lambda now, _within, tile: edge_swings.slits(now).intersection(tile), 0.0)),
+        none)  # fmt: skip
     return cut
 
 
-SWING_BESIDE_M, ROAD_NEAR_M = 4.0, 5.0
+TILE_M, TILE_ROOM_M = 200.0, 60.0
+
+
+def _tiles(parts: Sequence[shapely.Geometry]) -> list[shapely.Polygon]:
+    """Squares of `TILE_M` that together hold all of the `parts`, only those with any in them."""
+    parts = np.array([g for g in parts if not g.is_empty], object)
+    if not len(parts):
+        return []
+    x0, z0, x1, z1 = shapely.total_bounds(parts) / TILE_M
+    i, j = (v.ravel() for v in np.meshgrid(np.arange(np.floor(x0), np.floor(x1) + 1),
+                                           np.arange(np.floor(z0), np.floor(z1) + 1)))  # fmt: skip
+    boxes = shapely.box(i * TILE_M, j * TILE_M, (i + 1) * TILE_M, (j + 1) * TILE_M)
+    used = np.unique(shapely.STRtree(boxes).query(parts, predicate="intersects")[1])
+    return list(boxes[used])
 
 
 CLEFT_M = 0.45  # two streets' ends that leave twice that or less between them are one road
