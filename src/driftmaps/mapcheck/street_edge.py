@@ -481,7 +481,7 @@ def _on_grass(scan, p, normal, half, green) -> list[tuple[int, float]]:
 
 def edge_swing(ctx: Ctx) -> dict[str, list[dict]]:
     """Bulges and dents of the road's edge that no real curb has, and curbs that are not laid
-    as curbs are: in straight lines and arcs."""
+    as curbs are: in straight lines and arcs. Not where the same pavement goes on beyond it."""
     net = ctx.net
     scan = getattr(net, "curbs", None)
     curbed = net.urban_bands.get("curb") if net is not None else None
@@ -492,7 +492,10 @@ def edge_swing(ctx: Ctx) -> dict[str, list[dict]]:
     joints = [x.centre for x in net.intersections]
     joints += [j.xz for j in getattr(net, "junctions", ())]
     ends = edge_swings.road_ends(ctx.geo.model.centre[:, [0, 2]], net.side_roads, joints)
-    found = edge_swings.find(road, scan, _green(net), ends)
+    green = _green(net)
+    found = [f for f in edge_swings.find(road, scan, green, ends)
+             if (patch := scan.patch(f.middle, f.half_m + 5.0)) is None
+             or not edge_swings.same_ground(patch, f.p, f.out, green)]  # fmt: skip
     hits = [{**ctx.where(f.middle), "metres": round(f.deep, 1), "length": round(2 * f.half_m, 1)}
             for f in found if not f.jog]  # fmt: skip
     steps = [{**ctx.where(f.middle), "metres": round(f.deep, 1)} for f in found if f.jog]

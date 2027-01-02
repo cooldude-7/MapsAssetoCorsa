@@ -52,6 +52,9 @@ THREAD_M, SLIT_M, THREAD_LONG_M = 0.05, 0.16, 0.2
 # into these the edge is laid anew.
 BEND_SMOOTH_M, BEND_FLAT, BEND_GAP_M, BEND_TURNS = 1.0, 0.6, 3.0, 20.0
 BEND_LONG_M, BEND_BESIDE_M = 14.0, 5.0
+BEND_HELD = 0.7
+# The same ground on both sides of an edge: so far from it, so little brighter or darker.
+SAME_AT_M, SAME_LIGHT, SAME_CURB = (0.6, 2.2), 0.07, 0.2
 BEND_M = (0.5, 3.0)  # so deep; what is deeper is a place to turn or a bay of its own
 # A kink: the edge turns by so many degrees within a metre. It becomes a curve of one of these
 # radii, if that changes so little.
@@ -208,6 +211,9 @@ def real_bend(patch, p: np.ndarray, normal: np.ndarray, line: np.ndarray, green=
     run along `line` (N, 2)."""
     off = shapely.distance(shapely.points(p), shapely.LineString(line))
     far = off > 0.4 * off.max()
+    curb = _curbed(patch, p, normal)[far].mean()
+    if curb >= BEND_HELD:  # (near enough to both of them, if they lie that near each other)
+        return True
     t = np.gradient(line, axis=0)
     out = np.stack([t[:, 1], -t[:, 0]], axis=1) / np.maximum(np.hypot(*t.T), 1e-9)[:, None]
     out *= np.where((out * normal).sum(axis=1) < 0.0, -1.0, 1.0)[:, None]
@@ -215,7 +221,25 @@ def real_bend(patch, p: np.ndarray, normal: np.ndarray, line: np.ndarray, green=
                    for q, n in ((p, normal), (line, out)))  # fmt: skip
     if there and not here:
         return False
-    return bool(here or _curbed(patch, p, normal)[far].mean() >= REAL)
+    return bool(here or curb >= REAL)
+
+
+def same_ground(patch, p: np.ndarray, normal: np.ndarray, green=None) -> bool:
+    """Whether the ground goes on beyond the edge `p` as it is before it: a lane through a paved
+    lot or a gravel yard, whose own edge nobody can see, there or here."""
+    if _curbed(patch, p, normal).mean() > SAME_CURB:
+        return False
+    beside = np.linspace(*SAME_AT_M, 6)[None, :, None]
+    sides = [p[:, None] + sign * normal[:, None] * beside for sign in (-1.0, 1.0)]
+    with warnings.catch_warnings(), np.errstate(invalid="ignore"):
+        warnings.simplefilter("ignore")
+        road, other = (np.nanmean(patch.lights(at), axis=1) for at in sides)
+        unlike = np.abs(other / road - 1.0)
+        if not np.isfinite(unlike).mean() > 0.3 or not np.nanmedian(unlike) < SAME_LIGHT:
+            return False
+        if green is None:
+            return True
+        return bool(np.nanmedian(green(sides[1].reshape(-1, 2))) < GRASS_GREEN)
 
 
 def _ends_at(off: np.ndarray) -> bool:

@@ -237,3 +237,24 @@ def test_an_edge_that_nothing_holds_runs_straight_and_a_real_bend_stays():
     assert off.area < 0.4 * was.area
     for real in (scan_of(road), light_scan(road)[0]):  # a curb, or the asphalt ends there
         assert es.unheld(road, real, ends=ends) == []
+
+
+def test_the_edge_of_a_lane_through_a_paved_lot_says_nothing():
+    """The same pavement lies on both sides of it, so there is no edge to compare it with; with a
+    lawn beside the lane there is."""
+    x = np.arange(-10.0, 10.0, es.ALONG_M)
+    p, out = np.stack([x, np.full(len(x), 4.0)], axis=1), np.tile([0.0, 1.0], (len(x), 1))
+
+    def patch(beyond, step=0.0):
+        rng = np.random.default_rng(5)
+        return SimpleNamespace(
+            heights=lambda at: np.where(at[..., 1] > 4.0, step, 0.0)
+            + rng.normal(0.0, 0.003, at.shape[:-1]),
+            lights=lambda at: np.where(at[..., 1] > 4.0, beyond, 0.5)
+            + rng.normal(0.0, 0.01, at.shape[:-1]),
+        )
+
+    assert es.same_ground(patch(0.5), p, out)
+    assert not es.same_ground(patch(0.7), p, out)
+    assert not es.same_ground(patch(0.5, step=0.14), p, out)
+    assert not es.same_ground(patch(0.5), p, out, lambda q: np.full(len(q), 0.3))
