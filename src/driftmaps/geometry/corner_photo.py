@@ -47,7 +47,7 @@ def like_road(px: np.ndarray, road: np.ndarray) -> np.ndarray | None:
     """(H, W) from 1 (looks like the pixels of `road`) to -1 (does not), of an RGB(N) photo."""
     if road.sum() * STEP_M**2 < ROAD_LEAST_M2:
         return None
-    lum, tint = _colours(px)
+    lum, tint, _ = _colours(px)
     return _alike(lum, tint, lum[road], tint[road])
 
 
@@ -58,7 +58,7 @@ def like_road_here(
     intersection was repaved, the next one was not. Only `where` that is asked (else 0)."""
     if road.sum() * STEP_M**2 < ROAD_LEAST_M2:
         return None
-    lum, tint = _colours(px)
+    lum, tint, known = _colours(px)
     n, reach = int(round(TILE_M / STEP_M)), int(round(TILE_REACH_M / STEP_M))
     out = np.zeros(lum.shape)
     few = np.s_[::3, ::3]  # neighbouring pixels say the same
@@ -72,20 +72,27 @@ def like_road_here(
                 near = road[wide][few]
                 if near.sum() * 9 * STEP_M**2 > ROAD_LEAST_M2:
                     break
-            out[tile] = _alike(lum[tile], tint[tile], lum[wide][few][near], tint[wide][few][near])
+            # (the road has moved somewhere else since it was last asked about, mostly)
+            key = (i, j, r, near.tobytes())
+            if key not in known:
+                known[key] = _alike(
+                    lum[tile], tint[tile], lum[wide][few][near], tint[wide][few][near]
+                )
+            out[tile] = known[key]
     return out
 
 
-_LAST: dict[int, tuple[np.ndarray, np.ndarray]] = {}  # the colours of the last few photos
+# The colours of the last few photos, and what each of their tiles looked like beside which road.
+_LAST: dict[int, tuple[np.ndarray, np.ndarray, dict]] = {}
 
 
-def _colours(px: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Brightness and tint without the paint. An intersection is asked about again and again
-    while its edges move, so the last few are kept."""
+def _colours(px: np.ndarray) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Brightness and tint without the paint, and `like_road_here`'s tiles so far. An
+    intersection is asked about again and again while its edges move, so the last few are kept."""
     key = hash(np.ascontiguousarray(px).tobytes())
     got = _LAST.get(key)
     if got is None:
-        got = _colours_of(px)
+        got = (*_colours_of(px), {})
         while len(_LAST) > 2:
             _LAST.pop(next(iter(_LAST)), None)
         _LAST[key] = got
