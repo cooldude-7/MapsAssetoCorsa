@@ -3236,7 +3236,7 @@ def _photo_outline(
     discs = [shapely.Point(at).buffer(none + 14.0) for at, _, _, _, none, _ in todo]
     for wave in _waves(discs):
         places = on_threads(gather, [jobs[k] for k in wave])
-        fitted = apart(_fit_place, [p for p, _ in places])
+        fitted = apart(_fit_place, [p for p, _ in places], 2)  # (each takes seconds)
         for k, (_, (at, quads, fills)), got in zip(wave, places, fitted, strict=True):
             if got is None:
                 continue

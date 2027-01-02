@@ -132,12 +132,12 @@ def crew() -> Iterator[None]:
         mine.stop()
 
 
-def apart[T, R](fn: Callable[[T], R], items: Iterable[T]) -> list[R]:
+def apart[T, R](fn: Callable[[T], R], items: Iterable[T], least: int = APART_LEAST) -> list[R]:
     """`[fn(x) for x in items]` in several processes: `fn` is a module's own function, and it,
-    the items and the results can be pickled. Inside a `crew`; without one, for a few items or
-    where processes do not work, `on_threads`."""
+    the items and the results can be pickled. Inside a `crew`; without one, for fewer than `least`
+    items or where processes do not work, `on_threads`."""
     items, mine = list(items), _crew
-    if mine is None or mine.failed or len(items) < (2 if mine.pool else APART_LEAST):
+    if mine is None or mine.failed or len(items) < (2 if mine.pool else least):
         return on_threads(fn, items)
     try:
         return mine.run(fn, items)
