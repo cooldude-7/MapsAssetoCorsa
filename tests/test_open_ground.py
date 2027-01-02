@@ -319,11 +319,18 @@ def test_without_a_photo_only_a_dense_row_of_shops():
     assert PavedFront([(0.0, 14.0), (5.0, 14.0)]).area([STRIP]).is_empty
 
 
-def test_the_pavement_goes_on_to_the_shops():
+@pytest.mark.parametrize("stray", [False, True])
+def test_the_pavement_goes_on_to_the_shops(stray):
     shops = shapely.box(-50, 10, 50, 30)
-    b = og.plan_open_ground(osm.OpenGround(), _ctx(
-        fronts=shapely.box(-50, 1.6, 50, 3.0), walks=shapely.box(-110, 3.0, 110, 5.0),
-        buildings=[shops]))  # fmt: skip
+    ctx = dict(fronts=shapely.box(-50, 1.6, 50, 3.0), walks=shapely.box(-110, 3.0, 110, 5.0),
+               buildings=[shops])  # fmt: skip
+    if stray:  # as left between the roads of a long map
+        road = shapely.GeometryCollection(
+            [shapely.box(-110, -5, 110, 5), shapely.LineString([(0, 90), (1, 90)])])
+        ctx = {**vars(_ctx(**ctx)), "paved": road}
+        b = og.plan_open_ground(osm.OpenGround(), og.GroundContext(**ctx))
+    else:
+        b = og.plan_open_ground(osm.OpenGround(), _ctx(**ctx))
     got = _area(b, "concrete")
     assert got.contains(shapely.box(-50, 5.1, 50, 9.9))
     assert got.bounds[1] > 4.9  # not across the street

@@ -107,6 +107,12 @@ class GroundContext:
     taken: Sequence[shapely.Geometry] = ()  # parking lots, pitches, ponds, driveways ...
     aerial: object | None = None
 
+    def __post_init__(self) -> None:
+        # A long map's roads can come with stray points or lines between them: such a collection
+        # has no boundary to ask for.
+        if self.paved.geom_type == "GeometryCollection":
+            self.paved = _union(_polys(self.paved, 0.0))
+
 
 @dataclass
 class GroundMesh:
