@@ -965,10 +965,26 @@ def test_the_bike_lane_of_the_map_is_no_bare_ground(left):
     read.verge_left, read.verge_right = np.full(ROWS, 3.5), np.full(ROWS, 3.5)
     tags = {"highway": "primary", "cycleway:left": "lane"}
     bikes = _bikes([tags] * ROWS, [left] * ROWS)
-    _bike_sides(read, s, bikes)
+    _bike_sides(read, s, bikes, none)
     PhotoRoads(None)._lay_verges(read, s, none)
     bike, other = (read.left, read.right) if left else (read.right, read.left)
-    assert np.allclose(bike[20:-20], 6.2) and np.allclose(other[20:-20], 3.97, atol=0.05)
+    assert np.allclose(bike[20:-20], 3.62 + 1.8, atol=0.02)
+    assert np.allclose(other[20:-20], 3.97, atol=0.05)
+    # Past a side street nothing is pale, and the photo's edge is that of the corners.
+    gap = (s > 0.4 * s[-1]) & (s < 0.6 * s[-1])
+    read = RoadRead(s, np.where(gap, 11.0, 6.2), np.full(ROWS, 6.2), ~none,
+                    tracks=[line(0.0, colour="yellow"), line(3.62)])  # fmt: skip
+    read.verge_left = np.where(gap, np.nan, 3.5)
+    _bike_sides(read, s, np.ones((ROWS, 2), bool), none)
+    assert np.allclose(read.left, 5.42, atol=0.02)
+    # Curbs at the same distance all along say how wide it is, the sidewalk's back does not.
+    for at, wide in ((5.9, 5.9), (9.5, 5.42)):
+        curb = s % 4.0 < 1.0
+        read = RoadRead(s, np.where(curb, at, 7.0), np.full(ROWS, 6.2), ~none, tracks=[],
+                        curb_left=curb)  # fmt: skip
+        read.verge_left = np.full(ROWS, 3.5)
+        _bike_sides(read, s, np.ones((ROWS, 2), bool), none)
+        assert np.allclose(read.left, wide, atol=0.02)
 
 
 def test_a_paler_lane_is_no_bare_ground():

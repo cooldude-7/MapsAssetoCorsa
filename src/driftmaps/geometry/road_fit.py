@@ -1706,15 +1706,61 @@ def _bikes(tags, along) -> np.ndarray:
                      zip(map(lanes_mod.bike_lanes, tags), along, strict=True)], bool)  # fmt: skip
 
 
-def _bike_sides(read: RoadRead, s, bikes) -> None:
+BIKE_ALIKE_M, BIKE_ALONG_M, BIKE_CURBS, BIKE_PAVED_M = 0.4, 120.0, 20, 1.8
+BIKE_PALE, BIKE_LINE_M = 0.15, 80.0
+BIKE_WIDE_M = 1.3, 3.0  # what it may measure, from the middle of the edge line to the curb
+
+
+def _bike_sides(read: RoadRead, s, bikes, curbed) -> None:
     """Pale ground right behind the edge line is the bike lane where the map has one (`bikes`, at
-    `s`): often of concrete, as bright as dust, and its curb too low for the laser."""
+    `s`): often of concrete, as bright as dust, where the photo shows no edge and the laser only
+    here and there a worn curb, or the back of the sidewalk. Such a lane is as wide as most of
+    the curbs near it say, or as they are built."""
     if bikes is None or not np.any(bikes):
         return
     read.bikes = np.stack([np.interp(read.s, s, b) > 0.5 for b in np.asarray(bikes, float).T], 1)
-    for i, side in enumerate(("verge_left", "verge_right")):
-        if (v := getattr(read, side)) is not None:
-            setattr(read, side, np.where(read.bikes[:, i], np.nan, v))
+    back = CURB_BACK_M * (np.interp(read.s, s, np.asarray(curbed, float)) > 0.5)
+    yellow = np.full(len(read.s), np.nan)
+    for t in read.tracks:
+        if t.colour == "yellow":
+            yellow = np.where(np.isfinite(t.offset), t.offset, yellow)
+    yellow = _fill(yellow, read.s, LINE_HOLD_M)
+    for i, (side, sign) in enumerate((("left", 1), ("right", -1))):
+        v = getattr(read, f"verge_{side}")
+        if v is None:
+            continue
+        pale = np.isfinite(v) & read.bikes[:, i]
+        setattr(read, f"verge_{side}", np.where(pale, np.nan, v))
+        if not pale.any():
+            continue
+        line, edge = np.full(len(v), np.nan), getattr(read, side)
+        for t in read.tracks:
+            if t.colour == "white":
+                o = sign * t.offset
+                with np.errstate(invalid="ignore"):
+                    k = (t.style == 1) & (o - sign * yellow > LANE_MIN_M) & ~(line < o)
+                line = np.where(k, o, line)
+        line = np.where(pale, v + VERGE_LINE_M, line)
+        # It runs beside the yellow line, past driveways and side streets too; and beside such a
+        # lane the edge is not seen between two pale stretches either.
+        if pale.sum() > BIKE_PALE * read.bikes[:, i].sum() and np.isfinite(yellow).any():
+            lane = _roll(line - sign * yellow, read.s, BIKE_LINE_M, 0.02)
+            line = sign * yellow + _fill(lane, read.s, BIKE_ALONG_M)
+            pale = read.bikes[:, i] & np.isfinite(line)
+        curb, out = getattr(read, f"curb_{side}"), getattr(read, f"outside_{side}")
+        curb = np.zeros(len(v), bool) if curb is None else curb
+        room = np.where(curb, edge - back - line, np.nan)
+        known = np.flatnonzero((room > BIKE_WIDE_M[0]) & (room < BIKE_WIDE_M[1]))
+        wide = np.full(len(v), BIKE_PAVED_M)
+        for k in np.flatnonzero(pale):
+            near = known[np.abs(read.s[known] - read.s[k]) < BIKE_ALONG_M]
+            if len(near) >= BIKE_CURBS:
+                wide[k] = np.median(room[near])
+        odd = pale & ~(np.abs(room - wide) < BIKE_ALIKE_M)
+        setattr(read, side, np.where(odd, line + wide + back, edge))
+        setattr(read, f"curb_{side}", curb | odd)
+        if out is not None:
+            setattr(read, f"outside_{side}", np.where(odd, 0.0, out))
 
 
 def _steady_beyond(gap: np.ndarray, bare: np.ndarray, s: np.ndarray) -> np.ndarray:
@@ -2098,7 +2144,7 @@ class PhotoRoads:
         if read is None:
             return None
         self._lay_curbs(read, s, xz, left, half, curbed)
-        _bike_sides(read, s, bikes)
+        _bike_sides(read, s, bikes, curbed)
         self._only_bare(read, s, xz, left)
         self._lay_verges(read, s, curbed)
         self._lay_edge_lines(read, s, xz, left, curbed)
@@ -2156,7 +2202,7 @@ class PhotoRoads:
         if read is None:
             return None
         self._lay_curbs(read, s, there, left, half, how["curbed"])
-        _bike_sides(read, s, bikes)
+        _bike_sides(read, s, bikes, how["curbed"])
         self._only_bare(read, s, there, left)
         self._lay_verges(read, s, how["curbed"])
         self._lay_edge_lines(read, s, there, left, how["curbed"])
