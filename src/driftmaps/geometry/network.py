@@ -3225,6 +3225,10 @@ def _no_swings(
         if not more and not less:
             break
         lay(_union(more), _union(less).difference(stands))
+    loose = edge_swings.unheld(now := road(), net.curbs, green, ends, stands)
+    if loose:
+        more, less = edge_swings.even_out(now, loose)
+        lay(more, less.difference(stands))
     for _ in range(2):
         uneven = edge_swings.wobbles(now := road(), ends, stands)
         if not uneven:

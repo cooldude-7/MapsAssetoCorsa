@@ -62,6 +62,15 @@ KINK_RADII_M, KINK_MOST_M2, KINK_NEAR_M = (2.5, 1.5, 0.9), 3.0, 0.6
 EVEN_TURN, EVEN_CORNER = 25.0, 100.0  # degrees in that length are a corner; how much stiffer
 EVEN_LONG_M, EVEN_LEAST_M, EVEN_MOST_M, EVEN_NONE_M, EVEN_END_M = 8.0, 0.08, 0.25, 0.012, 18.0
 
+# An edge that nothing holds (`unheld`): as stiff as for bends of that length, moved so much at
+# the most and at the least, looked at so far beyond both ends; the degrees of bends it loses at
+# the least, what share of them may be left, and how much the road itself may turn there.
+LOOSE_LONG_M, LOOSE_MOST_M, LOOSE_LEAST_M, LOOSE_BESIDE_M = 30.0, 1.5, 0.25, 6.0
+LOOSE_TURN, LOOSE_LESS, LOOSE_BEND, LOOSE_NONE_M = 12.0, 0.66, 20.0, 0.05
+# What holds one: a curb this near (lower than a planter), along most of such a length; or along
+# more than that share of what would be moved.
+HELD_M, NO_CURB_M, HELD_LONG_M, HELD_MOST = 0.4, 0.3, 12.0, 0.35
+
 
 def swings(ring: np.ndarray, least_m: float = DEEP_M) -> list[tuple[int, int, float]]:
     """(first point, number of steps, metres deep) of the swings of a closed outline `ring`
@@ -455,10 +464,13 @@ def without_kinks(road: shapely.Geometry, at: np.ndarray) -> tuple[list, list]:
     return more, less
 
 
-def evened(ring: np.ndarray, most_m: float = EVEN_MOST_M) -> np.ndarray:
+def evened(
+    ring: np.ndarray, most_m: float = EVEN_MOST_M, held: np.ndarray | None = None
+) -> np.ndarray:
     """The closed line `ring` (N, 2), a point every `ALONG_M`, as curbs are laid: straight lines
     and arcs that go over into each other. (What is held down is the change of its curvature: a
-    line and an arc have none.) No point moves by much more than `most_m`."""
+    line and an arc have none.) No point moves by much more than `most_m`. Where nothing holds it
+    (not `held`, (N,)) the line is much stiffer."""
     n = len(ring)
     d = sparse.eye(n, format="csc")
     d = sparse.csc_matrix((np.ones(n), (np.arange(n), (np.arange(n) + 1) % n)), (n, n)) - d
@@ -471,7 +483,10 @@ def evened(ring: np.ndarray, most_m: float = EVEN_MOST_M) -> np.ndarray:
     turn = np.abs(np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(axis=1)))
     corner = maximum_filter1d((turn > np.radians(EVEN_TURN)).astype(float), k, mode="wrap")
     corner = uniform_filter1d(corner, k, mode="wrap")
-    w, out = 1.0 + EVEN_CORNER * corner, ring
+    w, out = np.ones(n), ring
+    if held is not None:
+        w = np.where(held, 1.0, (EVEN_LONG_M / LOOSE_LONG_M) ** 6)
+    w = w + EVEN_CORNER * corner
     for _ in range(6):
         out = splu(sparse.csc_matrix(sparse.diags(w) + stiff)).solve(w[:, None] * ring)
         off = np.hypot(*(out - ring).T)
@@ -508,6 +523,95 @@ def wobbles(road: shapely.Geometry, ends: np.ndarray | None = None, stands=None)
     return out
 
 
+def unheld(
+    road: shapely.Geometry, scan, green=None, ends: np.ndarray | None = None, stands=None
+) -> list[Wobble]:  # fmt: skip
+    """Where the `road`'s edges bend to and fro with neither a curb nor the end of the asphalt
+    beside them (paving flush with the road, planters, parked cars), though the road there runs
+    on as good as straight."""
+    tree, looks = cKDTree(ends) if ends is not None and len(ends) else None, []
+    for poly in shapely.get_parts(road):
+        for ring in (poly.exterior, *poly.interiors) if poly.geom_type == "Polygon" else ():
+            if ring.length < RING_M:
+                continue
+            p = every(ring, ALONG_M)
+            n, none = len(p), np.zeros(len(p), bool)
+            q = evened(p, LOOSE_MOST_M, none)
+            off = np.hypot(*(q - p).T)
+            much = off > LOOSE_LEAST_M
+            if tree is not None and much.any():
+                much &= tree.query(p)[0] > EVEN_END_M
+            if stands is not None and much.any():
+                much[much] = ~shapely.dwithin(stands, shapely.points(p[much]), 1.5)
+            if not much.any():
+                continue
+            more = int(LOOSE_BESIDE_M / ALONG_M)
+            runs = [np.arange(a - more, b + more + 1)[:n] % n
+                    for a, b in _runs(much, off, LOOSE_NONE_M) if _straighter(p, q, a, b)]
+            if runs:
+                looks.append((poly, ring, p, much, runs))
+    at = [p[k] for _, _, p, _, runs in looks for k in runs]
+    patches = iter(scan.patches([
+        (0.5 * (q.min(axis=0) + q.max(axis=0)), 0.5 * float(np.ptp(q, axis=0).max()) + 6.0)
+        for q in at]))  # fmt: skip
+    out = []
+    for poly, ring, p, much, runs in looks:
+        n, seen, held = len(p), np.ones(len(p), bool), np.ones(len(p), bool)
+        for k in runs:
+            if (patch := next(patches)) is None:
+                continue
+            t = p[(k + 2) % n] - p[(k - 2) % n]
+            normal = np.stack([t[:, 1], -t[:, 0]], axis=1) / np.hypot(*t.T)[:, None]
+            if shapely.contains_xy(poly, *(p[k] + 0.4 * normal).T).mean() > 0.5:
+                normal = -normal
+            seen[k] = there = _holds(patch, p[k], normal, green)
+            size = int(HELD_LONG_M / ALONG_M)
+            held[k] &= uniform_filter1d(there.astype(float), size, mode="nearest") > 0.6
+        if held.all():
+            continue
+        q = evened(p, LOOSE_MOST_M, held)
+        off = np.hypot(*(q - p).T)
+        for a, b in _runs(much & ~held & (off > LOOSE_LEAST_M), off, LOOSE_NONE_M):
+            if not _straighter(p, q, a, b):
+                continue
+            k = np.arange(a, b + 1) % n
+            if seen[k][off[k] > LOOSE_LEAST_M].mean() > HELD_MOST:  # (a short one, but real)
+                continue
+            edge = _between(ring, a / n, b / n)
+            piece = shapely.make_valid(shapely.Polygon(np.concatenate([edge, q[k][::-1]])))
+            worst = k[int(np.argmax(off[k]))]
+            out.append(Wobble(piece, p[worst], float(off[worst])))
+    return out
+
+
+def _holds(patch, p: np.ndarray, normal: np.ndarray, green=None) -> np.ndarray:
+    """(N,) whether right at the points `p` of an edge a curb stands or the asphalt ends."""
+    across = np.arange(-REACH_M, REACH_M + 0.5 * ACROSS_M, ACROSS_M)
+    size = int(AVERAGE_M / ALONG_M)
+    rise = steps(patch.heights, p, normal, across,
+                 lambda v: uniform_filter1d(v, size, axis=0, mode="nearest"))  # fmt: skip
+    curb = np.where(rise > NO_CURB_M, 0.0, curb_of_road(rise, ACROSS_M))
+    seen = curb[:, np.abs(across) < HELD_M].max(axis=1) > CURB_SURE
+    return seen | (np.abs(asphalt_ends(patch, p, normal, green) - 0.05) < HELD_M)
+
+
+def _straighter(p: np.ndarray, q: np.ndarray, a: int, b: int) -> bool:
+    """Whether the closed line `q` runs on straight from point `a` to `b` where `p` bends to and
+    fro."""
+    more = int(LOOSE_BESIDE_M / ALONG_M)
+    if b - a + 2 * more > len(p) // 2:
+        return False
+    k = np.arange(a - more, b + more + 1)
+    turns = []
+    for line in (p, q):
+        z = gaussian_filter1d(line, 2.0 / ALONG_M, axis=0, mode="wrap")
+        v = z[(k + 2) % len(p)] - z[(k - 2) % len(p)]
+        turns.append(np.degrees(np.unwrap(np.arctan2(v[:, 1], v[:, 0]))))
+    was, now = (float(np.abs(np.diff(t)).sum()) for t in turns)
+    return was - now > LOOSE_TURN and now < LOOSE_LESS * was and (
+        abs(turns[1][-1] - turns[1][0]) < LOOSE_BEND)
+
+
 def even_out(road: shapely.Geometry, found: list[Wobble]) -> tuple:
     """(what to add to the `road`, what to take off it) for even lines in place of wobbles."""
     whole = shapely.union_all([w.piece for w in found])
@@ -530,10 +634,12 @@ def _between(ring, a: float, b: float) -> np.ndarray:
     return np.concatenate([shapely.get_coordinates(g) for g in parts])
 
 
-def _runs(much: np.ndarray, off: np.ndarray) -> list[tuple[int, int]]:
+def _runs(
+    much: np.ndarray, off: np.ndarray, none_m: float = EVEN_NONE_M
+) -> list[tuple[int, int]]:
     """(first, last) of the stretches of a closed line round the places `much`, each to where the
     two lines meet on both sides."""
-    n, still = len(much), off > EVEN_NONE_M
+    n, still = len(much), off > none_m
     out, done = [], np.zeros(n, bool)
     for k in np.flatnonzero(much):
         if done[k]:

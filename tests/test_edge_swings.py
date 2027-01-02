@@ -220,3 +220,20 @@ def test_threads_beside_a_moved_edge_and_the_slits_they_leave_are_gone():
     assert len(shapely.get_parts(left)) == 1 and not list(left.interiors)
     bay = road.difference(shapely.box(20.0, 7.0, 30.0, 8.0))  # a real step stays
     assert es.threads(bay).is_empty and es.slits(bay).area < 0.01
+
+
+def test_an_edge_that_nothing_holds_runs_straight_and_a_real_bend_stays():
+    ends = np.array([[-100.0, 0.0], [100.0, 0.0]])
+    road = _street_with(
+        lambda x: 4.0 + 0.9 * np.sin(2 * np.pi * x / 22.0) * np.exp(-((x / 16.0) ** 4)))
+    flat, _ = light_scan(shapely.box(-100.0, -9.0, 100.0, 9.0))  # (paving, as dark as the road)
+    found = es.unheld(road, flat, ends=ends)
+    assert found and max(w.off_m for w in found) > 0.5
+    more, less = es.even_out(road, found)
+    even = road.difference(less).union(more)
+    straight = shapely.box(-100, -4, 100, 4)
+    off = even.symmetric_difference(straight).intersection(shapely.box(-12, 0, 12, 9))
+    was = road.symmetric_difference(straight).intersection(shapely.box(-12, 0, 12, 9))
+    assert off.area < 0.4 * was.area
+    for real in (scan_of(road), light_scan(road)[0]):  # a curb, or the asphalt ends there
+        assert es.unheld(road, real, ends=ends) == []
