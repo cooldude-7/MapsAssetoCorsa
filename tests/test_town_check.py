@@ -11,10 +11,9 @@ from driftmaps import build
 from driftmaps.ac.kn5 import Texture
 from driftmaps.ac.textures import kn5_texture, solid_texture
 
-# What the map check found in this piece when it was recorded (2026-12-28). Any other kind: none.
+# What the map check found in this piece when it was recorded (2027-01-02). Any other kind: none.
 LIMITS = {
-    "surface_step": 22,  # the edges of gravel yards and lots
-    "paint_on_other_road": 1,
+    "surface_step": 2,  # the edges of gravel yards
 }
 
 

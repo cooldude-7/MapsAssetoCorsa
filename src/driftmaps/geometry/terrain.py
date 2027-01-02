@@ -60,6 +60,7 @@ DECK_END_M = 6.0  # no cut ground on a bridge deck this close to its end
 DECK_SIDE_M = 1.0  # ... nor under its parapets, this far beyond the road
 HOLE_GRID_M = 1e-5
 ON_ROAD_M2 = 0.003  # a terrain triangle covers no more of the road than this
+SLIT_M = 0.03  # no ground between two pavements that are nearer together
 
 HeightFn = Callable[[np.ndarray, bool], np.ndarray]
 
@@ -480,11 +481,13 @@ def build_terrain(
     # middle of the road does not meet the hole at all, and the ground stays there.
     hole = shapely.set_precision(hole, HOLE_GRID_M)
     if not hole.is_empty:
+        hole = _without_slits(hole)
         polys = shapely.polygons(pts[simplices])
         near = local_parts(hole, polys)
         touch = np.flatnonzero(shapely.intersects(near, polys))
         over = shapely.area(shapely.intersection(near[touch], polys[touch]))
-        keep[touch[over > ON_ROAD_M2]] = False
+        most = np.minimum(ON_ROAD_M2, 0.5 * shapely.area(polys[touch]))
+        keep[touch[over > most]] = False
     edge_len = np.max(
         [
             np.linalg.norm(a - b, axis=1),
@@ -539,6 +542,19 @@ def build_terrain(
         delaunay=tri,
         kept=keep,
     )
+
+
+def _without_slits(hole: shapely.Geometry) -> shapely.Geometry:
+    """The `hole` with the hair-thin slits in it closed. Ground was left in them, at heights from
+    beyond their ends: blades up to 20 cm high through the road, where a driveway all but meets
+    the curb or another driveway."""
+    shut = hole.buffer(0.5 * SLIT_M, join_style="mitre").buffer(-0.5 * SLIT_M, join_style="mitre")
+    slits = [p for p in shapely.get_parts(shut.difference(hole))
+             if p.geom_type == "Polygon" and p.length > 2.0 * SLIT_M]  # fmt: skip
+    if not slits:
+        return hole
+    slits = shapely.union_all(shapely.buffer(slits, 10.0 * HOLE_GRID_M, join_style="mitre"))
+    return shapely.set_precision(shapely.union(hole, slits), HOLE_GRID_M)
 
 
 def _deck_end_outline(

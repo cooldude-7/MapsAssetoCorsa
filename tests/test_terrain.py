@@ -86,6 +86,25 @@ def test_hole_under_road_and_height_at():
     assert terrain.near.any() and (~terrain.near).any()
 
 
+def test_no_blade_of_ground_between_two_driveways_side_by_side():
+    """Ground was left in the 8 mm between them, and stood up through both."""
+    from driftmaps.geometry.terrain import TerrainExtra
+
+    xz = np.stack([np.arange(0.0, 101.0), np.zeros(101)], axis=1)
+    model = model_from(xz)
+    pads = [shapely.box(40.0, 4.3, 45.0, 12.0), shapely.box(45.008, 4.3, 50.0, 12.0)]
+    ring = shapely.get_coordinates(shapely.segmentize(pads, 1.0))
+    edge = np.stack([ring[:, 0], np.zeros(len(ring)), ring[:, 1]], axis=1)
+    rm = build_road_meshes(model)
+    for part in (pads, [*pads, shapely.box(41.0, 12.2, 49.0, 14.0)]):  # (20 cm is no slit)
+        extra = TerrainExtra(shapely.union_all(part), edge)
+        terrain = build_terrain(model, rm.left_outer, rm.right_outer,
+                                lambda p, far: np.full(len(p), 0.5), OPTS, extra)  # fmt: skip
+        ground = shapely.union_all(shapely.polygons(tri_xyz(terrain)[:, :, [0, 2]]))
+        assert ground.intersection(shapely.box(44.9, 5.0, 45.1, 11.5)).area < 1e-4
+    assert ground.intersection(shapely.box(41.5, 12.0, 48.5, 12.2)).area > 1.3
+
+
 def test_hairpin_legs_share_one_terrain():
     """Two legs 24 m apart at different heights: one planar triangulation between them (no
     overlapping duplicate terrain), heights within both legs' batters or their midpoint."""
