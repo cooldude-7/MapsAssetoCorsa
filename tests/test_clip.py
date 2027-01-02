@@ -69,3 +69,24 @@ def test_an_outline_that_crosses_itself_does_not_stop_a_build():
     finally:
         for owner, name, op in owners:
             setattr(owner, name, op)
+
+
+def test_one_bad_outline_among_many_is_the_only_one_done_again(monkeypatch):
+    """All of them made valid, each with its own copy of the roads round it, took 12 GB on a long
+    map, and the build was killed."""
+    from driftmaps.geometry import clip
+
+    redone = []
+    sound = clip._sound
+    monkeypatch.setattr(clip, "_sound", lambda a: (redone.append(np.size(a)), sound(a))[1])
+    cut = clip._sturdy(shapely.intersection, shapely.intersection)
+    bow = shapely.Polygon([(0, 0), (10, 10), (10, 0), (0, 10)])
+    box = shapely.box(-1, 2, 11, 8)
+    many = np.full((500, 2), shapely.box(0, 0, 5, 5), object)
+    many[321, 1] = bow
+    got = cut(many, box)
+    assert sum(redone) == 2  # (the bow and the box)
+    area = shapely.area(got)
+    assert got.shape == many.shape and area[321, 1] == pytest.approx(42.0, abs=0.01)
+    area[321, 1] = 15.0
+    assert np.allclose(area, 15.0)

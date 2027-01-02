@@ -56,11 +56,35 @@ def _sturdy(op, plain):
         try:
             return op(*args, **how)
         except GEOSException:
+            if len(args) == 2 and any(np.ndim(a) for a in args):
+                return _one_by_one(again, plain, *args, **how)
             args = [_sound(a) for a in args]
             return plain(*args, **{**how, "grid_size": how.get("grid_size") or RETRY_GRID_M})
 
     again.sturdy = plain
     return again
+
+
+def _one_by_one(again, plain, a, b, **how):
+    """An overlay of whole arrays that failed, in halves, down to the pair that fails: only that
+    is made valid. (A town's ground is hundreds of thousands of triangles, each with the roads
+    round it: made valid one and all, those copies took all the memory there is.)"""
+    a, b = (np.array(v, object) for v in np.broadcast_arrays(a, b))
+    shape = a.shape
+    a, b = a.ravel(), b.ravel()
+    out = np.empty(len(a), object)
+    todo = [(0, len(a))]
+    while todo:
+        lo, hi = todo.pop()
+        try:
+            out[lo:hi] = plain(a[lo:hi], b[lo:hi], **how)
+        except GEOSException:
+            if hi - lo == 1:
+                out[lo] = again(a[lo], b[lo], **how)
+            else:
+                half = (lo + hi) // 2
+                todo += [(lo, half), (half, hi)]
+    return out.reshape(shape)
 
 
 def _sound(a):
