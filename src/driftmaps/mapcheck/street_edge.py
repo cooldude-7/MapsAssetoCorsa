@@ -14,7 +14,14 @@ from scipy.spatial import cKDTree
 
 from driftmaps.geometry import edge_lines, edge_swings
 from driftmaps.geometry.outline_photo import SCAN_REACH_M, read_edges
-from driftmaps.geometry.road_fit import LAWN_MOST_M, LAWN_OVER_M, SMALL_CLASSES
+from driftmaps.geometry.road_fit import (
+    BIKE_PAVED_M,
+    BIKE_WIDE_M,
+    LAWN_MOST_M,
+    LAWN_OVER_M,
+    SMALL_CLASSES,
+    bike_sides,
+)
 from driftmaps.geometry.street_curbs import (
     ASIDE_M,
     FACE_M,
@@ -270,9 +277,27 @@ def asphalt_agrees(net, at: np.ndarray, reach_m: float) -> bool:
     return all(v.mean() > ENDS_AGREE for v in fits if len(v) * ROW_M > RUN_M)
 
 
+def _bike_lanes(ctx: Ctx, own: int, p: np.ndarray) -> np.ndarray:
+    """(N, 2) where the map has a bike lane on the left / right of street `own` at `p`."""
+    if own:
+        side = ctx.net.side_roads[own - 1]
+        tags, along = getattr(side, "tags", {}), getattr(side, "along", True)
+        return np.repeat(bike_sides([tags], [along]), len(p), axis=0)
+    ids, route = getattr(ctx.geo, "way_id", None), getattr(ctx.geo, "route", None)
+    xz = ctx.geo.model.centre[:, [0, 2]]
+    if ids is None or route is None or len(ids) != len(xz):
+        return np.zeros((len(p), 2), bool)
+    dirs = {}
+    for e in route.edges:
+        dirs.setdefault(int(e.way), int(e.dir))
+    ids = [int(w) for w in np.asarray(ids)[cKDTree(xz).query(p)[1]]]
+    return bike_sides([route.ways.get(w, {}) for w in ids], [dirs.get(w, 1) > 0 for w in ids])
+
+
 def street_off_line(ctx: Ctx) -> dict[str, list[dict]]:
     """Roads without curbs whose edge is not where their painted edge line is. (Gravel beside
-    it looks like more road, or a bank behind that like its curb.)"""
+    it looks like more road, or a bank behind that like its curb.) A bike lane lies outside of
+    the line: there the edge is a lane farther out."""
     net = ctx.net
     scan = getattr(net, "curbs", None)
     if scan is None:
@@ -282,7 +307,7 @@ def street_off_line(ctx: Ctx) -> dict[str, list[dict]]:
     mouths = [x.centre for x in net.intersections]
     mouths += [j.xz for j in getattr(net, "junctions", ())]
     near = cKDTree(np.asarray(mouths, float).reshape(-1, 2)) if mouths else None
-    for xz, half, bridge, _, small in _street_lines(ctx):
+    for xz, half, bridge, own, small in _street_lines(ctx):
         xz = np.asarray(xz, float)
         s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xz, axis=0).T))])
         r = np.arange(0.0, s[-1], ROW_M)
@@ -299,10 +324,16 @@ def street_off_line(ctx: Ctx) -> dict[str, list[dict]]:
             sides[mouth] = h[mouth, None]
         free = ~(np.interp(r, s, bridge.astype(float)) > 0.0)
         curbs = read_curbs(scan, p, normal, h + FACE_M, h + FACE_M)
-        for side, (line, ground), curb in zip(sides.T, edge_lines.read(scan, p, normal),
-                                              (curbs.left, curbs.right), strict=True):  # fmt: skip
+        for side, (line, ground), curb, bike in zip(
+            sides.T, edge_lines.read(scan, p, normal), (curbs.left, curbs.right),
+            _bike_lanes(ctx, own, p).T, strict=True,
+        ):  # fmt: skip
             here = edge_lines.ends_there(line, ground, curb - FACE_M)
-            off = np.where(here, line + edge_lines.PAVED_M - side, np.nan)
+            off = line + edge_lines.PAVED_M - side
+            with np.errstate(invalid="ignore"):
+                lane = (side - line > BIKE_WIDE_M[0]) & (side - line < BIKE_WIDE_M[1])
+            off = np.where(bike, np.where(lane, 0.0, line + BIKE_PAVED_M - side), off)
+            off = np.where(here, off, np.nan)
             hits += [{**ctx.where(p[i]), "metres": round(d, 1), "length": round(n, 1)}
                      for i, d, n in stretches(off, free) if n >= LINE_RUN_M]  # fmt: skip
     return {"street_off_line": hits} if hits else {}

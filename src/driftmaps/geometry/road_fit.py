@@ -1700,7 +1700,7 @@ def merge_lines(rule: Sequence[PaintLine], fit: RoadFit | None) -> list[PaintLin
     return [p for p in (_on_road(p, fit) for p in out) if p.keep.any()]
 
 
-def _bikes(tags, along) -> np.ndarray:
+def bike_sides(tags, along) -> np.ndarray:
     """(N, 2) where the map has a bike lane on the left / right side."""
     return np.array([w if a else w[::-1] for w, a in
                      zip(map(lanes_mod.bike_lanes, tags), along, strict=True)], bool)  # fmt: skip
@@ -2562,7 +2562,7 @@ class PhotoRoads:
         part = np.searchsorted([k for _, k, _ in turns], np.arange(len(s)), side="right")
         kind = against.astype(int) + 2 * small + 4 * part
         cuts = [0, *(np.flatnonzero(np.diff(kind)) + 1).tolist(), len(s)]
-        bikes = _bikes(tags, np.ones(len(s), bool) if along is None else along)
+        bikes = bike_sides(tags, np.ones(len(s), bool) if along is None else along)
         fits = []
         for a, b in zip(cuts[:-1], cuts[1:], strict=True):
             c = slice(a, b)
@@ -2872,7 +2872,7 @@ class PhotoRoads:
                     clear &= s > near
                 if r["end"][0] in ("ring", "route", "road"):
                     clear &= s < s[-1] - near
-                bikes = _bikes(tags, np.asarray(r["along"], bool))
+                bikes = bike_sides(tags, np.asarray(r["along"], bool))
                 fit = self.read(s, xz, left, half, curbed, ow, clear, hw, bikes)
                 alone[len(fits)] = (half, curbed, hw, bikes)
                 if fit is not None and curbed.mean() > 0.5 and not ow.any():

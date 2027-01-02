@@ -54,6 +54,26 @@ def ctx(outline, middle=0.0):
                            where=where)  # fmt: skip
 
 
+@pytest.mark.parametrize("lane, edge, off", [
+    (False, 0.6, False), (False, 1.9, True),  # the road ends at its edge line ...
+    (True, 1.9, False), (True, 0.6, True),  # ... or a bike lane farther out
+])  # fmt: skip
+def test_a_bike_lane_lies_outside_of_the_edge_line(monkeypatch, lane, edge, off):
+    c = ctx(REAL)
+    (side,) = c.net.side_roads
+    side.highway, side.along = "secondary", True
+    side.tags = {"highway": "secondary", **({"cycleway": "lane"} if lane else {})}
+    c.net.intersections = []
+    line = HALF - GUTTER - edge
+    monkeypatch.setattr(street_edge.edge_lines, "read", lambda scan, p, normal: [
+        (np.full(len(p), line), np.ones(len(p)))] * 2)  # fmt: skip
+    monkeypatch.setattr(street_edge.edge_lines, "ends_there",
+                        lambda line, *_: np.ones(len(line), bool))  # fmt: skip
+    monkeypatch.setattr(street_edge, "_street_lines", lambda c: [
+        (side.xz, side.model.half_width, np.zeros(len(side.xz), bool), 1, False)])  # fmt: skip
+    assert bool(street_edge.street_off_line(c)) == off
+
+
 def test_a_crossing_as_it_really_is_passes():
     c = ctx(REAL)
     assert "curb_off_photo" not in photo_edge.photo_edge(c)
