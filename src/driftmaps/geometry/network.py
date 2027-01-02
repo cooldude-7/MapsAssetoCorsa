@@ -3336,8 +3336,7 @@ def _lay(
     for p in _polygons(more, scrap):
         new[min(range(len(mine)), key=lambda k: p.distance(shapely.Point(mine[k].xz)))].append(p)
     for k, ps in new.items():
-        # (Each rounding leaves points a millimetre apart, and with thousands of those the next one
-        # takes a hundred times as long. What fills a gap of a millimetre is no scrap.)
+        # (see `_fine`; and what fills a gap of a millimetre is no scrap)
         whole = shapely.simplify(_union([mine[k].fillets, *ps]), 0.0005)
         mine[k].fillets = _clean(
             whole.buffer(0.02, quad_segs=3).buffer(-0.02, quad_segs=3), 0.002 if fine else 0.05
@@ -3345,7 +3344,7 @@ def _lay(
     return over
 
 
-SWING_BESIDE_M, ROAD_NEAR_M, ROAD_FINE_M = 4.0, 5.0, 0.002
+SWING_BESIDE_M, ROAD_NEAR_M, ROAD_FINE_M = 4.0, 5.0, 0.001
 
 
 def _no_swings(
@@ -3371,7 +3370,7 @@ def _no_swings(
         quads = route_quads[shapely.intersects(route_quads, box)]
         whole = _union([*shapely.intersection(parts[shapely.intersects(parts, box)], box), *quads])
         whole = _union([whole.difference(cut.intersection(box)), stands.intersection(box)])
-        whole = shapely.simplify(whole, ROAD_FINE_M)  # (see `_lay`)
+        whole = _fine(whole)
         return whole.buffer(shut_m).buffer(-shut_m) if shut_m else whole
 
     def lay(more, less) -> None:
@@ -3503,8 +3502,16 @@ def _roads_in(disc, sides, carriage, route_quads, corners, cut=None) -> tuple:
         thin = 0.5 * ROUTE_CUT_LEAST_M
         route = [_union(route).difference(cut).buffer(-thin).buffer(thin)]
     whole = _union([*(carriage[k].intersection(disc) for k in at), *route,
-                    *(j.fillets for j in fills)]).buffer(0.1).buffer(-0.1)  # fmt: skip
+                    *(j.fillets for j in fills)])  # fmt: skip
+    whole = _fine(_fine(whole).buffer(0.1, quad_segs=3).buffer(-0.1, quad_segs=3))
     return whole, at, quads, fills
+
+
+def _fine(g: shapely.Geometry) -> shapely.Geometry:
+    """`g` without the points that make no difference of `ROAD_FINE_M`: every rounding leaves
+    some a millimetre apart, and among thousands of those the next takes a hundred times as
+    long."""
+    return shapely.simplify(g, ROAD_FINE_M)
 
 
 def _unlike(a: shapely.Geometry, b: shapely.Geometry) -> float:
@@ -3663,7 +3670,7 @@ def _until_it_fits(
             edges = read(whole, steep=steep)
         for k in range(times):
             more, less = op.redrawn(now, edges)
-            now = _clean(_union([now, more]).difference(less))
+            now = _fine(_clean(_union([now, more]).difference(less)))
             moved = max((float(np.abs(e.move).max()) for e in edges), default=0.0)
             if times == 1:
                 best = (0.0, now, more, less, 1)
