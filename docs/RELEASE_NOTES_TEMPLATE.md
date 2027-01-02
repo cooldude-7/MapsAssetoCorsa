@@ -22,6 +22,8 @@ photo, instead of working them out from the map.
   stop lines. No more crosswalks where there are none, as long as the photo shows the spot.
 - **Stop-sign corners get their crosswalks too.** Most of them have two thin lines in front of the stop line, and the app left
   those out.
+- Crosswalks that run at a slant from an island are there too, and stop lines follow the slant they really have.
+- Stop lines and turn arrows stay on their own side of a raised median.
 - Parking lots and plazas meet the street the way they really do.
 
 **Streets**
@@ -29,6 +31,7 @@ photo, instead of working them out from the map.
 - **Smooth curbs:** straight lines and clean curves, without the wobble and the little nicks.
 - **One steady width** for a street, straight through its intersections. It only changes where both real edges do.
 - Streets that have no curb in real life no longer get one. They end at their grass or gravel, with their painted edge line.
+- Bike lanes paved in concrete beside the asphalt belong to the road now, instead of turning into sidewalk or grass.
 - Small streets, turning circles and wide bends follow the scan as well.
 - On an A-to-B map the street beyond the start and the finish goes on where the real one does, instead of off across the grass.
 - No more thin blades of ground sticking up through the road beside driveways.
