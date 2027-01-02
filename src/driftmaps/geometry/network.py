@@ -95,6 +95,7 @@ from driftmaps.geometry.line_tidy import (
     keep_centre,
     painted_runs,
     tidy_lines,
+    white_beside_medians,
 )
 from driftmaps.geometry.paved_front import PavedFront
 from driftmaps.geometry.primitives import MeshData, compute_normals, compute_tangents, merge
@@ -2316,7 +2317,9 @@ def build_network(
                 continue  # between a divided road's two carriageways: inside the intersection
             cuts = {}
         parts = [(part, clear_of_islands(
-            clear_of_lines(lines, part.xz, _left_xz(part.model), turn_lines),
+            clear_of_lines(white_beside_medians(
+                lines, part.model.s, part.xz, _left_xz(part.model), medians_up),
+                part.xz, _left_xz(part.model), turn_lines),
             part.model.s, part.xz, _left_xz(part.model), raised_all))
             for part, lines in side_paint[sr.index]]  # fmt: skip
         if options.area is not None:  # free roam

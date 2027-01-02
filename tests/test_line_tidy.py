@@ -297,3 +297,28 @@ def test_the_kept_yellow_line_has_no_step_of_the_rule():
     out = line_tidy.keep_centre([], rule, s)
     assert len(out) == 2 and np.allclose(out[1].offset - out[0].offset, 0.24)
     assert np.abs(np.diff(out[0].offset))[out[0].keep].max() < 0.03
+
+
+def test_a_lane_line_beside_a_median_is_white():
+    """Two lanes arrive at the lights beside a median (from 20 m on to 35 m, the road's other
+    half behind it): the line between them is white, up to the stop line, however yellow it
+    looks. The yellow line along the median itself, and a double one, stay."""
+    s = np.arange(0.0, 41.0)
+    xz, left = np.stack([np.zeros(41), s], 1), np.tile([1.0, 0.0], (41, 1))
+    median = shapely.box(-0.5, 20.0, 0.5, 35.0)
+
+    def yellow(at):
+        return PaintLine("yellow", np.full(41, at), 0.12, np.ones(40, bool), "centre")
+
+    def after(*lines):
+        return line_tidy.white_beside_medians(lines, s, xz, left, [median])
+
+    first, last = after(yellow(3.6))
+    assert (first.colour, last.colour) == ("yellow", "white")
+    assert first.keep[:5].all() and not first.keep[6:].any()
+    assert last.keep[6:].all() and not last.keep[:5].any()
+    assert [p.colour for p in after(yellow(-3.6))][-1] == "white"
+    assert [p.colour for p in after(yellow(0.8))] == ["yellow"]
+    assert [p.colour for p in after(yellow(3.5), yellow(3.7))] == ["yellow", "yellow"]
+    assert [p.colour for p in line_tidy.white_beside_medians([yellow(3.6)], s, xz, left, [])
+            ] == ["yellow"]  # fmt: skip

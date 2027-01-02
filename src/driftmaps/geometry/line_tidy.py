@@ -28,6 +28,7 @@ from collections.abc import Sequence
 import numpy as np
 import shapely
 from scipy.ndimage import uniform_filter1d
+from scipy.spatial import cKDTree
 
 from driftmaps.geometry.lanes import PaintLine
 
@@ -556,6 +557,52 @@ def clear_of_lines(
             near = shapely.dwithin(others, shapely.points(0.5 * (at[:-1] + at[1:])), DOUBLE_M)
             p = dataclasses.replace(p, keep=np.asarray(p.keep, bool) & ~near)
         out.append(p)
+    return [p for p in out if p.keep.any()]
+
+
+WAY_LEAST_M, WAY_PAST_M = 2.4, 15.0  # a lane between a line and a median; so far past its end
+
+
+def white_beside_medians(
+    lines: Sequence[PaintLine],
+    s: np.ndarray,
+    xz: np.ndarray,
+    left: np.ndarray,
+    medians: Sequence[shapely.Geometry],
+) -> list[PaintLine]:
+    """`lines` where a yellow one with a whole lane between it and a raised median is white: both
+    its sides go the same way, the other way begins behind the median (OTM Book 11). Worn white
+    paint looks yellow from the air. Also a little past the median's ends, up to a stop line."""
+    yellow = [k for k, p in enumerate(lines) if p.colour == "yellow" and p.keep.any()]
+    if not yellow or len(s) < 2:
+        return list(lines)
+    near = shapely.LineString(xz).buffer(25.0)
+    spans = []
+    for g in medians:
+        if g.geom_type != "Polygon" or not g.intersects(near):
+            continue
+        q = shapely.get_coordinates(shapely.segmentize(g.exterior, 1.0))
+        k = cKDTree(xz).query(q)[1]
+        off = np.sum((q - xz[k]) * left[k], axis=1)
+        ahead = np.abs(np.sum((q - xz[k]) * np.stack([-left[k][:, 1], left[k][:, 0]], 1), axis=1))
+        if (on := ahead < 2.0).sum() >= 4:  # (beside the road, not past its end)
+            spans.append((s[k][on].min(), s[k][on].max(), off[on].min(), off[on].max()))
+    if not spans:
+        return list(lines)
+    mid, out = 0.5 * (s[:-1] + s[1:]), list(lines)
+    for k in yellow:
+        p = lines[k]
+        o = 0.5 * (p.offset[:-1] + p.offset[1:])
+        if any(np.median(np.abs(lines[j].offset - p.offset)) < DOUBLE_M for j in yellow if j != k):
+            continue  # (a double line does part two ways)
+        white = np.zeros(len(mid), bool)
+        for a, b, lo, hi in spans:
+            beside = (o < lo - WAY_LEAST_M) | (o > hi + WAY_LEAST_M)
+            if (beside & (mid >= a) & (mid <= b)).sum() > 0.5 * ((mid >= a) & (mid <= b)).sum():
+                white |= beside & (mid > a - WAY_PAST_M) & (mid < b + WAY_PAST_M)
+        if (white & p.keep).any():
+            out[k] = dataclasses.replace(p, keep=p.keep & ~white)
+            out.append(dataclasses.replace(p, colour="white", role="lane", keep=p.keep & white))
     return [p for p in out if p.keep.any()]
 
 
