@@ -453,3 +453,20 @@ def test_a_street_that_widens_a_little_later_than_its_curbs_is_no_bulge(monkeypa
         c.net.intersections, c.net.junctions = [], []
         hits = street_edge.street_width(c).get("street_pinch", [])
         assert bool(hits) == bool(found), (real, built, hits)
+
+
+def test_an_island_in_a_gap_of_its_own_size_stays_and_a_loops_ground_does_not():
+    """Between the two lanes of a side street: left open by one step and paved by a later one,
+    the island that the scan shows there was gone."""
+    from driftmaps.geometry.network import _in_the_road
+
+    road, island = shapely.box(-30, -30, 30, 30), shapely.box(-6, -1, 6, 1)
+    disc = shapely.Point(0, 0).buffer(20.0)
+
+    def kept(hole):
+        ((_, found),) = _in_the_road([(disc, [island])], road.difference(hole))
+        return len(found)
+
+    assert kept(shapely.Polygon()) == 1  # (paved all over)
+    assert kept(island.buffer(0.5)) == 1
+    assert kept(shapely.box(-9, -6, 9, 6)) == 0

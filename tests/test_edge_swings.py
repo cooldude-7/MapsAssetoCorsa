@@ -93,7 +93,7 @@ def test_the_build_takes_out_what_no_curb_has():
     cut = network._no_swings(
         net, [join], [street], carriage, np.array([shapely.box(500, -4, 520, 4)], object),
         SimpleNamespace(centre=far), [], shapely.Polygon(),
-        lambda places: asked.extend(places) or shapely.Polygon(),
+        lambda places, cut: asked.extend(places) or cut,
     )  # fmt: skip
     assert len(asked) == 1 and cut.is_empty
     now = carriage[0].union(join.fillets)
