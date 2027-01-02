@@ -1905,7 +1905,11 @@ def build_network(
             *(p.pavement for p in rb_parts),
             _union(list(asphalt_q[~hidden_seg])).difference(route_cut), *(p for p, _ in medians),
         ]))  # fmt: skip
-        loop_islands = _loops_as_scanned(loop_islands, stand)
+        paved = [*carriage, *(j.fillets for j in junctions if j.fillets is not None),
+                 *asphalt_q[~hidden_seg]]  # fmt: skip
+        loop_islands = _loops_as_scanned(
+            loop_islands, stand + _loops_apart(loop_islands, stand, paved, curbs)
+        )
         own = _union([*loop_islands, *(p.pavement for p in rb_parts)])
         medians = _islands_as_scanned(
             medians, stand, own, _union([*carriage, *asphalt_q[~hidden_seg]]),
@@ -3553,6 +3557,28 @@ def _loops_as_scanned(islands, stand) -> list[shapely.Geometry]:
 
 
 LOOP_ALIKE = 0.6
+LOOP_BESIDE_M, LOOP_MOST_M = 6.0, 40.0  # so much round a loop's island is read; of no larger one
+
+
+def _loops_apart(islands, stand, paved, curbs) -> list[tuple[shapely.Geometry, list]]:
+    """What stands in the turning loops that lie at no intersection, as `stand` has it for the
+    others. `paved`: pieces of the road's surface."""
+    from driftmaps.geometry import curb_scan
+
+    out, paved = [], np.array([g for g in paved if not g.is_empty], object)
+    for isl in islands:
+        x0, z0, x1, z1 = isl.bounds
+        half = 0.5 * max(x1 - x0, z1 - z0) + LOOP_BESIDE_M
+        if half > LOOP_MOST_M or any(disc.contains(isl) for disc, _ in stand):
+            continue
+        mid = (0.5 * (x0 + x1), 0.5 * (z0 + z1))
+        patch = curbs.patch(mid, half + 4.0)
+        if patch is None:
+            continue
+        disc = shapely.Point(mid).buffer(half)
+        road = _union([isl, *paved[shapely.intersects(paved, disc)]]).buffer(0.1).buffer(-0.1)
+        out.append((disc, curb_scan.standing(patch, road, disc)[0]))
+    return out
 
 
 def _islands_as_scanned(

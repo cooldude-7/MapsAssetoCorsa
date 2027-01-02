@@ -883,3 +883,20 @@ def test_asphalt_in_a_trees_shade_is_no_lawn():
     ))  # fmt: skip
     assert road < 0.12 and shade < 0.12
     assert lawn > 0.3 and lawn_in_shade > 0.15
+
+
+def test_the_island_of_a_loop_far_from_any_intersection_is_read_too():
+    from driftmaps.geometry.network import _loops_apart, _loops_as_scanned
+
+    real = shapely.Point(0, 0).buffer(6.5).union(shapely.Polygon([(-4, 5), (0, 9), (4, 5)]))
+    drawn = shapely.Polygon([(0, 10), (-5, 2), (-4, -4), (0, -6), (4, -4), (5, 2)])
+
+    def ground(x, z):
+        return np.where(shapely.contains_xy(real, x, z), CURB, 0.0)
+
+    scan = curb_scan.CurbScan(Reader(ground))
+    paved = [shapely.Point(0, 0).buffer(15.0).difference(drawn), shapely.Polygon()]
+    stand = _loops_apart([drawn], [], paved, scan)
+    (got,) = _loops_as_scanned([drawn], stand)
+    assert got.symmetric_difference(real).area < 0.1 * real.area
+    assert not _loops_apart([drawn], [(shapely.box(-30, -30, 30, 30), [])], paved, scan)
