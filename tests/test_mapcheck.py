@@ -324,6 +324,13 @@ def test_a_crosswalk_far_off_square_is_found_along_its_slant(corner, slant):
     assert r["crosswalk"] is not None and r["bar"] is not None
 
 
+def test_two_junctions_a_few_metres_apart_are_one_crossing():
+    a, b, c = (SimpleNamespace(nodes=(n,), centre=np.array(at, float))
+               for n, at in ((1, (0, 0)), (2, (3, 1)), (3, (14, 0))))  # fmt: skip
+    assert intersections._one_crossing(a, [a, b, c]) == (1, 2)
+    assert intersections._one_crossing(c, [a, b, c]) == (3,)
+
+
 def test_a_stop_line_beside_a_built_out_corner_is_seen(corner):
     """It may end before the road of the model does, as long as no lane is left beside it."""
     net, arm = corner

@@ -252,6 +252,16 @@ def _signs(leg, items, xz, reach=30.0, road=None, nodes=None):
     return out
 
 
+ONE_CROSSING_M = 6.0
+
+
+def _one_crossing(x, every) -> tuple:
+    """The junction nodes of `x` and of those so near that it is one crossing with them (two
+    streets that meet a third a little apart): a sign at one of them is for all of it."""
+    return tuple(n for y in every if np.hypot(*(np.asarray(y.centre) - x.centre)) < ONE_CROSSING_M
+                 for n in y.nodes)  # fmt: skip
+
+
 def _until_next(leg, own, others) -> float:
     """How far along the route's leg the next intersection's paint and signs can begin."""
     if leg.kind == "side":
@@ -311,6 +321,7 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
         if len(main) < 3 or road_divides(main):
             continue
         gap = 6.0 if len(x.nodes) == 1 else 35.0
+        theirs = _one_crossing(x, [g[0] for g in groups])
         where = ctx.where(x.centre)
         rows = []
         road = None
@@ -337,7 +348,7 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
                     r.update({k: whole[k] for k in ("crosswalk", "middle") if k in whole})
                 beside = []
                 if lg.approach:
-                    beside = _signs(lg, control, control_xz, min(30.0, reach), road, x.nodes)
+                    beside = _signs(lg, control, control_xz, min(30.0, reach), road, theirs)
                 r.update(clear=clear, leg=lg, signs=beside)
                 legs.append(r)
             rows.append((arm, legs))
