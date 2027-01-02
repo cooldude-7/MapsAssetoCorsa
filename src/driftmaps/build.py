@@ -2419,8 +2419,12 @@ def _photo_roads(geo: TrackGeometry, aerial: AerialGround, osm: NetworkData | No
         if rings:
             out = np.minimum(out, cKDTree(np.concatenate(rings)).query(xz)[0] - 25.0)
         tags = [route.ways.get(int(w), {}) for w in geo.way_id.tolist()]
+        dirs: dict[int, int] = {}
+        for e in route.edges:
+            dirs.setdefault(int(e.way), int(e.dir))
         photo.fit_route(geo, geo.urban, tags, [t.get("highway", "") for t in tags],
-                        np.asarray(geo.oneway), out)  # fmt: skip
+                        np.asarray(geo.oneway), out,
+                        np.array([dirs.get(int(w), 1) > 0 for w in geo.way_id]))  # fmt: skip
         geo.photo_fit = photo.route_fit
     photo.route_left = m.left[:, [0, 2]]
     photo.route_move = (geo.model.centre - centre0)[:, [0, 2]]

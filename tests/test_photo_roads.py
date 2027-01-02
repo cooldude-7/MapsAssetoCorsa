@@ -953,6 +953,24 @@ def test_an_edge_line_is_the_edge_where_none_is_seen(edge):
     assert np.allclose(read.left[20:-20], 3.95, atol=0.05)
 
 
+@pytest.mark.parametrize("left", [True, False])
+def test_the_bike_lane_of_the_map_is_no_bare_ground(left):
+    """Concrete behind an edge line, as pale as dust: with a bike lane there the road goes on."""
+    from driftmaps.geometry.road_fit import _bike_sides, _bikes
+
+    s = np.arange(ROWS) * 0.5
+    none = np.zeros(ROWS, bool)
+    read = RoadRead(s, np.full(ROWS, 6.2), np.full(ROWS, 6.2), ~none,
+                    tracks=[line(0.0, colour="yellow"), line(3.6), line(-3.6)])  # fmt: skip
+    read.verge_left, read.verge_right = np.full(ROWS, 3.5), np.full(ROWS, 3.5)
+    tags = {"highway": "primary", "cycleway:left": "lane"}
+    bikes = _bikes([tags] * ROWS, [left] * ROWS)
+    _bike_sides(read, s, bikes)
+    PhotoRoads(None)._lay_verges(read, s, none)
+    bike, other = (read.left, read.right) if left else (read.right, read.left)
+    assert np.allclose(bike[20:-20], 6.2) and np.allclose(other[20:-20], 3.97, atol=0.05)
+
+
 def test_a_paler_lane_is_no_bare_ground():
     """Six metres from the yellow line the ground gets paler. With a lane line beyond, that is
     another lane (as worn lanes beside a fresh one are), else the bare ground beside the road."""

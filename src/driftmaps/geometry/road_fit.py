@@ -1700,6 +1700,23 @@ def merge_lines(rule: Sequence[PaintLine], fit: RoadFit | None) -> list[PaintLin
     return [p for p in (_on_road(p, fit) for p in out) if p.keep.any()]
 
 
+def _bikes(tags, along) -> np.ndarray:
+    """(N, 2) where the map has a bike lane on the left / right side."""
+    return np.array([w if a else w[::-1] for w, a in
+                     zip(map(lanes_mod.bike_lanes, tags), along, strict=True)], bool)  # fmt: skip
+
+
+def _bike_sides(read: RoadRead, s, bikes) -> None:
+    """Pale ground right behind the edge line is the bike lane where the map has one (`bikes`, at
+    `s`): often of concrete, as bright as dust, and its curb too low for the laser."""
+    if bikes is None or not np.any(bikes):
+        return
+    read.bikes = np.stack([np.interp(read.s, s, b) > 0.5 for b in np.asarray(bikes, float).T], 1)
+    for i, side in enumerate(("verge_left", "verge_right")):
+        if (v := getattr(read, side)) is not None:
+            setattr(read, side, np.where(read.bikes[:, i], np.nan, v))
+
+
 def _steady_beyond(gap: np.ndarray, bare: np.ndarray, s: np.ndarray) -> np.ndarray:
     """(N,) where the scanned curb runs beside the `bare` edge at one distance `gap` (NaN: no
     curb seen) all along: then it is the road's edge. A curb right at the bare edge counts:
@@ -2062,10 +2079,14 @@ class PhotoRoads:
     _used: list = field(default_factory=list)
     _site: list = field(default_factory=list)  # stations of roads built after the photo
 
-    def read(self, s, xz, left, half, curbed, oneway, clear, highway) -> RoadFit | None:
+    def read(
+        self, s, xz, left, half, curbed, oneway, clear, highway, bikes=None
+    ) -> RoadFit | None:
+        """`bikes` (N, 2): where the map has a painted bike lane on the left / right side."""
         if np.all(np.asarray(oneway) < 0):  # read as its traffic sees it (the median is left)
             fit = self.read(s[-1] - s[::-1], xz[::-1], -left[::-1], half[::-1], curbed[::-1],
-                            -oneway[::-1], clear[::-1], highway[::-1])  # fmt: skip
+                            -oneway[::-1], clear[::-1], highway[::-1],
+                            None if bikes is None else bikes[::-1, ::-1])  # fmt: skip
             if fit is None:
                 return None
             return fit.flipped()
@@ -2077,6 +2098,7 @@ class PhotoRoads:
         if read is None:
             return None
         self._lay_curbs(read, s, xz, left, half, curbed)
+        _bike_sides(read, s, bikes)
         self._only_bare(read, s, xz, left)
         self._lay_verges(read, s, curbed)
         self._lay_edge_lines(read, s, xz, left, curbed)
@@ -2087,7 +2109,7 @@ class PhotoRoads:
         aside = _beside(read, s, fit, oneway)
         if aside is not None and not self._other_road(xz, left, *aside):
             move, here = aside
-            got = self._again(s, xz, left, half, move, how)
+            got = self._again(s, xz, left, half, move, how, bikes)
             if got is not None and (
                 got[1].measured[here].mean() > 0.5 and got[1].use[here].mean() > 0.4
             ):
@@ -2101,7 +2123,7 @@ class PhotoRoads:
         if far.any() and self._other_road(xz, left, move, far):  # (that is its yellow line)
             move = middle
         for _k in range(AGAIN_MOST if len(s) > 1 and np.ptp(move) > AGAIN_M else 0):
-            got = self._again(s, xz, left, half, move, how)
+            got = self._again(s, xz, left, half, move, how, bikes)
             if got is None or (
                 got[1].measured.mean() < 0.9 * fit.measured.mean()
                 or got[1].use.mean() < 0.9 * fit.use.mean()
@@ -2123,7 +2145,7 @@ class PhotoRoads:
         self.stats["lines_km"] += km * float(fit.use.mean())
         return fit
 
-    def _again(self, s, xz, left, half, move, how) -> tuple[RoadRead, RoadFit] | None:
+    def _again(self, s, xz, left, half, move, how, bikes=None) -> tuple[RoadRead, RoadFit] | None:
         """The road read and fitted once more, along a line `move` (N,) to the left."""
         there = xz + left * move[:, None]
         try:
@@ -2134,6 +2156,7 @@ class PhotoRoads:
         if read is None:
             return None
         self._lay_curbs(read, s, there, left, half, how["curbed"])
+        _bike_sides(read, s, bikes)
         self._only_bare(read, s, there, left)
         self._lay_verges(read, s, how["curbed"])
         self._lay_edge_lines(read, s, there, left, how["curbed"])
@@ -2263,7 +2286,7 @@ class PhotoRoads:
                 bare = np.isfinite(v)
                 on[side] = bare & ~(gap < BIKE_ROOM_M) & ~_steady_beyond(gap, bare, read.s)
             at[side] = v
-        for side, other, sign in (("left", "right", 1), ("right", "left", -1)):
+        for i, (side, other, sign) in enumerate((("left", "right", 1), ("right", "left", -1))):
             open_ = _mean(on[other].astype(float), read.s, 60.0) > 0.5
             line = np.full(n, np.nan)
             for t in read.tracks:
@@ -2283,6 +2306,8 @@ class PhotoRoads:
             near_ = _mean(on[side].astype(float), read.s, 120.0) > 0.05
             lined[side] = (open_ | near_) & np.isfinite(line)
             k = open_ & np.isfinite(line) & ~on[side]
+            if read.bikes is not None:
+                k &= ~read.bikes[:, i]
             if curb is not None:
                 # A curb goes along its edge line at one short distance; what the scan has
                 # farther out is the bank of a lawn.
@@ -2315,14 +2340,16 @@ class PhotoRoads:
                 for v in (xz, left))  # fmt: skip
         n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
         back = CURB_BACK_M * (np.interp(read.s, s, np.asarray(curbed, float)) > 0.5)
-        for side, (line, ground) in zip(("left", "right"), edge_lines.read(self.scan, p, n),
-                                        strict=True):  # fmt: skip
+        for i, (side, (line, ground)) in enumerate(zip(
+                ("left", "right"), edge_lines.read(self.scan, p, n), strict=True)):  # fmt: skip
             edge, curb, bare, lined = (getattr(read, f"{k}{side}")
                                        for k in ("", "curb_", "bare_", "lined_"))  # fmt: skip
             none = np.zeros(len(edge), bool)
             curb, bare, lined = (none if v is None else v for v in (curb, bare, lined))
             stands = np.where(curb & ~bare, edge - back, np.nan)
             here = edge_lines.ends_there(line, ground, stands)
+            if read.bikes is not None:
+                here = here & ~read.bikes[:, i]
             setattr(read, f"bare_{side}", bare | here)
             setattr(read, f"lined_{side}", lined | here)
             if not here.any():
@@ -2450,9 +2477,10 @@ class PhotoRoads:
         d = cKDTree(pts).query((xz + left * move[:, None])[here])[0]
         return bool((d < OTHER_ROAD_M).mean() > 0.3)
 
-    def fit_route(self, geo, urban, tags, highway, oneway, keep_out) -> None:
+    def fit_route(self, geo, urban, tags, highway, oneway, keep_out, along=None) -> None:
         """The route's model (`geo.model`) with the photo's width and place; `keep_out` (N,)
-        distance to what may not move (bridge decks, roundabouts), metres. (A deck whose curbs
+        distance to what may not move (bridge decks, roundabouts), metres; `along` (N,) whether
+        it is driven the way the map's streets are drawn. (A deck whose curbs
         the laser scan has goes where they are: that is no photo of a bridge, which leans.)"""
         m = geo.model
         s, xz, left = m.s, m.centre[:, [0, 2]], m.left[:, [0, 2]]
@@ -2480,6 +2508,7 @@ class PhotoRoads:
         part = np.searchsorted([k for _, k, _ in turns], np.arange(len(s)), side="right")
         kind = against.astype(int) + 2 * small + 4 * part
         cuts = [0, *(np.flatnonzero(np.diff(kind)) + 1).tolist(), len(s)]
+        bikes = _bikes(tags, np.ones(len(s), bool) if along is None else along)
         fits = []
         for a, b in zip(cuts[:-1], cuts[1:], strict=True):
             c = slice(a, b)
@@ -2488,7 +2517,8 @@ class PhotoRoads:
                 f = self.read_small(s[c], xz[c], left[c], m.half_width[c])
             elif ok[c].any() and s[b - 1] - s[a] >= 25.0:
                 f = self.read(s[c], xz[c], left[c], m.half_width[c], np.asarray(urban, bool)[c],
-                              ow[c], (lined & (near > NODE_CLEAR_M))[c], highway[c])  # fmt: skip
+                              ow[c], (lined & (near > NODE_CLEAR_M))[c], highway[c],
+                              bikes[c])  # fmt: skip
             fits.append((f, a, b))
         if all(f is None for f, _, _ in fits):
             geo.model = dataclasses.replace(m, centre=m.centre + m.left * level[:, None])
@@ -2788,11 +2818,13 @@ class PhotoRoads:
                     clear &= s > near
                 if r["end"][0] in ("ring", "route", "road"):
                     clear &= s < s[-1] - near
-                fit = self.read(s, xz, left, half, curbed, ow, clear, hw)
-                alone[len(fits)] = (half, curbed, hw)
+                bikes = _bikes(tags, np.asarray(r["along"], bool))
+                fit = self.read(s, xz, left, half, curbed, ow, clear, hw, bikes)
+                alone[len(fits)] = (half, curbed, hw, bikes)
                 if fit is not None and curbed.mean() > 0.5 and not ow.any():
                     again.append((len(fits), tags[len(tags) // 2].get("name"),
-                                  (s, xz, left, half, np.zeros(len(s), bool), ow, clear, hw)))
+                                  (s, xz, left, half, np.zeros(len(s), bool), ow, clear, hw,
+                                   bikes)))
                 if fit is None:
                     no = np.zeros(len(s), bool)
                     fit = RoadFit(half.copy(), np.zeros(len(s)), no, no.copy())
@@ -2827,7 +2859,7 @@ class PhotoRoads:
             short = [k for k, _ in chain if fits[k].use.mean() < 0.5]
             if len(chain) < 2 or not short:
                 continue
-            first, xz, own, hw = [], [], [[], []], []
+            first, xz, own, hw, bikes = [], [], [[], []], [], []
             for k, turned in chain:
                 d = slice(None, None, -1) if turned else slice(None)
                 first.append(sum(map(len, xz)))
@@ -2835,6 +2867,8 @@ class PhotoRoads:
                 for to, v in zip(own, alone[k][:2], strict=True):
                     to.append(np.asarray(v)[d])
                 hw += list(alone[k][2])[d]
+                b = alone[k][3][d]  # (turned: its left is this line's right)
+                bikes.append(b[:, ::-1] if d.step == -1 else b)
             xz = np.concatenate(xz)
             step = np.linalg.norm(np.diff(xz, axis=0), axis=1)
             at = np.concatenate([[0.0], np.cumsum(np.maximum(step, 1e-3))])  # (may be one point)
@@ -2857,7 +2891,7 @@ class PhotoRoads:
                         ("_link", "service")) for q in here)  # fmt: skip
                 clear &= np.abs(s - at[a]) > (THROUGH_CLEAR_M if minor else NODE_CLEAR_M)
             whole = self.read(s, line, left, half, curbed, np.zeros(n), clear,
-                              [hw[i] for i in near])  # fmt: skip
+                              [hw[i] for i in near], np.concatenate(bikes)[near])  # fmt: skip
             if whole is None:
                 continue
             for k in short:
