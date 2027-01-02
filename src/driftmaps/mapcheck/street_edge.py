@@ -416,8 +416,11 @@ def street_edge(ctx: Ctx) -> dict[str, list[dict]]:
     curbed = net.urban_bands.get("curb") if net is not None else None
     if scan is None or curbed is None or curbed.is_empty:
         return {}
-    nodes = np.array([x.centre for x in net.intersections], float).reshape(-1, 2)
-    tree = cKDTree(nodes) if len(nodes) else None
+    # `photo_edge` looks round the intersections: all that it leaves is looked at here. (30 m from
+    # all of them, half of the curbs near small ones were seen by nobody.)
+    at = [([x.centre for x in net.intersections if (x.kind == "signal") == signal], far)
+          for signal, far in ((True, FULL_M), (False, SMALL_M[0]))]  # fmt: skip
+    trees = [(cKDTree(np.array(p, float)), far) for p, far in at if p]
     lines = _street_lines(ctx)
     hits, metres, lost = [], [], []
     shapely.prepare(curbed)
@@ -448,7 +451,9 @@ def street_edge(ctx: Ctx) -> dict[str, list[dict]]:
                 with np.errstate(invalid="ignore"):
                     over = np.isnan(off[:, k]) & (side[:, k] > lawn + LAWN_OVER_M)
                 off[over, k] = (lawn - side[:, k])[over]
-        free = np.ones(len(p), bool) if tree is None else tree.query(p)[0] > CLEAR_M
+        free = np.ones(len(p), bool)
+        for tree, far in trees:
+            free &= tree.query(p)[0] > far
         if bridge.any():
             free &= cKDTree(xz[bridge]).query(p)[0] > 15.0
         free &= shapely.dwithin(curbed, shapely.points(p), 16.0)
