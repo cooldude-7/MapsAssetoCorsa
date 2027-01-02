@@ -275,6 +275,31 @@ def test_a_side_street_has_its_stop_sign_and_line(corner):
     assert kinds(check(_at_corner(net, [], line))) == {"no_control": 1, "line_without_stop": 1}
 
 
+def test_a_stop_line_ends_at_the_real_curb_where_the_street_narrows(corner):
+    """The corner is built out into the street: the line does not cover the map's whole lane."""
+    import copy
+
+    net, arm = corner
+    stop = next(i for i in net.planned_items if i.kind == "sign:stop")
+    f = np.asarray(stop.facing, float)
+    sign = item("sign:stop", *np.asarray(stop.xz, float)[:2], facing=f / np.linalg.norm(f))
+    n = np.array([-arm.axis[1], arm.axis[0]])
+    half = float(arm.legs[0].model.half_width[0]) - 1.2
+
+    def strip(d0, d1, a, b):
+        return shapely.Polygon([arm.origin + arm.axis * d + n * w
+                                for d, w in ((d0, a), (d0, b), (d1, b), (d1, a))])  # fmt: skip
+
+    line = shapely.get_coordinates(strip(arm.stop_t - 0.22, arm.stop_t + 0.22, -half, half))[:4]
+    line = np.array([(x, 0.01, z) for x, z in line])[[[0, 1, 2], [0, 2, 3]]]
+    assert "stop_without_line" in kinds(intersections.intersections(_at_corner(net, [sign], line)))
+    narrow = copy.copy(net)
+    beside = shapely.union_all([strip(arm.stop_t - 3, arm.stop_t + 3, *w)
+                                for w in ((-9, -half), (half, 9))])  # fmt: skip
+    narrow.polygons = {**net.polygons, "asphalt": net.polygons["asphalt"].difference(beside)}
+    assert kinds(intersections.intersections(_at_corner(narrow, [sign], line))) == {}
+
+
 def test_every_approach_at_signals_needs_two_heads_of_its_own(corner):
     """Heads count for the junction in their pole's name, past the stop line, facing the
     approach; those of the next street's lights do not make this corner a signal."""

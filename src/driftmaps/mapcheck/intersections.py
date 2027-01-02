@@ -12,6 +12,7 @@ import numpy as np
 import shapely
 
 from driftmaps.mapcheck.context import Ctx
+from driftmaps.mapcheck.photo_edge import built
 
 STEP = 0.1  # probing distance along an arm
 ACROSS = 24  # points across a leg
@@ -79,11 +80,12 @@ def _along(leg, ds):
     return p[:, [0, 2]], f * leg.sgn, left, np.interp(s, m.s, m.half_width)
 
 
-def _probe(leg, paint, straight=None, reach=REACH, islands=None):
+def _probe(leg, paint, straight=None, reach=REACH, islands=None, road=None):
     """White paint on the leg, on a lattice: (distances, lateral positions, hits, arriving
     lanes). `straight`: along the straight line through the leg this far out instead (the
     route's line cuts the corner where the route turns, and a carriageway bends round a
-    median's nose; the street does not)."""
+    median's nose; the street does not). `road`: what is paved, its curbs as the scan has them:
+    lines end there, also where the map's road is wider."""
     ds = np.arange(0.0, min(reach, leg.length), STEP)
     p, t, n, half = _along(leg, ds)
     if straight is not None:
@@ -106,6 +108,9 @@ def _probe(leg, paint, straight=None, reach=REACH, islands=None):
             arr[group == g] = (q > sp[0] + 0.25) & (q < sp[1] - 0.25)
     if islands is not None:  # no lane, and no line, on an island
         arr &= ~shapely.contains_xy(islands, pts[..., 0], pts[..., 1])
+    if road is not None:
+        on = arr & shapely.contains_xy(road, pts[..., 0], pts[..., 1])
+        arr = np.where(on.sum(1, keepdims=True) > 0.5 * arr.sum(1, keepdims=True), on, arr)
     hit = np.isfinite(paint.reduce(pts.reshape(-1, 2), "max")).reshape(lats.shape)
     return ds, lats, hit, arr, (p, t)
 
@@ -138,7 +143,7 @@ def _crosswalk(ds, full, clear):
     return None
 
 
-def measure(leg, paint, clear, reach=REACH, islands=None):
+def measure(leg, paint, clear, reach=REACH, islands=None, road=None):
     """What is painted on one leg: {"bar": d or None, "crosswalk": (d0, d1) or None,
     "skew": degrees off square of the paint, "middle": the
     crosswalk's (XZ, direction)}. Paint up to 16 degrees off square to the leg
@@ -147,12 +152,12 @@ def measure(leg, paint, clear, reach=REACH, islands=None):
     out = {"bar": None, "crosswalk": None, "skew": 0.0}
     if min(reach, leg.length) <= STEP:
         return out
-    out = _read(leg, _probe(leg, paint, reach=reach, islands=islands), clear)
+    out = _read(leg, _probe(leg, paint, reach=reach, islands=islands, road=road), clear)
     if (leg.kind == "side" and not leg.oneway
             or out["crosswalk"] and (out["bar"] or not leg.approach)):  # fmt: skip
         return out
     for far in (clear + 6.0, clear + 14.0):
-        more = _read(leg, _probe(leg, paint, far, reach, islands), clear)
+        more = _read(leg, _probe(leg, paint, far, reach, islands, road), clear)
         if bool(more["crosswalk"]) + bool(more["bar"]) > bool(out["crosswalk"]) + bool(out["bar"]):
             out = more
     return out
@@ -268,6 +273,10 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
         gap = 6.0 if len(x.nodes) == 1 else 35.0
         where = ctx.where(x.centre)
         rows = []
+        road = None
+        if getattr(ctx.net, "route_columns", ()):
+            road = built(ctx.net, x.centre, REACH + 45.0).buffer(-0.25)
+            shapely.prepare(road)
         # A pole's name says whose it is (`sig:<node>:<arm>`): a corner of a big intersection
         # can be nearer to the next street's.
         lit = [it for it in signal_items if _node(it.ref) in x.nodes
@@ -277,7 +286,7 @@ def intersections(ctx: Ctx) -> dict[str, list[dict]]:
             for lg in arm.legs:
                 clear = _clear(lg, crossed[k], gap)
                 reach = _until_next(lg, x.nodes, others)
-                r = measure(lg, paint, clear, min(REACH, reach), islands)
+                r = measure(lg, paint, clear, min(REACH, reach), islands, road)
                 beside = _signs(lg, control, control_xz, min(30.0, reach)) if lg.approach else []
                 r.update(clear=clear, leg=lg, signs=beside)
                 legs.append(r)
